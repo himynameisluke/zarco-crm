@@ -1,150 +1,71 @@
 "use server";
 
-import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { and, eq } from "drizzle-orm";
+import { redirect } from "next/navigation";
+import { z } from "zod";
 
-import { db } from "@/lib/db";
-import { activities, contacts, tasks } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
+import {
+  companyForEmail,
+  findSimilarContacts,
+  quickCompany,
+  saveContact,
+  saveNewContact,
+  type SimilarRecord,
+} from "@/lib/crm/contacts-save";
+import type { EntityOption } from "@/lib/crm/search";
+import type { FormState } from "@/lib/forms";
+import { isUuid } from "@/lib/ids";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
-import { entityInWorkspace } from "@/lib/mcp/scope";
-import { contactFormSchema } from "./schema";
 
-function nullable(value: string | undefined | null) {
-  if (!value) return null;
-  const trimmed = value.trim();
-  return trimmed.length ? trimmed : null;
-}
-
-export async function createContact(_: unknown, formData: FormData) {
-  const user = await requireUser();
-  const workspace = await requireCurrentWorkspace();
-
-  const parsed = contactFormSchema.safeParse({
-    firstName: formData.get("firstName"),
-    lastName: formData.get("lastName"),
-    email: formData.get("email"),
-    phone: formData.get("phone"),
-    title: formData.get("title"),
-    linkedinUrl: formData.get("linkedinUrl"),
-    organizationId: formData.get("organizationId"),
-    notes: formData.get("notes"),
-  });
-
-  if (!parsed.success) {
-    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
-  }
-
-  // Workspace-scope the org reference — RLS is bypassed, this is the boundary.
-  const organizationId = nullable(parsed.data.organizationId);
-  if (
-    organizationId &&
-    !(await entityInWorkspace("organization", organizationId, workspace.id))
-  ) {
-    return { error: "Organization not found in this workspace" };
-  }
-
-  const [inserted] = await db
-    .insert(contacts)
-    .values({
-      workspaceId: workspace.id,
-      firstName: parsed.data.firstName,
-      lastName: nullable(parsed.data.lastName),
-      email: nullable(parsed.data.email),
-      phone: nullable(parsed.data.phone),
-      title: nullable(parsed.data.title),
-      linkedinUrl: nullable(parsed.data.linkedinUrl),
-      organizationId,
-      notes: nullable(parsed.data.notes),
-      ownerId: user.id,
-    })
-    .returning({ id: contacts.id });
-
-  revalidatePath("/contacts");
-  redirect(`/contacts/${inserted.id}`);
-}
-
-export async function updateContact(id: string, _: unknown, formData: FormData) {
+async function viewer() {
   await requireUser();
-  const workspace = await requireCurrentWorkspace();
+  return requireCurrentWorkspace();
+}
 
-  const parsed = contactFormSchema.safeParse({
-    firstName: formData.get("firstName"),
-    lastName: formData.get("lastName"),
-    email: formData.get("email"),
-    phone: formData.get("phone"),
-    title: formData.get("title"),
-    linkedinUrl: formData.get("linkedinUrl"),
-    organizationId: formData.get("organizationId"),
-    notes: formData.get("notes"),
-  });
+export async function createContact(_: FormState, formData: FormData): Promise<FormState> {
+  const saved = await saveNewContact(await viewer(), formData);
+  if ("problem" in saved) return saved.problem;
+  revalidatePath("/contacts");
+  redirect(`/contacts/${saved.id}`);
+}
 
-  if (!parsed.success) {
-    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
-  }
-
-  const organizationId = nullable(parsed.data.organizationId);
-  if (
-    organizationId &&
-    !(await entityInWorkspace("organization", organizationId, workspace.id))
-  ) {
-    return { error: "Organization not found in this workspace" };
-  }
-
-  await db
-    .update(contacts)
-    .set({
-      firstName: parsed.data.firstName,
-      lastName: nullable(parsed.data.lastName),
-      email: nullable(parsed.data.email),
-      phone: nullable(parsed.data.phone),
-      title: nullable(parsed.data.title),
-      linkedinUrl: nullable(parsed.data.linkedinUrl),
-      organizationId,
-      notes: nullable(parsed.data.notes),
-      updatedAt: new Date(),
-    })
-    .where(
-      and(eq(contacts.id, id), eq(contacts.workspaceId, workspace.id)),
-    );
-
+export async function updateContact(id: string, _: FormState, formData: FormData): Promise<FormState> {
+  const me = await viewer();
+  if (!isUuid(id)) return { error: "This contact no longer exists" };
+  const saved = await saveContact(me, id, formData);
+  if ("problem" in saved) return saved.problem;
   revalidatePath("/contacts");
   revalidatePath(`/contacts/${id}`);
   redirect(`/contacts/${id}`);
 }
 
-export async function deleteContact(id: string) {
-  await requireUser();
-  const workspace = await requireCurrentWorkspace();
+const typedSchema = z.object({
+  firstName: z.string().max(300),
+  lastName: z.string().max(300),
+  email: z.string().max(400),
+  exceptId: z.uuid().optional(),
+});
 
-  // Clean up polymorphic children (no FK) so they don't orphan.
-  await db.transaction(async (tx) => {
-    await tx
-      .delete(activities)
-      .where(
-        and(
-          eq(activities.workspaceId, workspace.id),
-          eq(activities.subjectType, "contact"),
-          eq(activities.subjectId, id),
-        ),
-      );
-    await tx
-      .delete(tasks)
-      .where(
-        and(
-          eq(tasks.workspaceId, workspace.id),
-          eq(tasks.subjectType, "contact"),
-          eq(tasks.subjectId, id),
-        ),
-      );
-    await tx
-      .delete(contacts)
-      .where(
-        and(eq(contacts.id, id), eq(contacts.workspaceId, workspace.id)),
-      );
-  });
+/** While a contact is being typed: who it looks like, and which company the address belongs to. */
+export async function checkContact(
+  input: z.infer<typeof typedSchema>,
+): Promise<{ similar: SimilarRecord[]; company: EntityOption | null }> {
+  const me = await viewer();
+  const typed = typedSchema.safeParse(input);
+  if (!typed.success) return { similar: [], company: null };
+  const [similar, company] = await Promise.all([
+    findSimilarContacts(me.id, typed.data, typed.data.exceptId),
+    companyForEmail(me.id, typed.data.email),
+  ]);
+  return { similar, company };
+}
 
-  revalidatePath("/contacts");
-  redirect("/contacts");
+/** "Create …" in the company picker on the contact form. */
+export async function createCompanyFromPicker(name: string, email?: string): Promise<EntityOption> {
+  const me = await viewer();
+  const typed = z.object({ name: z.string().trim().min(1).max(200), email: z.string().max(400).optional() }).parse({ name, email });
+  const company = await quickCompany(me, typed.name, typed.email);
+  revalidatePath("/organizations");
+  return company;
 }
