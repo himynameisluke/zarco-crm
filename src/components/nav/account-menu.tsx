@@ -5,6 +5,7 @@ import { Check, ChevronsUpDown, FlaskConical, Loader2, LogOut, UserRound } from 
 import { useRouter } from "next/navigation";
 
 import { signOut } from "@/app/(auth)/actions";
+import { mayLeave } from "@/components/kit/unsaved";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,6 +32,9 @@ export function AccountMenu({ user, workspaces, currentWorkspaceId }: AccountMen
   const [pending, startTransition] = useTransition();
   const current = workspaces.find((w) => w.id === currentWorkspaceId);
   const hasDemo = workspaces.some((w) => w.type === "demo");
+  const leave = (how: () => Promise<void>) => {
+    if (mayLeave()) startTransition(how);
+  };
 
   return (
     <DropdownMenu>
@@ -55,7 +59,7 @@ export function AccountMenu({ user, workspaces, currentWorkspaceId }: AccountMen
         {/* base-ui throws if a label sits outside a group. */}
         <DropdownMenuGroup>
           <DropdownMenuLabel className="truncate font-normal text-ink-3">{user.email}</DropdownMenuLabel>
-          <DropdownMenuItem onClick={() => router.push("/settings/profile")}>
+          <DropdownMenuItem onClick={() => mayLeave() && router.push("/settings/profile")}>
             <UserRound size={15} /> Your profile
           </DropdownMenuItem>
         </DropdownMenuGroup>
@@ -66,7 +70,7 @@ export function AccountMenu({ user, workspaces, currentWorkspaceId }: AccountMen
             <DropdownMenuItem
               key={w.id}
               onClick={() => {
-                if (w.id !== currentWorkspaceId) startTransition(() => switchWorkspace(w.id));
+                if (w.id !== currentWorkspaceId) leave(() => switchWorkspace(w.id));
               }}
             >
               <span className="flex-1 truncate">{w.name}</span>
@@ -74,14 +78,14 @@ export function AccountMenu({ user, workspaces, currentWorkspaceId }: AccountMen
             </DropdownMenuItem>
           ))}
           {hasDemo ? null : (
-            <DropdownMenuItem onClick={() => startTransition(() => createDemoWorkspace())}>
+            <DropdownMenuItem onClick={() => leave(() => createDemoWorkspace())}>
               <FlaskConical size={15} /> Create a demo workspace
             </DropdownMenuItem>
           )}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <DropdownMenuItem onClick={() => startTransition(() => signOut())}>
+          <DropdownMenuItem onClick={() => leave(() => signOut())}>
             <LogOut size={15} /> Sign out
           </DropdownMenuItem>
         </DropdownMenuGroup>

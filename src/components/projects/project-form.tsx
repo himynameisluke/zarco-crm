@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 
 import { EntityPicker } from "@/components/kit/entity-picker";
@@ -66,7 +66,6 @@ export function ProjectForm({
 }) {
   const form = useActionForm(action);
   const errors = form.state?.fieldErrors;
-  const root = useRef<HTMLFormElement>(null);
 
   const [company, setCompany] = useState(initial.company);
   // A picker keeps its own choice, so one that is filled in for you is started afresh.
@@ -79,11 +78,6 @@ export function ProjectForm({
   const [templateId, setTemplateId] = useState("");
   // The one the form was opened with, even if the page is refreshed behind it.
   const [version] = useState(initial.version);
-
-  // After a failed save, go to the first thing to put right.
-  useEffect(() => {
-    if (form.state?.error) root.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
-  }, [form.state]);
 
   function chooseDeal(next: EntityOption | null) {
     latestDeal.current = next?.id ?? null;
@@ -110,7 +104,7 @@ export function ProjectForm({
   const left = work && status === "completed" && initial.status !== "completed" ? openWork(work) : null;
 
   return (
-    <form ref={root} onSubmit={form.onSubmit} className="grid gap-4" noValidate>
+    <form {...form.props} className="grid gap-4" noValidate>
       {version ? <input type="hidden" name="version" value={version} /> : null}
       <Section title="Project" className="overflow-visible">
         <div className="grid gap-4 sm:grid-cols-2">
@@ -185,12 +179,22 @@ export function ProjectForm({
               onChange={chooseTemplate}
               error={errors?.templateId}
               hint={
-                templates.list.find((t) => t.id === templateId)?.description ??
-                "A template gives the project its phases, milestones and tasks."
+                templates.list.length === 0 ? (
+                  <>
+                    There are none yet. One gives a project its phases, milestones and tasks: make it in{" "}
+                    <Link href="/settings/projects" className="link">
+                      Settings, Project templates
+                    </Link>
+                    .
+                  </>
+                ) : (
+                  (templates.list.find((t) => t.id === templateId)?.description ??
+                  "A template gives the project its phases, milestones and tasks.")
+                )
               }
             />
           ) : null}
-          <Field label="Start" htmlFor="startDate" error={errors?.startDate}>
+          <Field label="Start" htmlFor="startDate" optional error={errors?.startDate}>
             <input
               id="startDate"
               name="startDate"
@@ -201,7 +205,7 @@ export function ProjectForm({
               aria-invalid={Boolean(errors?.startDate)}
             />
           </Field>
-          <Field label="Target end" htmlFor="endDate" error={errors?.endDate}>
+          <Field label="Target end" htmlFor="endDate" optional error={errors?.endDate}>
             <input
               id="endDate"
               name="endDate"

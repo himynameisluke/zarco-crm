@@ -57,14 +57,14 @@ function DialogForm({
   close,
   children,
 }: Omit<FormDialogProps, "trigger" | "triggerClassName"> & { close: () => void }) {
-  const { state, pending, onSubmit } = useActionForm(action, {
+  const { state, pending, props } = useActionForm(action, {
     onSuccess: () => {
       close();
       onDone?.();
     },
   });
   return (
-    <form onSubmit={onSubmit} className="grid gap-4">
+    <form {...props} className="grid gap-4">
       <DialogHeader>
         <DialogTitle>{title}</DialogTitle>
         {description ? <DialogDescription render={<div />}>{description}</DialogDescription> : null}

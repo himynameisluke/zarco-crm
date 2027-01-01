@@ -39,7 +39,7 @@ function AddPersonForm({ person, onDone }: { person: ShownSuggestion; onDone: ()
   });
   const errors = form.state?.fieldErrors;
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-4">
+    <form {...form.props} className="grid gap-4">
       <DialogHeader>
         <DialogTitle>Add to contacts</DialogTitle>
         <DialogDescription>{person.email}</DialogDescription>

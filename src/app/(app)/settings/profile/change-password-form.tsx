@@ -17,7 +17,7 @@ export function ChangePasswordForm({ email }: { email: string }) {
   const errors = form.state?.fieldErrors;
 
   return (
-    <form onSubmit={form.onSubmit} className="grid max-w-sm gap-4">
+    <form {...form.props} className="grid max-w-sm gap-4">
       {/* So that a password manager saves the new password against the right account. */}
       <input type="hidden" name="username" value={email} autoComplete="username" />
       <Field label="Current password" htmlFor="current" error={errors?.current}>
@@ -40,7 +40,7 @@ export function ChangePasswordForm({ email }: { email: string }) {
         />
       </Field>
       {errors ? null : <FormError>{form.state?.error}</FormError>}
-      <div>
+      <div className="flex justify-end">
         <SubmitButton pending={form.pending}>Change password</SubmitButton>
       </div>
     </form>

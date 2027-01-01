@@ -94,6 +94,9 @@ export type FormState = {
   fieldErrors?: Record<string, string>;
 } | null;
 
+/** For a whole form with more than one mistake. True whether it stands above the fields or below them. */
+export const CHECK_FIELDS = "Put right what is marked in red, then try again.";
+
 /** What to return from a server action when the schema refuses the input. */
 export function formErrors(error: z.ZodError): NonNullable<FormState> {
   const fieldErrors: Record<string, string> = {};
@@ -103,7 +106,7 @@ export function formErrors(error: z.ZodError): NonNullable<FormState> {
   }
   const messages = Object.values(fieldErrors);
   return {
-    error: messages.length === 1 ? messages[0] : "Check the fields marked below.",
+    error: messages.length === 1 ? messages[0] : CHECK_FIELDS,
     fieldErrors,
   };
 }
@@ -130,5 +133,5 @@ export function joinErrors(main: FormState, custom: Record<string, string> | nul
   const fieldErrors = { ...main?.fieldErrors, ...custom };
   const messages = Object.values(fieldErrors);
   if (messages.length === 0) return null;
-  return { error: messages.length === 1 ? messages[0] : "Check the fields marked below.", fieldErrors };
+  return { error: messages.length === 1 ? messages[0] : CHECK_FIELDS, fieldErrors };
 }

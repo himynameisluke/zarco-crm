@@ -8,7 +8,7 @@ import { useActionForm } from "@/lib/use-action-form";
 export function ScheduleForm({ campaignId, version, min }: { campaignId: string; version: string; min: string }) {
   const form = useActionForm(scheduleCampaign.bind(null, campaignId, version));
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-2">
+    <form {...form.props} className="grid gap-2">
       <Field label="Or send it later" htmlFor="at" hint="UK time. It goes within five minutes of it.">
         <div className="flex gap-2">
           <input id="at" name="at" type="datetime-local" className="input min-w-0" required min={min} />

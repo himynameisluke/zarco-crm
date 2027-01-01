@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { Field, FormError, SubmitButton } from "@/components/kit/form";
 import type { FormState } from "@/lib/forms";
@@ -30,15 +30,10 @@ export function Answer({ action, open, version, ours, company, total, hasTerms, 
   const form = useActionForm(action);
   const [declining, setDeclining] = useState(false);
   const errors = form.state?.fieldErrors;
-  const root = useRef<HTMLFieldSetElement>(null);
   const disabled = form.pending;
 
-  useEffect(() => {
-    if (form.state?.fieldErrors) root.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
-  }, [form.state]);
-
   return (
-    <fieldset ref={root} disabled={ours} className="grid min-w-0 gap-4 disabled:opacity-60">
+    <fieldset disabled={ours} className="grid min-w-0 gap-4 disabled:opacity-60">
       {/* A form-wide message. Mistakes in one field are shown beside it. */}
       {errors ? null : <FormError>{form.state?.error}</FormError>}
       {!open ? (

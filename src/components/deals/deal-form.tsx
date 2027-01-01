@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, useTransition } from "react";
+import { useEffect, useId, useState, useTransition } from "react";
 import Link from "next/link";
 
 import { createDeal, updateDeal } from "@/app/(app)/deals/actions";
@@ -15,6 +15,7 @@ import {
   type DealType,
 } from "@/app/(app)/deals/schema";
 import { CustomFieldInputs } from "@/components/crm/custom-fields";
+import { MoreDetails } from "@/components/crm/more-details";
 import { EntityPicker } from "@/components/kit/entity-picker";
 import { Field, FormError, SubmitButton } from "@/components/kit/form";
 import { customInputName, type CustomField } from "@/lib/crm/custom-fields-values";
@@ -25,8 +26,6 @@ import { isClosed } from "@/lib/deals/transition";
 import { STAGE_WEIGHTS } from "@/lib/deals/weights";
 import { LOST_REASONS, splitLostReason } from "@/lib/reports/lost-reason";
 import { useActionForm } from "@/lib/use-action-form";
-
-import { useUnsavedWarning } from "./use-unsaved-warning";
 
 export type DealFormValues = {
   name: string;
@@ -62,17 +61,10 @@ const MORE = ["type", "leadSource", "nextStep", "nextStepDate", "probability", "
 
 export function DealForm({ deal, values, members, fields }: DealFormProps) {
   const id = useId();
-  const setUnsaved = useUnsavedWarning();
   const form = useActionForm(deal ? updateDeal.bind(null, deal.id) : createDeal);
   const errors = form.state?.fieldErrors ?? {};
-  const element = useRef<HTMLFormElement>(null);
-  // A save that was refused leaves everything still to be saved, and the form
-  // is long enough for the reason to be off the screen.
-  useEffect(() => {
-    if (!form.state?.error) return;
-    setUnsaved(true);
-    element.current?.querySelector("[role=alert], [aria-invalid=true]")?.scrollIntoView({ block: "center" });
-  }, [form.state, setUnsaved]);
+  // The one the boxes were filled from, even if the page is refreshed behind them.
+  const [version] = useState(deal?.version);
   const [stage, setStage] = useState(values.stage);
   const lost = splitLostReason(values.lostReason);
   const moreError = [...MORE, ...fields.map((f) => customInputName(f.key))].some((name) => errors[name]);
@@ -86,145 +78,125 @@ export function DealForm({ deal, values, members, fields }: DealFormProps) {
   const owner = members.some((m) => m.id === values.ownerId);
 
   return (
-    <form
-      ref={element}
-      noValidate
-      onChange={() => setUnsaved(true)}
-      onSubmit={(e) => {
-        setUnsaved(false);
-        form.onSubmit(e);
-      }}
-      className="card grid gap-5 p-5"
-    >
+    <form {...form.props} noValidate className="grid gap-4">
       <FormError>{form.state?.fieldErrors ? null : form.state?.error}</FormError>
-      {deal ? <input type="hidden" name="version" value={deal.version} /> : null}
+      {version ? <input type="hidden" name="version" value={version} /> : null}
       <input type="hidden" name="previousOwnerId" value={values.ownerId ?? ""} />
 
-      <Field label="Name" htmlFor={`${id}-name`} error={errors.name} hint="What you call it between yourselves.">
-        <input
-          id={`${id}-name`}
-          name="name"
-          defaultValue={values.name}
-          maxLength={200}
-          autoFocus={!deal}
-          autoComplete="off"
-          aria-invalid={Boolean(errors.name)}
-          placeholder="Acme, 50 seats"
-          className="input"
-        />
-      </Field>
-
-      <CompanyAndContact
-        company={values.company}
-        contact={values.contact}
-        isNew={!deal}
-        errors={errors}
-        onChange={() => setUnsaved(true)}
-      />
-
-      <div className="grid gap-5 sm:grid-cols-2">
-        <Field label="Value" htmlFor={`${id}-value`} error={errors.value} hint="Leave it empty if you do not know yet.">
-          <div className="flex gap-2">
+      <div className="card">
+        <div className="grid gap-5 p-4 sm:p-5">
+          <Field label="Name" htmlFor={`${id}-name`} error={errors.name} hint="What you call it between yourselves.">
             <input
-              id={`${id}-value`}
-              name="value"
-              inputMode="decimal"
-              defaultValue={values.value}
+              id={`${id}-name`}
+              name="name"
+              defaultValue={values.name}
+              maxLength={200}
+              autoFocus={!deal}
               autoComplete="off"
-              placeholder="12500"
-              aria-invalid={Boolean(errors.value)}
+              aria-invalid={Boolean(errors.name)}
+              placeholder="Acme, 50 seats"
               className="input"
             />
-            <select name="currency" aria-label="Currency" defaultValue={values.currency} className="input w-24">
-              {[...new Set([...CURRENCIES, values.currency])].map((c) => (
-                <option key={c}>{c}</option>
-              ))}
-            </select>
-          </div>
-        </Field>
-        <Field label="Owner" htmlFor={`${id}-owner`} error={errors.ownerId}>
-          <select
-            id={`${id}-owner`}
-            name="ownerId"
-            defaultValue={owner ? (values.ownerId ?? "") : values.ownerId ? "" : "none"}
-            className="input"
-          >
-            {values.ownerId && !owner ? (
-              <option value="" disabled>
-                Someone who has left
-              </option>
-            ) : null}
-            {members.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-            {deal ? <option value="none">Nobody</option> : null}
-          </select>
-        </Field>
-        <Field label="Stage" htmlFor={`${id}-stage`} error={errors.stage}>
-          <select
-            id={`${id}-stage`}
-            name="stage"
-            value={stage}
-            onChange={(e) => setStage(e.target.value as DealStage)}
-            className="input"
-          >
-            {DEAL_STAGES.map((s) => (
-              <option key={s} value={s}>
-                {DEAL_STAGE_LABELS[s]}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field
-          label={isClosed(stage) ? "Day it closed" : "Expected close"}
-          htmlFor={`${id}-close`}
-          error={errors.closeDate}
-          optional={!isClosed(stage)}
-        >
-          <input
-            key={date}
-            id={`${id}-close`}
-            name="closeDate"
-            type="date"
-            defaultValue={date}
-            max={isClosed(stage) ? businessDateString() : undefined}
-            aria-invalid={Boolean(errors.closeDate)}
-            className="input"
-          />
-        </Field>
-        {stage === "lost" ? (
-          <>
-            <Field label="Reason lost" htmlFor={`${id}-reason`} error={errors.lostChoice}>
-              <select id={`${id}-reason`} name="lostChoice" defaultValue={lost.choice} className="input">
-                <option value="">Not recorded</option>
-                {LOST_REASONS.map((r) => (
-                  <option key={r}>{r}</option>
+          </Field>
+
+          <CompanyAndContact company={values.company} contact={values.contact} isNew={!deal} errors={errors} />
+
+          <div className="grid gap-5 sm:grid-cols-2">
+            <Field label="Value" htmlFor={`${id}-value`} optional error={errors.value} hint="Leave it empty if you do not know yet.">
+              <div className="flex gap-2">
+                <input
+                  id={`${id}-value`}
+                  name="value"
+                  inputMode="decimal"
+                  defaultValue={values.value}
+                  autoComplete="off"
+                  placeholder="12500"
+                  aria-invalid={Boolean(errors.value)}
+                  className="input"
+                />
+                <select name="currency" aria-label="Currency" defaultValue={values.currency} className="input w-24">
+                  {[...new Set([...CURRENCIES, values.currency])].map((c) => (
+                    <option key={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+            </Field>
+            <Field label="Owner" htmlFor={`${id}-owner`} error={errors.ownerId}>
+              <select
+                id={`${id}-owner`}
+                name="ownerId"
+                defaultValue={owner ? (values.ownerId ?? "") : values.ownerId ? "" : "none"}
+                className="input"
+              >
+                {values.ownerId && !owner ? (
+                  <option value="" disabled>
+                    Someone who has left
+                  </option>
+                ) : null}
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+                {deal ? <option value="none">Nobody</option> : null}
+              </select>
+            </Field>
+            <Field label="Stage" htmlFor={`${id}-stage`} error={errors.stage}>
+              <select
+                id={`${id}-stage`}
+                name="stage"
+                value={stage}
+                onChange={(e) => setStage(e.target.value as DealStage)}
+                className="input"
+              >
+                {DEAL_STAGES.map((s) => (
+                  <option key={s} value={s}>
+                    {DEAL_STAGE_LABELS[s]}
+                  </option>
                 ))}
               </select>
             </Field>
-            <Field label="What happened" htmlFor={`${id}-detail`} error={errors.lostDetail} optional>
+            <Field
+              label={isClosed(stage) ? "Day it closed" : "Expected close"}
+              htmlFor={`${id}-close`}
+              error={errors.closeDate}
+              optional={!isClosed(stage)}
+            >
               <input
-                id={`${id}-detail`}
-                name="lostDetail"
-                defaultValue={lost.detail}
-                maxLength={1900}
+                key={date}
+                id={`${id}-close`}
+                name="closeDate"
+                type="date"
+                defaultValue={date}
+                max={isClosed(stage) ? businessDateString() : undefined}
+                aria-invalid={Boolean(errors.closeDate)}
                 className="input"
               />
             </Field>
-          </>
-        ) : null}
-      </div>
-
-      <details
-        // Opens by itself when the mistake is inside it.
-        key={moreError ? "error" : "more"}
-        open={moreError || Boolean(deal) || undefined}
-        className="group rounded-lg border border-line px-4 py-3"
-      >
-        <summary className="font-semibold text-ink-2">More about it</summary>
-        <div className="grid gap-5 pt-4 sm:grid-cols-2">
+            {stage === "lost" ? (
+              <>
+                <Field label="Reason lost" htmlFor={`${id}-reason`} error={errors.lostChoice}>
+                  <select id={`${id}-reason`} name="lostChoice" defaultValue={lost.choice} className="input">
+                    <option value="">Not recorded</option>
+                    {LOST_REASONS.map((r) => (
+                      <option key={r}>{r}</option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="What happened" htmlFor={`${id}-detail`} error={errors.lostDetail} optional>
+                  <input
+                    id={`${id}-detail`}
+                    name="lostDetail"
+                    defaultValue={lost.detail}
+                    maxLength={1900}
+                    className="input"
+                  />
+                </Field>
+              </>
+            ) : null}
+          </div>
+        </div>
+        <MoreDetails open={Boolean(deal) || moreError}>
           <Field label="Next step" htmlFor={`${id}-step`} error={errors.nextStep} optional>
             <input
               id={`${id}-step`}
@@ -301,8 +273,8 @@ export function DealForm({ deal, values, members, fields }: DealFormProps) {
               className="input"
             />
           </Field>
-        </div>
-      </details>
+        </MoreDetails>
+      </div>
 
       <div className="flex flex-wrap justify-end gap-2">
         <Link href={deal ? `/deals/${deal.id}` : "/deals"} className="btn">
@@ -320,13 +292,11 @@ function CompanyAndContact({
   contact: firstContact,
   isNew,
   errors,
-  onChange,
 }: {
   company: EntityOption | null;
   contact: EntityOption | null;
   isNew: boolean;
   errors: Record<string, string>;
-  onChange: () => void;
 }) {
   const id = useId();
   // The pickers hold their own choice, so changing one from here needs a new key.
@@ -348,7 +318,6 @@ function CompanyAndContact({
   }, [companyId]);
 
   function chooseContact(option: EntityOption | null, remount = false) {
-    onChange();
     setContact((c) => ({ option, key: remount ? c.key + 1 : c.key }));
     setKept(false);
     setEmployer(null);
@@ -361,7 +330,6 @@ function CompanyAndContact({
   }
 
   function chooseCompany(option: EntityOption | null) {
-    onChange();
     setCompany((c) => ({ ...c, option }));
     setColleagues([]);
     setKept(false);

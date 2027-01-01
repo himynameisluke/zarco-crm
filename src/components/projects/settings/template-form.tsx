@@ -86,7 +86,7 @@ export function TemplateForm({
   }));
 
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-4" noValidate>
+    <form {...form.props} className="grid gap-4" noValidate>
       <input type="hidden" name="version" value={version} />
       <input type="hidden" name="items" value={JSON.stringify({ phases: names, work: drafts })} />
       <Section title="About this template">

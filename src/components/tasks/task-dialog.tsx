@@ -47,7 +47,7 @@ export function TaskDialog({ task, people, onClose }: TaskDialogProps) {
           <DialogTitle>Edit task</DialogTitle>
           <DialogDescription className="sr-only">Change the task, then save it.</DialogDescription>
         </DialogHeader>
-        <form onSubmit={form.onSubmit} noValidate className="grid gap-4">
+        <form {...form.props} noValidate className="grid gap-4">
           <FormError>{form.state?.fieldErrors ? null : form.state?.error}</FormError>
           <Field label="What needs doing" htmlFor={`${id}-title`} error={errors?.title}>
             <input
@@ -60,7 +60,7 @@ export function TaskDialog({ task, people, onClose }: TaskDialogProps) {
             />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Due" htmlFor={`${id}-due`}>
+            <Field label="Due" htmlFor={`${id}-due`} optional>
               <DueInput id={`${id}-due`} defaultValue={dueText(task.dueAt)} error={errors?.due} />
             </Field>
             <Field label="Who it is for" htmlFor={`${id}-who`} error={errors?.assignedTo}>
@@ -99,7 +99,7 @@ export function TaskDialog({ task, people, onClose }: TaskDialogProps) {
               </Field>
             )}
           </div>
-          <Field label="What it is about" error={errors?.subjectId}>
+          <Field label="What it is about" optional error={errors?.subjectId}>
             <SubjectPicker
               defaultValue={
                 task.subject && {
