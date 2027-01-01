@@ -20,8 +20,18 @@ export function MobileNav({ bell, children }: { bell?: ReactNode; children: Reac
   // Following a link changes the path, which closes the drawer.
   const open = openedAt === pathname;
 
-  // The search box in the drawer opens a window of its own.
-  useEffect(() => onCommandPaletteOpen(() => setOpenedAt(null)), []);
+  useEffect(() => {
+    const close = () => setOpenedAt(null);
+    // The search box in the drawer opens a window of its own.
+    const stop = onCommandPaletteOpen(close);
+    // A phone turned on its side can be wide enough for the sidebar itself.
+    const wide = window.matchMedia("(min-width: 768px)");
+    wide.addEventListener("change", close);
+    return () => {
+      stop();
+      wide.removeEventListener("change", close);
+    };
+  }, []);
 
   return (
     <div className="flex h-13 shrink-0 items-center gap-1 px-2 md:hidden">

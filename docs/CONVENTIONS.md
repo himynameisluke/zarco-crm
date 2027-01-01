@@ -57,6 +57,7 @@ The Zarco sunflower theme. Tokens and recipes are in `app/globals.css`.
 - Status is a `Pill` with a word in it, never yellow. Colour never carries the meaning alone. One kind of status has one list of words and colours, used everywhere.
 - Every page: `<Topbar crumbs actions>` then `<Page>`. Every list: filters in the URL, an empty state that says what to do next, and a phone layout without sideways page scroll.
 - Anything that deletes, sends or cannot be undone uses `ConfirmButton`. When the action is itself a kind of cancelling, say what the other button does with `cancelLabel`: "Keep sending".
+- Windows and side panels are the kit's (`components/ui/dialog.tsx`, `sheet.tsx`), never a native `<dialog>`: the browser puts that above every menu, picker and message, out of reach.
 - Targets are at least 40px on touch: `pointer-coarse:h-10` and the other `-10` sizes are exactly that. Everything works by keyboard. Icon-only buttons have `aria-label`.
 - No control that does nothing. If it is not built, it is not there.
 

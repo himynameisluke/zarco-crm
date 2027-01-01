@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { Loader2, Search } from "lucide-react";
 
 import { mayLeave } from "@/components/kit/unsaved";
+import { onCommandPaletteOpen } from "@/components/nav/sidebar";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { recordAt } from "@/lib/search/records";
 import type { Suggestions } from "@/lib/search/suggestions";
@@ -32,12 +33,11 @@ export function CommandPalette() {
         setOpen((was) => !was);
       }
     };
-    const onAsk = () => setOpen(true);
     window.addEventListener("keydown", onKey);
-    window.addEventListener("zarco:command-palette:open", onAsk);
+    const stopListening = onCommandPaletteOpen(() => setOpen(true));
     return () => {
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("zarco:command-palette:open", onAsk);
+      stopListening();
     };
   }, []);
 
