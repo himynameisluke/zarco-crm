@@ -200,13 +200,14 @@ export const mailboxes = pgTable(
     tokensEnc: text("tokens_enc").notNull(),
     tokenExpiresAt: at("token_expires_at").notNull(),
     scopes: text("scopes").notNull().default(""),
+    // 'disconnected' has no tokens left. It stays so that its mail can.
     status: text("status")
-      .$type<"active" | "needs_reconnect" | "paused">()
+      .$type<"active" | "needs_reconnect" | "paused" | "disconnected">()
       .notNull()
       .default("active"),
     signatureHtml: text("signature_html"),
     syncCalendar: boolean("sync_calendar").notNull().default(true),
-    // Graph delta links per folder, plus the calendar's.
+    // Where the sync has got to, and the next meetings (src/lib/email/sync-state.ts).
     syncState: jsonb("sync_state").$type<Record<string, unknown>>().notNull().default({}),
     lastSyncedAt: at("last_synced_at"),
     lastError: text("last_error"),
