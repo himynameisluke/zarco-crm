@@ -29,6 +29,7 @@ export type GraphMessage = {
   parentFolderId?: string;
   body?: { contentType?: string; content?: string };
   internetMessageHeaders?: { name: string; value: string }[];
+  singleValueExtendedProperties?: { id: string; value: string }[];
 };
 
 /** Everything but the body and the headers: enough to decide whether the message is any of our business. */
@@ -83,6 +84,19 @@ export function readEnvelope(message: GraphMessage): Envelope | null {
 }
 
 export type Headers = { name: string; value: string }[];
+
+/**
+ * How Outlook marks a message: PidTagSensitivity. Graph gives meetings a
+ * property for it, and messages only this.
+ */
+const SENSITIVITY = "Integer 0x0036";
+export const EXPAND_SENSITIVITY = `singleValueExtendedProperties($filter=id eq '${SENSITIVITY}')`;
+
+/** Marked "personal" (1) or "private" (2), by whoever wrote it. "Confidential" (3) is still about work. */
+export function isMarkedPrivate(message: Pick<GraphMessage, "singleValueExtendedProperties" | "internetMessageHeaders">): boolean {
+  const mark = message.singleValueExtendedProperties?.find((p) => /^integer 0x0*36$/i.test(p.id))?.value;
+  return mark === "1" || mark === "2" || /^\s*(personal|private)\b/i.test(header(message.internetMessageHeaders, "Sensitivity") ?? "");
+}
 
 export function header(headers: Headers | undefined, name: string): string | null {
   return headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? null;

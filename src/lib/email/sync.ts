@@ -4,16 +4,18 @@ import { and, asc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { mailboxes, suggestedContacts, workspaceMembers } from "@/lib/db/schema";
 import type { Job } from "@/lib/jobs/types";
-import { GraphClient, GraphError } from "@/lib/microsoft/graph";
+import { GraphClient, GraphError, OUT_OF_TIME } from "@/lib/microsoft/graph";
 import { ENVELOPE_FIELDS, readEnvelope, type GraphMessage } from "@/lib/microsoft/message";
 import { TokenError } from "@/lib/microsoft/oauth";
 import { MailboxUnavailable } from "@/lib/microsoft/tokens";
+import { notify } from "@/lib/notifications/notify";
 
 import { syncCalendar } from "./calendar";
 import { ingest, inParallel, type Stranger } from "./ingest";
 import type { Us } from "./matching";
 import { readSyncState, type Folder, type SyncState } from "./sync-state";
 import { loadUs, markReadFromOutlook, removeMessages } from "./threads";
+import { settleUnconfirmed } from "./unconfirmed";
 
 // Keeps the CRM's copy of each mailbox up to date, by asking Microsoft only for
 // what has changed since last time ("delta"). Progress is saved after every
@@ -27,6 +29,9 @@ const FOLDERS: Folder[] = ["inbox", "sentitems"];
 const FIRST_SYNC_DAYS = 90;
 const PAGE_SIZE = 50;
 const LOCK_SECONDS = 120;
+/** One mailbox's turn. One that hangs, or has years of mail in it, comes round again after the others. */
+const TURN_SECONDS = 40;
+const HOUR = 3_600_000;
 
 export type SyncOutcome = {
   mailboxId: string;
@@ -45,13 +50,25 @@ async function saveState(mailboxId: string, changes: Partial<Record<keyof SyncSt
 
 const inSeconds = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
 
+/** Since when a mailbox has been failing, as far as can be said when its turn comes. */
+export function troubleSince(state: Pick<SyncState, "failingSince" | "triedAt" | "lockedUntil">, now = Date.now()): string | null {
+  // It was paused, or nothing ran at all. That is not an hour of failing.
+  if (!state.triedAt || now - Date.parse(state.triedAt) > HOUR) return null;
+  if (state.failingSince) return state.failingSince;
+  // The last run never let go of it, so it was cut off in the middle.
+  return state.lockedUntil ? state.triedAt : null;
+}
+
 /** Takes the mailbox for this run, or null if another run has it or Microsoft asked us to wait. */
 async function claim(mailboxId: string): Promise<Mailbox | null> {
+  const [before] = await db.select({ syncState: mailboxes.syncState }).from(mailboxes).where(eq(mailboxes.id, mailboxId));
+  const now = new Date().toISOString();
+  const taken = { lockedUntil: inSeconds(LOCK_SECONDS), triedAt: now, failingSince: troubleSince(readSyncState(before?.syncState)) };
   const passed = (key: string) =>
     sql`coalesce((${mailboxes.syncState} ->> ${sql.raw(`'${key}'`)})::timestamptz, '-infinity') < now()`;
   const [box] = await db
     .update(mailboxes)
-    .set({ syncState: sql`${mailboxes.syncState} || ${JSON.stringify({ lockedUntil: inSeconds(LOCK_SECONDS) })}::jsonb` })
+    .set({ syncState: sql`${mailboxes.syncState} || ${JSON.stringify(taken)}::jsonb` })
     .where(and(eq(mailboxes.id, mailboxId), eq(mailboxes.status, "active"), passed("lockedUntil"), passed("notBefore")))
     .returning();
   return box ?? null;
@@ -61,40 +78,89 @@ async function claim(mailboxId: string): Promise<Mailbox | null> {
 export async function syncMailbox(mailboxId: string, deadline: number): Promise<SyncOutcome> {
   const mailbox = await claim(mailboxId);
   if (!mailbox) return { mailboxId, status: "busy", stored: 0 };
-  const progress = { stored: 0 };
+  const progress: Progress = { stored: 0, unreadable: { ...readSyncState(mailbox.syncState).unreadable } };
+  const troubles: unknown[] = [];
+  /** One part that fails does not stop the others, unless it says that none of them would work. */
+  const part = async (work: () => Promise<boolean>): Promise<boolean> => {
+    try {
+      return await work();
+    } catch (error) {
+      if (isAboutEverything(error)) throw error;
+      troubles.push(error);
+      return false;
+    }
+  };
   try {
     const graph = new GraphClient(mailbox.id, deadline);
     const us = await loadUs(mailbox.workspaceId);
-    let finished = true;
+    let isRead = true;
     for (const folder of FOLDERS) {
-      finished = (await syncFolder(mailbox, folder, graph, us, deadline, progress)) && finished;
+      isRead = (await part(() => syncFolder(mailbox, folder, graph, us, deadline, progress))) && isRead;
     }
-    if (finished && mailbox.syncCalendar) {
-      await saveState(mailbox.id, await syncCalendar(mailbox, graph, us));
+    if (isRead) await db.update(mailboxes).set({ lastSyncedAt: new Date() }).where(eq(mailboxes.id, mailbox.id));
+    // Only tidying up: whether the mailbox could be read does not hang on it.
+    await settleUnconfirmed(mailbox, graph).catch((error: unknown) => {
+      if (isAboutEverything(error)) throw error;
+      console.error("could not look for unconfirmed email", mailbox.id, error);
+    });
+    if (mailbox.syncCalendar && Date.now() < deadline) {
+      await part(async () => {
+        await saveState(mailbox.id, await syncCalendar(mailbox, graph, us));
+        return true;
+      });
     }
-    await db
-      .update(mailboxes)
-      .set({ lastError: null, ...(finished ? { lastSyncedAt: new Date() } : {}) })
-      .where(eq(mailboxes.id, mailbox.id));
-    return { mailboxId, status: finished ? "ok" : "unfinished", stored: progress.stored };
+    if (troubles.length > 0) throw troubles[0];
+    await saveState(mailbox.id, { failingSince: null });
+    await db.update(mailboxes).set({ lastError: null }).where(eq(mailboxes.id, mailbox.id));
+    return { mailboxId, status: isRead ? "ok" : "unfinished", stored: progress.stored };
   } catch (error) {
+    if (error instanceof GraphError && error.code === OUT_OF_TIME) return { mailboxId, status: "unfinished", stored: progress.stored };
     return { mailboxId, status: "failed", stored: progress.stored, error: await noteFailure(mailbox, error) };
   } finally {
     await saveState(mailbox.id, { lockedUntil: null });
   }
 }
 
+type Progress = { stored: number; unreadable: SyncState["unreadable"] };
+
+/** No answer at all, "slow down", and a sign-in that no longer works. */
+const isAboutEverything = (error: unknown) =>
+  error instanceof MailboxUnavailable ||
+  error instanceof TokenError ||
+  (error instanceof GraphError && [0, 401, 429].includes(error.status));
+
 /** Puts the reason on the mailbox, in words its owner can use. Being asked to slow down is not a failure worth showing. */
 async function noteFailure(mailbox: Mailbox, error: unknown): Promise<string> {
   const known = error instanceof GraphError || error instanceof MailboxUnavailable || error instanceof TokenError;
   if (!known) console.error("mailbox sync failed", mailbox.id, error);
   const message = known ? error.message : "Something went wrong while reading the mailbox. We will try again.";
+  // Its owner has been told to sign in again, and until then there is nothing to count.
+  if (!(error instanceof MailboxUnavailable)) {
+    const failingSince = readSyncState(mailbox.syncState).failingSince ?? new Date().toISOString();
+    await saveState(mailbox.id, { failingSince });
+    await tellOwner(mailbox, failingSince, message);
+  }
   if (error instanceof GraphError && error.status === 429) {
     await saveState(mailbox.id, { notBefore: (error.retryAt ?? new Date(Date.now() + 60_000)).toISOString() });
     return message;
   }
   await db.update(mailboxes).set({ lastError: message.slice(0, 500) }).where(eq(mailboxes.id, mailbox.id));
   return message;
+}
+
+/** Once an hour has gone by without one good run. A minute's trouble at Microsoft is nobody's concern. */
+async function tellOwner(mailbox: Mailbox, failingSince: string, message: string) {
+  if (Date.now() - Date.parse(failingSince) < HOUR) return;
+  await notify({
+    workspaceId: mailbox.workspaceId,
+    userIds: [mailbox.userId],
+    kind: "sync_problem",
+    title: `The CRM has had trouble reading ${mailbox.email} for over an hour`,
+    body: `${message} New email may be missing, and sequences from this mailbox wait. It keeps trying.`,
+    href: "/settings/integrations",
+    // Once for each time it breaks.
+    dedupeKey: `mailbox-failing:${mailbox.id}:${failingSince}`,
+  });
 }
 
 /** One folder's changes, page by page. True when there are no more for now. */
@@ -104,7 +170,7 @@ async function syncFolder(
   graph: GraphClient,
   us: Us,
   deadline: number,
-  progress: { stored: number },
+  progress: Progress,
 ): Promise<boolean> {
   const saved = readSyncState(mailbox.syncState)[folder];
   let caughtUp = saved?.caughtUp ?? false;
@@ -128,8 +194,18 @@ async function syncFolder(
     const gone = page.value.filter((m) => m["@removed"]).map((m) => m.id);
     await removeMessages(mailbox.id, await deletedForGood(graph, gone));
     await markReadFromOutlook(mailbox.id, page.value.filter((m) => m.isRead).map((m) => m.id));
-    const { stored, strangers } = await ingest(mailbox, graph, page.value.flatMap((m) => readEnvelope(m) ?? []), us);
+    const { stored, strangers, held } = await ingest(mailbox, graph, page.value.flatMap((m) => readEnvelope(m) ?? []), us);
     progress.stored += stored;
+    const now = new Date().toISOString();
+    for (const { id } of page.value) {
+      if (held.includes(id)) progress.unreadable[id] ??= now;
+      else delete progress.unreadable[id];
+    }
+    if (held.length > 0) {
+      // The rest of the page is in. The next run reads it again, for these.
+      await saveState(mailbox.id, { unreadable: progress.unreadable });
+      throw new GraphError(503, "unreadable", `Microsoft 365 is having trouble with ${held.length === 1 ? "one message" : "some messages"}.`);
+    }
 
     const next = page["@odata.nextLink"];
     const done = page["@odata.deltaLink"];
@@ -140,7 +216,8 @@ async function syncFolder(
     // Together, so that nobody is counted twice if the run stops here.
     await db.transaction(async (tx) => {
       await suggest(tx, mailbox, strangers, everyoneIsNew);
-      await saveState(mailbox.id, { [folder]: { link, caughtUp }, lockedUntil: inSeconds(LOCK_SECONDS) }, tx);
+      const { unreadable } = progress;
+      await saveState(mailbox.id, { [folder]: { link, caughtUp }, unreadable, lockedUntil: inSeconds(LOCK_SECONDS) }, tx);
     });
     if (done) return true;
   }
@@ -219,7 +296,7 @@ async function suggest(tx: Pick<typeof db, "insert">, mailbox: Mailbox, stranger
   }
 }
 
-/** The mailboxes to sync, the one that has waited longest first. Only those of people still in the workspace. */
+/** The mailboxes to sync, the one whose turn was longest ago first. Only those of people still in the workspace. */
 async function activeMailboxes(where: { workspaceId?: string; staleBefore?: Date }): Promise<{ id: string }[]> {
   return db
     .select({ id: mailboxes.id })
@@ -235,20 +312,28 @@ async function activeMailboxes(where: { workspaceId?: string; staleBefore?: Date
         where.staleBefore ? or(isNull(mailboxes.lastSyncedAt), lt(mailboxes.lastSyncedAt, where.staleBefore)) : undefined,
       ),
     )
-    .orderBy(sql`${mailboxes.lastSyncedAt} asc nulls first`, asc(mailboxes.createdAt));
+    // By its last turn and not its last success: one that always fails would always be first.
+    .orderBy(sql`(${mailboxes.syncState} ->> 'triedAt')::timestamptz asc nulls first`, asc(mailboxes.createdAt));
 }
 
-/** Syncs mailboxes one after another until the time is up. One that fails does not stop the rest. */
+/** Syncs mailboxes in turn until the time is up. One that fails does not stop the rest, and one with a lot to read goes on after them. */
 export async function syncMailboxes(
   where: { workspaceId?: string; staleBefore?: Date },
   deadline: number,
 ): Promise<SyncOutcome[]> {
-  const outcomes: SyncOutcome[] = [];
-  for (const { id } of await activeMailboxes(where)) {
-    if (Date.now() >= deadline) break;
-    outcomes.push(await syncMailbox(id, deadline));
+  const outcomes = new Map<string, SyncOutcome>();
+  let waiting = (await activeMailboxes(where)).map((box) => box.id);
+  while (waiting.length > 0 && Date.now() < deadline) {
+    const unfinished: string[] = [];
+    for (const id of waiting) {
+      if (Date.now() >= deadline) break;
+      const outcome = await syncMailbox(id, Math.min(deadline, Date.now() + TURN_SECONDS * 1000));
+      outcomes.set(id, { ...outcome, stored: outcome.stored + (outcomes.get(id)?.stored ?? 0) });
+      if (outcome.status === "unfinished") unfinished.push(id);
+    }
+    waiting = unfinished;
   }
-  return outcomes;
+  return [...outcomes.values()];
 }
 
 const STALE_MINUTES = 5;

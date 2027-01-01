@@ -1,6 +1,7 @@
 import "server-only";
 
 import { graphUrl } from "./config";
+import { parseJson } from "./json";
 import { getAccessToken, markNeedsReconnect, MailboxUnavailable, RECONNECT } from "./tokens";
 
 /** Microsoft Graph said no. */
@@ -37,6 +38,10 @@ type GraphRequest = {
 
 const IMMUTABLE_IDS = 'IdType="ImmutableId"';
 const MAX_WAIT = 20_000;
+/** How long to wait for one answer. */
+const ANSWER_MS = 30_000;
+/** The code of a GraphError that is about our own time running out, and says nothing about Microsoft. */
+export const OUT_OF_TIME = "outOfTime";
 
 /**
  * Microsoft Graph as the owner of one mailbox. Waits and tries again when told
@@ -52,13 +57,13 @@ export class GraphClient {
 
   /** `target` is a path such as "/me", or a whole nextLink or deltaLink from an earlier answer. */
   async get<T>(target: string, options: Omit<GraphRequest, "method" | "body"> = {}): Promise<T> {
-    return (await this.send(target, options)).json() as Promise<T>;
+    return parseJson<T>(await (await this.send(target, options)).text());
   }
 
   async post<T>(target: string, body?: unknown, options: Pick<GraphRequest, "prefer"> = {}): Promise<T | null> {
     const response = await this.send(target, { ...options, method: "POST", body });
     const text = await response.text();
-    return text ? (JSON.parse(text) as T) : null;
+    return text ? parseJson<T>(text) : null;
   }
 
   async patch(target: string, body: unknown): Promise<void> {
@@ -96,6 +101,10 @@ export class GraphClient {
   }
 
   private async fetchOnce(url: string, method: string, token: string, prefer: string[], body: unknown) {
+    // A read is given up when the time is up, so that one mailbox that does not
+    // answer cannot use up everybody else's. A write is let finish: cut off
+    // halfway, nobody would know whether it was done.
+    const timeout = method === "GET" ? Math.min(ANSWER_MS, Math.max(this.deadline - Date.now(), 1000)) : ANSWER_MS;
     try {
       return await fetch(url, {
         method,
@@ -105,10 +114,11 @@ export class GraphClient {
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(timeout),
         cache: "no-store",
       });
     } catch {
+      if (timeout < ANSWER_MS) throw new GraphError(0, OUT_OF_TIME, "There was no time left to ask Microsoft.");
       throw new GraphError(0, "noAnswer", "Microsoft did not answer.");
     }
   }

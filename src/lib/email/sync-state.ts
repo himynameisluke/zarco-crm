@@ -34,11 +34,17 @@ const syncState = z.object({
   lockedUntil: z.iso.datetime().optional().catch(undefined),
   /** Microsoft asked us to leave the mailbox alone until then. */
   notBefore: z.iso.datetime().optional().catch(undefined),
+  /** When it was last its turn, whatever came of it. The one that has waited longest goes first. */
+  triedAt: z.iso.datetime().optional().catch(undefined),
+  /** Since when no run has got to the end without trouble. */
+  failingSince: z.iso.datetime().nullish().catch(undefined),
+  /** Messages Microsoft will not hand over, by its id, each with when that began. */
+  unreadable: z.record(z.string(), z.iso.datetime()).catch({}).default({}),
 });
 export type SyncState = z.infer<typeof syncState>;
 export type Folder = "inbox" | "sentitems";
 
 export function readSyncState(stored: unknown): SyncState {
   const parsed = syncState.safeParse(stored ?? {});
-  return parsed.success ? parsed.data : { upcoming: [], removed: [] };
+  return parsed.success ? parsed.data : { upcoming: [], removed: [], unreadable: {} };
 }

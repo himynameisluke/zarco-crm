@@ -5,6 +5,7 @@ import {
   failedAddress,
   failureReason,
   isAutoReply,
+  isMarkedPrivate,
   isNewsletter,
   isTemporaryFailure,
   looksLikeBounce,
@@ -58,6 +59,23 @@ describe("isAutoReply", () => {
   it("does not mistake a person for one", () => {
     expect(isAutoReply("Re: Renewal", h("Auto-Submitted", "no"))).toBe(false);
     expect(isAutoReply("Re: out of office cover", undefined)).toBe(false);
+  });
+});
+
+describe("isMarkedPrivate", () => {
+  const marked = (value: string) => ({ singleValueExtendedProperties: [{ id: "Integer 0x36", value }] });
+  it("knows what Outlook calls personal and private", () => {
+    expect(isMarkedPrivate(marked("1"))).toBe(true);
+    expect(isMarkedPrivate(marked("2"))).toBe(true);
+  });
+  it("takes confidential and normal for work", () => {
+    expect(isMarkedPrivate(marked("3"))).toBe(false);
+    expect(isMarkedPrivate(marked("0"))).toBe(false);
+    expect(isMarkedPrivate({})).toBe(false);
+  });
+  it("goes by the header when that is all there is", () => {
+    expect(isMarkedPrivate({ internetMessageHeaders: h("Sensitivity", "Private") })).toBe(true);
+    expect(isMarkedPrivate({ internetMessageHeaders: h("sensitivity", "Company-Confidential") })).toBe(false);
   });
 });
 

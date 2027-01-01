@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import {
@@ -7,15 +7,18 @@ import {
   emailSends,
   emailThreads,
   mailboxes,
-  suggestedContacts,
+  sequenceEnrollments,
   type EmailAddress,
 } from "@/lib/db/schema";
 import { GraphClient, GraphError } from "@/lib/microsoft/graph";
 import {
+  baseSubject,
+  EXPAND_SENSITIVITY,
   failedAddress,
   failureReason,
   header,
   isAutoReply,
+  isMarkedPrivate,
   isNewsletter,
   isTemporaryFailure,
   looksLikeBounce,
@@ -32,14 +35,15 @@ import { ownWords } from "./message-view";
 import { htmlToText, snippetOf } from "./sanitize";
 import { readSyncState } from "./sync-state";
 import { loadDirectory, sendAnsweredBy, storeMessages, type NewMessage } from "./threads";
+import { UNSURE } from "./unconfirmed";
 
 // What happens to a batch of messages from a mailbox, however we came by them.
 // Only envelopes are read at first. The body of a message is fetched once we
 // know it is from or to somebody in the CRM, so private mail never leaves
-// Microsoft.
+// Microsoft. Nor is anything kept of a message marked as private in Outlook.
 
 type Mailbox = typeof mailboxes.$inferSelect;
-type Details = { html: string | null; text: string | null; headers: Headers };
+type Details = { html: string | null; text: string | null; headers: Headers; isPrivate: boolean };
 
 /** Outlook allows four requests at once for a mailbox. Leave one for whoever is using it. */
 const AT_ONCE = 3;
@@ -62,9 +66,15 @@ export async function inParallel<T, R>(items: readonly T[], work: (item: T) => P
 
 /** A message's body and headers, or null if it has gone since. */
 async function fetchDetails(graph: GraphClient, id: string, withBody: boolean): Promise<Details | null> {
+  const ask = (query: Record<string, string>) =>
+    graph.get<GraphMessage>(`/me/messages/${encodeURIComponent(id)}`, {
+      query: { $select: withBody ? "body,internetMessageHeaders" : "internetMessageHeaders", ...query },
+    });
   try {
-    const m = await graph.get<GraphMessage>(`/me/messages/${encodeURIComponent(id)}`, {
-      query: { $select: withBody ? "body,internetMessageHeaders" : "internetMessageHeaders" },
+    const m = await ask({ $expand: EXPAND_SENSITIVITY }).catch((error: unknown) => {
+      // The mark is often in the headers too, so better without this than no email at all.
+      if (error instanceof GraphError && error.status === 400) return ask({});
+      throw error;
     });
     const content = m.body?.content ?? "";
     const isHtml = m.body?.contentType?.toLowerCase() !== "text";
@@ -72,6 +82,7 @@ async function fetchDetails(graph: GraphClient, id: string, withBody: boolean): 
       html: isHtml && content && content.length <= MAX_HTML ? content : null,
       text: content ? (isHtml ? htmlToText(content) : content).slice(0, MAX_TEXT) : null,
       headers: m.internetMessageHeaders ?? [],
+      isPrivate: isMarkedPrivate(m),
     };
   } catch (error) {
     if (error instanceof GraphError && error.status === 404) return null;
@@ -79,26 +90,89 @@ async function fetchDetails(graph: GraphClient, id: string, withBody: boolean): 
   }
 }
 
+/** With more than this many unreadable messages at once, it is not the messages. */
+const ODD_ONES = 2;
+const HOUR = 3_600_000;
+
+/**
+ * Whether to do without a message that Microsoft has failed to hand over since
+ * `since`. After an hour for the odd one out, when the rest can be read. After
+ * a day whatever the reason, or the mailbox would never get past it.
+ */
+export function givesUp(since: string | undefined, howMany: number, now = Date.now()): boolean {
+  const waited = since ? now - Date.parse(since) : 0;
+  return waited >= (howMany > ODD_ONES ? 24 : 1) * HOUR;
+}
+
+/**
+ * Reads messages for one batch, each once. One that Microsoft cannot hand over
+ * must not hold up the rest: it is left out, and the batch comes round again
+ * for it until it is given up.
+ */
+function reader(mailbox: Mailbox, graph: GraphClient) {
+  const before = readSyncState(mailbox.syncState).unreadable;
+  const asked = new Map<string, Promise<Details | null>>();
+  const held = new Set<string>();
+  const attempt = async (id: string, withBody: boolean) => {
+    // Microsoft is in trouble. To ask for all the others would only take long.
+    if (held.size > ODD_ONES) return null;
+    try {
+      return await fetchDetails(graph, id, withBody);
+    } catch (error) {
+      // No answer, "slow down" or "sign in again" is about the mailbox, not the message.
+      if (!(error instanceof GraphError) || error.status < 400 || error.status === 401 || error.status === 429) throw error;
+      if (!error.isTemporary || givesUp(before[id], Object.keys(before).length)) {
+        console.error("left out a message that cannot be read", mailbox.id, id, error.status, error.code);
+      } else {
+        held.add(id);
+      }
+      return null;
+    }
+  };
+  return {
+    held,
+    details(id: string, withBody: boolean): Promise<Details | null> {
+      const key = withBody ? id : `${id} headers`;
+      const found = asked.get(id) ?? asked.get(key) ?? attempt(id, withBody);
+      asked.set(key, found);
+      return found;
+    },
+  };
+}
+type Reader = ReturnType<typeof reader>;
+
 export type Stranger = EmailAddress & { subject: string; seenAt: Date };
 type Found = Stranger & { envelope: Envelope };
 
+type Ingested = {
+  /** How many were saved. */
+  stored: number;
+  /** The people on them whom we do not know. */
+  strangers: Stranger[];
+  /** Messages that could not be read just now. If there are any, the same batch has to be given again. */
+  held: string[];
+};
+
 /**
  * Saves the messages that concern the CRM and records what they mean for email
- * we sent: answers and failures. Returns how many were saved, and the people on
- * them whom we do not know. Messages we have already are skipped.
+ * we sent: answers and failures. Messages we have already are skipped. An
+ * answer counts even if the message itself is not kept, because it is from an
+ * address we do not know, is marked private, or is in a conversation somebody
+ * took out of the CRM.
  */
 export async function ingest(
   mailbox: Mailbox,
   graph: GraphClient,
   envelopes: Envelope[],
   us: Us,
-): Promise<{ stored: number; strangers: Stranger[] }> {
+): Promise<Ingested> {
   const removed = new Set(readSyncState(mailbox.syncState).removed);
-  const fresh = (await withoutKnown(mailbox.id, envelopes)).filter((e) => !removed.has(e.conversationId));
-  if (fresh.length === 0) return { stored: 0, strangers: [] };
+  const fresh = await withoutKnown(mailbox.id, envelopes);
+  if (fresh.length === 0) return { stored: 0, strangers: [], held: [] };
 
+  const read = reader(mailbox, graph);
   const bounces = fresh.filter(looksLikeBounce);
-  const letters = fresh.filter((e) => !bounces.includes(e));
+  const letters = fresh.filter((e) => !bounces.includes(e) && !removed.has(e.conversationId));
   const directory = await loadDirectory(
     mailbox.workspaceId,
     letters.flatMap((e) => [e.from, ...e.to, ...e.cc, ...e.bcc]).map((p) => p.email),
@@ -113,7 +187,7 @@ export async function ingest(
   const wanted = matched.filter((m) => sends.get(m.envelope.internetMessageId ?? "")?.kind !== "campaign");
   const messages = (
     await inParallel(wanted, async ({ envelope, match }) => {
-      const details = await fetchDetails(graph, envelope.id, true);
+      const details = await read.details(envelope.id, true);
       // A company's newsletter is not correspondence, unless a contact's own name is on it.
       if (!details || (!match.contactId && isNewsletter(details.headers))) return null;
       return { envelope, match, details };
@@ -123,26 +197,82 @@ export async function ingest(
   // Before they are saved: if this is cut short the batch is done again, and
   // only messages that are not saved yet get this far.
   for (const { envelope, match, details } of messages) {
-    if (match.direction === "in" && !isAutoReply(envelope.subject, details.headers)) {
-      await recordReply(mailbox, envelope, details.headers);
-    }
+    if (match.direction === "in") await recordReply(mailbox, envelope, details.headers);
   }
-  for (const bounce of bounces) await recordBounce(mailbox, graph, bounce, us);
-  const threadOf = await storeMessages(
+  const others = fresh.filter((e) => !bounces.includes(e) && !isUs(us, e.from.email) && !wanted.some((w) => w.envelope === e));
+  for (const envelope of await mayAnswerUs(mailbox, others, removed)) {
+    const details = await read.details(envelope.id, false);
+    if (details) await recordReply(mailbox, envelope, details.headers);
+  }
+  for (const bounce of bounces) await recordBounce(mailbox, read, bounce, us);
+  const stored = await storeEach(
     mailbox,
-    messages.map(({ envelope, match, details }) => toNewMessage(envelope, match, details, sends)),
+    messages.filter((m) => !m.details.isPrivate).map(({ envelope, match, details }) => toNewMessage(envelope, match, details, sends)),
   );
 
-  return {
-    stored: threadOf.size,
-    strangers: await withoutBulk(
-      mailbox.workspaceId,
-      graph,
-      letters.flatMap((e) =>
-        strangers(e, us, directory).map((p) => ({ ...p, subject: e.subject, seenAt: e.sentAt, envelope: e })),
-      ),
-    ),
-  };
+  const found = letters.flatMap((e) =>
+    strangers(e, us, directory).map((p) => ({ ...p, subject: e.subject, seenAt: e.sentAt, envelope: e })),
+  );
+  return { stored, strangers: await fitToSuggest(read, found), held: [...read.held] };
+}
+
+/** Postgres on a value it will not take, as opposed to trouble of its own. */
+function isBadData(error: unknown): boolean {
+  const code = (e: unknown) => (e && typeof e === "object" && "code" in e ? String(e.code) : "");
+  return /^(22|54)/.test(code(error) || code((error as { cause?: unknown } | null)?.cause));
+}
+
+/** Saves them together, or one by one if there is something in one of them that cannot be stored. */
+async function storeEach(mailbox: Mailbox, messages: NewMessage[]): Promise<number> {
+  try {
+    return (await storeMessages(mailbox, messages)).size;
+  } catch (error) {
+    if (!isBadData(error)) throw error;
+  }
+  let stored = 0;
+  for (const message of messages) {
+    try {
+      stored += (await storeMessages(mailbox, [message])).size;
+    } catch (error) {
+      if (!isBadData(error)) throw error;
+      console.error("left out a message that cannot be stored", mailbox.id, message.providerMessageId, error);
+    }
+  }
+  return stored;
+}
+
+/**
+ * Which messages that are not for the CRM could still answer an email of ours:
+ * those in a conversation we know, or that have the subject of something we
+ * sent. Only the headers say for certain, and this saves asking for them all.
+ */
+async function mayAnswerUs(mailbox: Mailbox, envelopes: Envelope[], removed: ReadonlySet<string>): Promise<Envelope[]> {
+  if (envelopes.length === 0) return [];
+  const subjects = [...new Set(envelopes.map((e) => baseSubject(e.subject)).filter(Boolean))];
+  const bare = sql<string>`lower(regexp_replace(trim(${emailSends.subject}), '^((re|fwd?)\\s*:\\s*)+', '', 'i'))`;
+  const [threads, sent] = await Promise.all([
+    db
+      .select({ conversationId: emailThreads.providerThreadId })
+      .from(emailThreads)
+      .where(and(eq(emailThreads.mailboxId, mailbox.id), inArray(emailThreads.providerThreadId, envelopes.map((e) => e.conversationId)))),
+    subjects.length === 0
+      ? []
+      : db
+          .selectDistinct({ subject: bare })
+          .from(emailSends)
+          .where(
+            and(
+              eq(emailSends.workspaceId, mailbox.workspaceId),
+              sql`${emailSends.sentAt} > now() - interval '60 days'`,
+              inArray(bare, subjects),
+            ),
+          ),
+  ]);
+  const ours = new Set(threads.map((t) => t.conversationId));
+  const sentSubjects = new Set(sent.map((s) => s.subject));
+  return envelopes.filter(
+    (e) => removed.has(e.conversationId) || ours.has(e.conversationId) || sentSubjects.has(baseSubject(e.subject)),
+  );
 }
 
 async function withoutKnown(mailboxId: string, envelopes: Envelope[]): Promise<Envelope[]> {
@@ -191,9 +321,10 @@ function toNewMessage(
     to: e.to,
     cc: e.cc,
     subject: e.subject,
-    // Microsoft's own preview runs on into the quoted message.
-    snippet: snippetOf(ownWords({ bodyHtml: details.html, bodyText: details.text }), 250) || e.preview,
-    // Our own copy has no tracking in it. The one in Sent Items does.
+    // Microsoft's own preview runs on into the quoted message. And what is in
+    // Sent Items of ours has the unsubscribe line and the tracking in it.
+    snippet:
+      snippetOf(send ? htmlToText(send.bodyHtml) : ownWords({ bodyHtml: details.html, bodyText: details.text }), 250) || e.preview,
     bodyText: send ? htmlToText(send.bodyHtml) : details.text,
     bodyHtml: send ? send.bodyHtml : details.html,
     hasAttachments: e.hasAttachments,
@@ -214,16 +345,19 @@ async function threadOfConversation(mailboxId: string, conversationId: string): 
   return thread?.id ?? null;
 }
 
-async function recordReply(mailbox: Mailbox, e: Envelope, headers: Headers) {
+/** Records a message from outside as an answer to what we sent, if it is one. An "out of office" is not. */
+export async function recordReply(mailbox: Mailbox, e: Envelope, headers: Headers): Promise<void> {
+  if (isAutoReply(e.subject, headers)) return;
   const threadId = await threadOfConversation(mailbox.id, e.conversationId);
-  const send = await sendAnsweredBy({
-    workspaceId: mailbox.workspaceId,
-    replyIds: repliesTo(headers),
-    threadId,
-    person: e.from.email,
-    subject: e.subject,
-    at: e.sentAt,
-  });
+  const send =
+    (await sendAnsweredBy({
+      workspaceId: mailbox.workspaceId,
+      replyIds: repliesTo(headers),
+      threadId,
+      person: e.from.email,
+      subject: e.subject,
+      at: e.sentAt,
+    })) ?? (isNewsletter(headers) ? null : await sequenceEmailBefore(mailbox.workspaceId, e));
   if (!send) return;
   await recordEmailEvent(send, {
     type: "replied",
@@ -232,8 +366,30 @@ async function recordReply(mailbox: Mailbox, e: Envelope, headers: Headers) {
   });
 }
 
-async function recordBounce(mailbox: Mailbox, graph: GraphClient, e: Envelope, us: Us) {
-  const details = await fetchDetails(graph, e.id, true);
+/**
+ * Our last email to whoever wrote this, if they are in a sequence. Somebody who
+ * answers with a new email has answered all the same.
+ */
+async function sequenceEmailBefore(workspaceId: string, e: Envelope): Promise<typeof emailSends.$inferSelect | null> {
+  const [found] = await db
+    .select({ send: emailSends })
+    .from(emailSends)
+    .innerJoin(sequenceEnrollments, eq(sequenceEnrollments.id, emailSends.enrollmentId))
+    .where(
+      and(
+        eq(emailSends.workspaceId, workspaceId),
+        eq(emailSends.toEmail, cleanAddress(e.from.email)),
+        or(eq(sequenceEnrollments.status, "active"), eq(sequenceEnrollments.stoppedReason, UNSURE)),
+        sql`${emailSends.sentAt} <= ${e.sentAt.toISOString()}::timestamptz`,
+      ),
+    )
+    .orderBy(desc(emailSends.sentAt))
+    .limit(1);
+  return found?.send ?? null;
+}
+
+async function recordBounce(mailbox: Mailbox, read: Reader, e: Envelope, us: Us) {
+  const details = await read.details(e.id, true);
   if (!details) return;
   const notice = details.text ?? "";
   const named = header(details.headers, "X-Failed-Recipients");
@@ -259,29 +415,21 @@ async function recordBounce(mailbox: Mailbox, graph: GraphClient, e: Envelope, u
 }
 
 /**
- * Drops anybody who only sent us bulk mail. That takes a look at the headers of
- * one message from each sender we have not met before.
+ * Drops anybody who only sent us bulk mail, and messages marked as private. That
+ * takes a look at one message for each person: the latest, whose subject will
+ * be shown.
  */
-async function withoutBulk(workspaceId: string, graph: GraphClient, found: Found[]): Promise<Stranger[]> {
-  const unchecked = [...new Map(found.filter((f) => f.envelope.from.email === f.email).map((f) => [f.email, f.envelope.id]))];
-  if (unchecked.length === 0) return found;
-  const met = await db
-    .select({ email: suggestedContacts.email })
-    .from(suggestedContacts)
-    .where(
-      and(
-        eq(suggestedContacts.workspaceId, workspaceId),
-        inArray(suggestedContacts.email, unchecked.map(([email]) => email)),
-      ),
-    );
-  const metBefore = new Set(met.map((m) => m.email));
-  const bulk = new Set<string>();
-  await inParallel(
-    unchecked.filter(([email]) => !metBefore.has(email)),
-    async ([email, id]) => {
-      const details = await fetchDetails(graph, id, false);
-      if (!details || isNewsletter(details.headers)) bulk.add(email);
-    },
-  );
-  return found.filter((f) => !bulk.has(f.email));
+async function fitToSuggest(read: Reader, found: Found[]): Promise<Stranger[]> {
+  const byPerson = new Map<string, Found[]>();
+  for (const f of found) byPerson.set(f.email, [...(byPerson.get(f.email) ?? []), f]);
+  const fit = await inParallel([...byPerson.values()], async (theirs) => {
+    theirs.sort((a, b) => b.seenAt.getTime() - a.seenAt.getTime());
+    for (const [i, { email, envelope }] of theirs.entries()) {
+      const details = await read.details(envelope.id, false);
+      if (!details || details.isPrivate) continue;
+      return envelope.from.email === email && isNewsletter(details.headers) ? [] : theirs.slice(i);
+    }
+    return [];
+  });
+  return fit.flat();
 }

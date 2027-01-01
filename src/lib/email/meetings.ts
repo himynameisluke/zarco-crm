@@ -61,7 +61,7 @@ export function readMeeting(event: GraphEvent, us: Us, directory: Directory): Me
   const joinUrl = event.onlineMeeting?.joinUrl ?? "";
   return {
     id: event.iCalUId || event.id,
-    title: event.subject?.trim().slice(0, 300) || "Meeting",
+    title: event.subject?.trim().slice(0, 300).toWellFormed() || "Meeting",
     startsAt,
     endsAt,
     attendees: outsiders(parties, us).slice(0, 30),
