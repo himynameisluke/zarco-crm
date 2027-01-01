@@ -14,8 +14,10 @@ import {
   type DealStage,
   type DealType,
 } from "@/app/(app)/deals/schema";
+import { CustomFieldInputs } from "@/components/crm/custom-fields";
 import { EntityPicker } from "@/components/kit/entity-picker";
 import { Field, FormError, SubmitButton } from "@/components/kit/form";
+import { customInputName, type CustomField } from "@/lib/crm/custom-fields-values";
 import type { EntityOption } from "@/lib/crm/search";
 import { LEAD_SOURCES } from "@/lib/crm/vocabulary";
 import { businessDateString } from "@/lib/dates/business";
@@ -44,6 +46,7 @@ export type DealFormValues = {
   probability: string;
   description: string;
   tags: string;
+  custom?: unknown;
 };
 
 type DealFormProps = {
@@ -51,11 +54,13 @@ type DealFormProps = {
   deal?: { id: string; version: string };
   values: DealFormValues;
   members: { id: string; name: string }[];
+  /** The workspace's own fields for deals. */
+  fields: CustomField[];
 };
 
 const MORE = ["type", "leadSource", "nextStep", "nextStepDate", "probability", "tags", "description"];
 
-export function DealForm({ deal, values, members }: DealFormProps) {
+export function DealForm({ deal, values, members, fields }: DealFormProps) {
   const id = useId();
   const setUnsaved = useUnsavedWarning();
   const form = useActionForm(deal ? updateDeal.bind(null, deal.id) : createDeal);
@@ -70,7 +75,7 @@ export function DealForm({ deal, values, members }: DealFormProps) {
   }, [form.state, setUnsaved]);
   const [stage, setStage] = useState(values.stage);
   const lost = splitLostReason(values.lostReason);
-  const moreError = MORE.some((f) => errors[f]);
+  const moreError = [...MORE, ...fields.map((f) => customInputName(f.key))].some((name) => errors[name]);
 
   // The date box means "expected" on an open deal and "closed" on the others,
   // so it starts again with the right date whenever that changes.
@@ -279,6 +284,7 @@ export function DealForm({ deal, values, members }: DealFormProps) {
           <Field label="Tags" htmlFor={`${id}-tags`} error={errors.tags} optional hint="Separate them with commas.">
             <input id={`${id}-tags`} name="tags" defaultValue={values.tags} autoComplete="off" className="input" />
           </Field>
+          <CustomFieldInputs fields={fields} values={values.custom} errors={errors} />
           <Field
             label="Description"
             htmlFor={`${id}-about`}

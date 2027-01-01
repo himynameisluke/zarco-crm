@@ -3,11 +3,11 @@ import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { organizations } from "@/lib/db/schema";
-import { formErrors, formValues, STALE_ERROR, unchangedSince, type FormState } from "@/lib/forms";
+import { formErrors, type FormState, formValues, joinErrors, STALE_ERROR, unchangedSince } from "@/lib/forms";
 import { entityInWorkspace } from "@/lib/mcp/scope";
 import { isWorkspaceMember } from "@/lib/workspace/members";
 
-import { joinErrors, seenRecords, type SimilarRecord } from "./contacts-save";
+import { seenRecords, type SimilarRecord } from "./contacts-save";
 import { getCustomFields, mergeCustom, parseCustomFields } from "./custom-fields";
 import { isInside } from "./merge-run";
 import { companySchema } from "./organizations-form";

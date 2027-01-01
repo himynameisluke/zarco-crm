@@ -81,7 +81,7 @@ export default async function QuotesPage({
             <>
               <a href={hrefWith({}, "/quotes/export")} className="btn" download>
                 <Download size={15} aria-hidden />
-                CSV
+                Export
               </a>
               {newQuote}
             </>

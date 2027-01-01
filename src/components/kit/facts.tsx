@@ -13,8 +13,9 @@ export function Facts({ items }: { items: Array<Fact | null | undefined | false>
   if (shown.length === 0) return <p className="text-[13.5px] text-ink-3">Nothing filled in yet.</p>;
   return (
     <dl className="grid grid-cols-[minmax(92px,auto)_1fr] gap-x-4 gap-y-2 text-[13.5px]">
-      {shown.map((f) => (
-        <div key={f.label} className="contents">
+      {shown.map((f, i) => (
+        // A workspace can give a field of its own the name of one of ours.
+        <div key={`${f.label} ${i}`} className="contents">
           <dt className="text-ink-3">{f.label}</dt>
           <dd className="min-w-0 [overflow-wrap:anywhere]">{f.value}</dd>
         </div>

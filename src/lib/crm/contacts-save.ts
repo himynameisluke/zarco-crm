@@ -3,7 +3,7 @@ import { and, eq, ne, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { contacts, organizations } from "@/lib/db/schema";
-import { formErrors, formValues, STALE_ERROR, unchangedSince, type FormState } from "@/lib/forms";
+import { formErrors, type FormState, formValues, joinErrors, STALE_ERROR, unchangedSince } from "@/lib/forms";
 import { entityInWorkspace } from "@/lib/mcp/scope";
 import { isWorkspaceMember } from "@/lib/workspace/members";
 
@@ -23,14 +23,6 @@ type Saved = { id: string } | { problem: NonNullable<FormState> };
 const problem = (field: string, error: string): { problem: NonNullable<FormState> } => ({
   problem: { error, fieldErrors: { [field]: error } },
 });
-
-/** Puts the errors of the workspace's own fields with those of the fixed ones. */
-export function joinErrors(main: FormState, custom: Record<string, string> | null): NonNullable<FormState> | null {
-  const fieldErrors = { ...main?.fieldErrors, ...custom };
-  const messages = Object.values(fieldErrors);
-  if (messages.length === 0) return null;
-  return { error: messages.length === 1 ? messages[0] : "Check the fields marked below.", fieldErrors };
-}
 
 /** The ids of lookalikes that were on screen when the person pressed Save. */
 export const seenRecords = (formData: FormData) => String(formData.get("seen") ?? "").split(",");

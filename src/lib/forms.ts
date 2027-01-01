@@ -124,3 +124,11 @@ export const formVersion = (updatedAt: Date) => updatedAt.toISOString();
 
 export const STALE_ERROR =
   "Someone else changed this while you had it open. Copy anything you want to keep, then reload the page.";
+
+/** Puts the errors of the workspace's own fields with those of the fixed ones. */
+export function joinErrors(main: FormState, custom: Record<string, string> | null): NonNullable<FormState> | null {
+  const fieldErrors = { ...main?.fieldErrors, ...custom };
+  const messages = Object.values(fieldErrors);
+  if (messages.length === 0) return null;
+  return { error: messages.length === 1 ? messages[0] : "Check the fields marked below.", fieldErrors };
+}

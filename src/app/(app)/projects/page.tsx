@@ -103,7 +103,7 @@ export default async function ProjectsPage({
             <>
               <a href={hrefWith({ view: null }, "/projects/export")} className="btn" download>
                 <Download size={15} aria-hidden />
-                CSV
+                Export
               </a>
               {newProject}
             </>

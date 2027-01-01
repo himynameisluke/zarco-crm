@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql, type AnyColumn } from "drizzle-orm";
 import { z } from "zod";
 
 import { requireUser } from "@/lib/auth";
@@ -43,6 +43,8 @@ export async function logManualActivity(_: FormState, formData: FormData): Promi
     return { error: "That record no longer exists" };
   }
 
+  // Writing up last week's call does not undo today's. greatest() skips nulls.
+  const latest = (column: AnyColumn) => sql`greatest(${column}, ${at.toISOString()}::timestamptz)`;
   await db.transaction(async (tx) => {
     await tx.insert(activities).values({
       workspaceId: workspace.id,
@@ -58,23 +60,23 @@ export async function logManualActivity(_: FormState, formData: FormData): Promi
     // A note is not contact. The other three are.
     if (type === "note") {
       if (subjectType === "deal") {
-        await tx.update(deals).set({ lastActivityAt: at }).where(eq(deals.id, subjectId));
+        await tx.update(deals).set({ lastActivityAt: latest(deals.lastActivityAt) }).where(eq(deals.id, subjectId));
       }
       return;
     }
     let organizationId = subjectType === "organization" ? subjectId : null;
     if (subjectType === "contact") {
-      const [c] = await tx.update(contacts).set({ lastContactedAt: at }).where(eq(contacts.id, subjectId))
+      const [c] = await tx.update(contacts).set({ lastContactedAt: latest(contacts.lastContactedAt) }).where(eq(contacts.id, subjectId))
         .returning({ organizationId: contacts.organizationId });
       organizationId = c?.organizationId ?? null;
     }
     if (subjectType === "deal") {
-      const [d] = await tx.update(deals).set({ lastActivityAt: at }).where(eq(deals.id, subjectId))
+      const [d] = await tx.update(deals).set({ lastActivityAt: latest(deals.lastActivityAt) }).where(eq(deals.id, subjectId))
         .returning({ organizationId: deals.organizationId });
       organizationId = d?.organizationId ?? null;
     }
     if (organizationId) {
-      await tx.update(organizations).set({ lastContactedAt: at })
+      await tx.update(organizations).set({ lastContactedAt: latest(organizations.lastContactedAt) })
         .where(and(eq(organizations.id, organizationId), eq(organizations.workspaceId, workspace.id)));
     }
   });

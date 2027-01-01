@@ -5,6 +5,7 @@ import { DealForm } from "@/components/deals/deal-form";
 import { Page } from "@/components/kit/page";
 import { Topbar } from "@/components/nav/topbar";
 import { requireUser } from "@/lib/auth";
+import { getCustomFields } from "@/lib/crm/custom-fields";
 import { contactName } from "@/lib/crm/names";
 import { db } from "@/lib/db";
 import { contacts, organizations } from "@/lib/db/schema";
@@ -50,9 +51,10 @@ export default async function NewDealPage({
   const contactId = oneParam(params.contactId);
   const contact = isUuid(contactId) ? await findContact(workspace.id, contactId) : undefined;
   const companyId = oneParam(params.organizationId) ?? contact?.organizationId;
-  const [company, members] = await Promise.all([
+  const [company, members, fields] = await Promise.all([
     isUuid(companyId) ? findCompany(workspace.id, companyId) : null,
     getWorkspaceMembers(workspace.id),
+    getCustomFields(workspace.id, "deal"),
   ]);
 
   return (
@@ -61,6 +63,7 @@ export default async function NewDealPage({
       <Page width="narrow">
         <DealForm
           members={members.map(({ id, name }) => ({ id, name }))}
+          fields={fields}
           values={{
             name: "",
             stage: DEAL_STAGES.find((s) => s === oneParam(params.stage)) ?? "lead",

@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import { audit } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
+import { getCustomFields, mergeCustom, parseCustomFields } from "@/lib/crm/custom-fields";
 import { contactName } from "@/lib/crm/names";
 import { deleteSubjectRows } from "@/lib/crm/subjects";
 import { DEAL_ROLES, isTerm, normaliseTags } from "@/lib/crm/vocabulary";
@@ -14,7 +15,7 @@ import { db } from "@/lib/db";
 import { activities, contacts, dealContacts, deals, organizations, quotes } from "@/lib/db/schema";
 import { findDeals } from "@/lib/deals/queries";
 import { changeDealStage, createDealRecord, type StageResult } from "@/lib/deals/stage";
-import { dateField, formErrors, formValues, moneyField, STALE_ERROR, textField, type FormState } from "@/lib/forms";
+import { dateField, formErrors, formValues, joinErrors, moneyField, STALE_ERROR, textField, type FormState } from "@/lib/forms";
 import { isClosed } from "@/lib/deals/transition";
 import { isUuid } from "@/lib/ids";
 import { entityInWorkspace } from "@/lib/mcp/scope";
@@ -119,12 +120,21 @@ async function checkLinks(
   return null;
 }
 
+/** What the deal form sent, or what is wrong with it. */
+async function readDealForm(workspaceId: string, formData: FormData, existing?: unknown) {
+  const parsed = dealSchema.safeParse(formValues(formData));
+  const custom = parseCustomFields(await getCustomFields(workspaceId, "deal"), formData, existing);
+  const problem = joinErrors(parsed.success ? null : formErrors(parsed.error), custom.fieldErrors);
+  if (problem) return { problem };
+  return { data: parsed.data!, custom: mergeCustom(existing, custom.values) };
+}
+
 export async function createDeal(_: FormState, formData: FormData): Promise<FormState> {
   const user = await requireUser();
   const workspace = await requireCurrentWorkspace();
-  const parsed = dealSchema.safeParse(formValues(formData));
-  if (!parsed.success) return formErrors(parsed.error);
-  const { stage, value, closeDate, lostChoice, lostDetail, tags, currency, type, ...fields } = parsed.data;
+  const form = await readDealForm(workspace.id, formData);
+  if (form.problem) return form.problem;
+  const { stage, value, closeDate, lostChoice, lostDetail, tags, currency, type, ...fields } = form.data;
   const ownerId = fields.ownerId ?? user.id;
 
   const broken = await checkLinks(workspace.id, { ...fields, ownerId }, formData.get("contactConfirmed") === "yes");
@@ -134,7 +144,7 @@ export async function createDeal(_: FormState, formData: FormData): Promise<Form
     workspaceId: workspace.id,
     userId: user.id,
     move: { to: stage, closeDate, lostReason: lostReason(lostChoice, lostDetail) },
-    values: { ...fields, ownerId, type, currency, valuePence: value, tags: normaliseTags(tags) },
+    values: { ...fields, ownerId, type, currency, valuePence: value, tags: normaliseTags(tags), custom: form.custom },
   });
   if (!result.ok) return { error: result.message, fieldErrors: { closeDate: result.message } };
 
@@ -152,9 +162,15 @@ export async function createDeal(_: FormState, formData: FormData): Promise<Form
 export async function updateDeal(id: string, _: FormState, formData: FormData): Promise<FormState> {
   const user = await requireUser();
   const workspace = await requireCurrentWorkspace();
-  const parsed = dealSchema.safeParse(formValues(formData));
-  if (!parsed.success) return formErrors(parsed.error);
-  const { stage, value, closeDate, lostChoice, lostDetail, tags, ...fields } = parsed.data;
+  if (!isUuid(id)) return { error: GONE };
+  const [before] = await db
+    .select({ custom: deals.custom })
+    .from(deals)
+    .where(and(eq(deals.id, id), eq(deals.workspaceId, workspace.id)));
+  if (!before) return { error: GONE };
+  const form = await readDealForm(workspace.id, formData, before.custom);
+  if (form.problem) return form.problem;
+  const { stage, value, closeDate, lostChoice, lostDetail, tags, ...fields } = form.data;
 
   const broken = await checkLinks(workspace.id, fields, formData.get("contactConfirmed") === "yes");
   if (broken) return broken;
@@ -166,7 +182,7 @@ export async function updateDeal(id: string, _: FormState, formData: FormData): 
     userId: user.id,
     version: String(formData.get("version") ?? ""),
     move: { to: stage, closeDate, lostReason: stage === "lost" ? lostReason(lostChoice, lostDetail) : undefined },
-    set: { ...fields, valuePence: value, tags: normaliseTags(tags) },
+    set: { ...fields, valuePence: value, tags: normaliseTags(tags), custom: form.custom },
   });
   if (!result.ok) return stageError(result, workspace.id, id);
 

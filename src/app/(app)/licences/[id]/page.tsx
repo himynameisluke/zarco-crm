@@ -76,7 +76,7 @@ export default async function LicencePage({ params }: Params) {
             {portal ? (
               <a href={portal} target="_blank" rel="noreferrer" className="btn pointer-coarse:h-10">
                 <ExternalLink size={15} aria-hidden />
-                <span className="max-sm:sr-only">Open in the licensing</span> <span className="max-sm:capitalize">portal</span>
+                <span><span className="max-sm:sr-only">Open in the licensing </span><span className="max-sm:capitalize">portal</span></span>
               </a>
             ) : null}
             <AccountTaskButton

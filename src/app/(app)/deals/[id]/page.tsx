@@ -19,6 +19,8 @@ import { Topbar } from "@/components/nav/topbar";
 import { RecordTasks } from "@/components/tasks/record-tasks";
 import { RecordTimeline } from "@/components/timeline/record-timeline";
 import { requireUser } from "@/lib/auth";
+import { getCustomFields } from "@/lib/crm/custom-fields";
+import { customText, customValues } from "@/lib/crm/custom-fields-values";
 import { LEAD_SOURCES, term } from "@/lib/crm/vocabulary";
 import { businessDateString } from "@/lib/dates/business";
 import { formatDay } from "@/lib/dates/calendar";
@@ -59,11 +61,12 @@ export default async function DealPage({ params }: Props) {
   const deal = await getDeal(workspace.id, id);
   if (!deal) notFound();
 
-  const [people, links, members, settings] = await Promise.all([
+  const [people, links, members, settings, fields] = await Promise.all([
     getDealPeople(workspace.id, deal),
     getDealLinks(workspace.id, id),
     getWorkspaceMembers(workspace.id),
     getWorkspaceSettings(workspace.id),
+    getCustomFields(workspace.id, "deal"),
   ]);
 
   const now = new Date();
@@ -297,6 +300,7 @@ export default async function DealPage({ params }: Props) {
                         ),
                       }
                     : null,
+                  ...fields.map((field) => ({ label: field.label, value: customText(field, customValues(deal.custom)[field.key]) })),
                   { label: "Added", value: formatDateShort(deal.createdAt) },
                 ]}
               />

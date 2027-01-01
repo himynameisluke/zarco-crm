@@ -5,6 +5,7 @@ import { DealForm } from "@/components/deals/deal-form";
 import { Page } from "@/components/kit/page";
 import { Topbar } from "@/components/nav/topbar";
 import { requireUser } from "@/lib/auth";
+import { getCustomFields } from "@/lib/crm/custom-fields";
 import { getDeal, getDealPeople } from "@/lib/deals/detail";
 import { moneyInput } from "@/lib/deals/totals";
 import { formVersion } from "@/lib/forms";
@@ -20,9 +21,10 @@ export default async function EditDealPage({ params }: { params: Promise<{ id: s
   const id = idParam((await params).id);
   const deal = await getDeal(workspace.id, id);
   if (!deal) notFound();
-  const [people, members] = await Promise.all([
+  const [people, members, fields] = await Promise.all([
     getDealPeople(workspace.id, deal),
     getWorkspaceMembers(workspace.id),
+    getCustomFields(workspace.id, "deal"),
   ]);
   const main = people.find((p) => p.main);
 
@@ -39,6 +41,7 @@ export default async function EditDealPage({ params }: { params: Promise<{ id: s
         <DealForm
           deal={{ id, version: formVersion(deal.updatedAt) }}
           members={members.map((m) => ({ id: m.id, name: m.name }))}
+          fields={fields}
           values={{
             name: deal.name,
             stage: deal.stage,
@@ -60,6 +63,7 @@ export default async function EditDealPage({ params }: { params: Promise<{ id: s
             probability: deal.probability === null ? "" : String(deal.probability),
             description: deal.description ?? "",
             tags: deal.tags.join(", "),
+            custom: deal.custom,
           }}
         />
       </Page>
