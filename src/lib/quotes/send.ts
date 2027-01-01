@@ -1,0 +1,131 @@
+import "server-only";
+import { and, eq } from "drizzle-orm";
+
+import { appUrl } from "@/lib/app-url";
+import { db } from "@/lib/db";
+import { emailSends, mailboxes, quotes } from "@/lib/db/schema";
+import { escapeHtml } from "@/lib/email/merge";
+import { sendEmail } from "@/lib/email/outbound";
+import { getMailboxTransport } from "@/lib/email/transports/mailbox";
+
+import { publishQuote, recordSent, type Actor, type Quote, type Refusal } from "./writes";
+
+/** The client's link. It does nothing until the quote has been sent. */
+export const quoteLink = (publicToken: string) => appUrl(`/q/${publicToken}`);
+
+export const NO_MAILBOX =
+  "Your mailbox is not connected, so the CRM cannot send this for you. Connect it in Settings, Connections.";
+
+/** The signed-in person's own mailbox, if it is ready to send. */
+export async function findMailbox(workspaceId: string, userId: string) {
+  const [mailbox] = await db
+    .select({
+      id: mailboxes.id,
+      email: mailboxes.email,
+      displayName: mailboxes.displayName,
+      signatureHtml: mailboxes.signatureHtml,
+    })
+    .from(mailboxes)
+    .where(
+      and(eq(mailboxes.workspaceId, workspaceId), eq(mailboxes.userId, userId), eq(mailboxes.status, "active")),
+    )
+    .limit(1);
+  return mailbox ?? null;
+}
+
+export type QuoteEmail = {
+  toName: string | null;
+  toEmail: string;
+  contactId: string | null;
+  subject: string;
+  message: string;
+};
+
+/** The message as typed, then a button to the quote, then the sender's signature. */
+export function quoteEmailHtml(message: string, link: string, label: string, signatureHtml: string | null): string {
+  const paragraphs = message
+    .trim()
+    .split(/\n{2,}/)
+    .map((p) => `<p>${escapeHtml(p).replaceAll("\n", "<br>")}</p>`)
+    .join("");
+  const href = escapeHtml(link);
+  return (
+    `${paragraphs}<p><a href="${href}" style="display:inline-block;padding:11px 18px;border-radius:10px;` +
+    `background:#ffc72e;color:#2b1b0e;font-weight:600;text-decoration:none">${escapeHtml(label)}</a></p>` +
+    `<p style="font-size:13px;color:#6a5644">Or open this link: <a href="${href}">${href}</a></p>${signatureHtml ?? ""}`
+  );
+}
+
+/**
+ * Emails a draft to the client from the sender's own mailbox.
+ *
+ * The quote is marked as sent first, so that two people pressing Send at once
+ * cannot email the client twice, and so that the link works when it arrives.
+ * If the email does not go, the quote is put back to a draft.
+ */
+export async function emailQuote(
+  actor: Actor,
+  quoteId: string,
+  email: QuoteEmail,
+): Promise<{ quote: Quote } | Refusal> {
+  const mailbox = await findMailbox(actor.workspaceId, actor.userId);
+  const transport = mailbox && (await getMailboxTransport(actor.workspaceId, mailbox.id));
+  if (!mailbox || !transport) return { error: NO_MAILBOX };
+
+  const published = await db.transaction((tx) =>
+    publishQuote(tx, actor, quoteId, { name: email.toName, email: email.toEmail }),
+  );
+  if ("error" in published) return published;
+  const { quote } = published;
+
+  const result = await sendEmail(
+    {
+      workspaceId: actor.workspaceId,
+      kind: "direct",
+      toEmail: email.toEmail,
+      contactId: email.contactId,
+      subject: email.subject,
+      bodyHtml: quoteEmailHtml(
+        email.message,
+        quoteLink(quote.publicToken),
+        `View quote ${quote.quoteNumber}`,
+        mailbox.signatureHtml,
+      ),
+      merge: {},
+      // The quote's own page says when it has been opened.
+      trackOpens: false,
+      trackClicks: false,
+      sentBy: actor.userId,
+      mailboxId: mailbox.id,
+    },
+    transport,
+  ).catch((error: unknown) => ({
+    status: "failed" as const,
+    error: error instanceof Error ? error.message : "Sending failed",
+    sendId: null,
+  }));
+
+  if (result.status !== "sent") {
+    await unpublish(quote, result.sendId);
+    const why = "error" in result ? result.error : "Sending failed";
+    return { error: `The email did not go, so the quote is still a draft. ${why}` };
+  }
+  await db.transaction((tx) => recordSent(tx, actor, quote, `Emailed from ${mailbox.email}`));
+  return { quote };
+}
+
+async function unpublish(quote: Quote, sendId: string | null) {
+  await db.transaction(async (tx) => {
+    // So that nothing picks it up later and sends a link to a draft.
+    if (sendId) {
+      await tx
+        .update(emailSends)
+        .set({ status: "failed" })
+        .where(and(eq(emailSends.id, sendId), eq(emailSends.status, "queued")));
+    }
+    await tx
+      .update(quotes)
+      .set({ status: "draft", sentAt: null, recipientName: null, recipientEmail: null, updatedAt: new Date() })
+      .where(and(eq(quotes.id, quote.id), eq(quotes.status, "sent"), eq(quotes.publicToken, quote.publicToken)));
+  });
+}

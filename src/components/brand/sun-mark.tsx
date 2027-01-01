@@ -10,6 +10,17 @@ const SEEDS = Array.from({ length: 9 }, (_, i) => {
 
 const TURNS = Array.from({ length: 12 }, (_, i) => i * 30);
 
+/** The drawing itself, for anything that cannot use the component, such as a PDF. */
+export const MARK = {
+  petal: PETAL,
+  turns: TURNS,
+  seeds: SEEDS,
+  backPetals: "#f3a11a",
+  frontPetals: "#ffc72e",
+  face: "#3a2212",
+  seed: "#e0a35a",
+};
+
 /** Zarco's mark, the sunflower from www.zarcohq.com. */
 export function SunMark({ size = 28, className }: { size?: number; className?: string }) {
   return (

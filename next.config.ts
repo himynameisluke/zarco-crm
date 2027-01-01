@@ -1,6 +1,11 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // The fonts for quote PDFs are opened by name, which the build cannot see.
+  outputFileTracingIncludes: {
+    "/quotes/*/pdf": ["./src/lib/quotes/fonts/*.ttf"],
+    "/q/*/pdf": ["./src/lib/quotes/fonts/*.ttf"],
+  },
   async rewrites() {
     return [
       // OAuth 2.1 + MCP discovery metadata. Folders starting with a dot are

@@ -1,73 +1,50 @@
-import { desc, eq } from "drizzle-orm";
-import { FileText } from "lucide-react";
+import type { Metadata } from "next";
 
-import { db } from "@/lib/db";
-import { contacts, deals, organizations } from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { Page } from "@/components/kit/page";
 import { Topbar } from "@/components/nav/topbar";
 import { QuoteForm } from "@/components/quotes/quote-form";
-import { createQuote } from "../actions";
+import { oneParam } from "@/lib/ids";
+import { lookUpDeal } from "@/lib/quotes/links";
+import { ratePercent } from "@/lib/quotes/totals";
+import { quoteDefaults } from "@/lib/quotes/writes";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
 
-function contactName(c: { firstName: string | null; lastName: string | null; email: string | null }) {
-  const name = [c.firstName, c.lastName].filter(Boolean).join(" ");
-  return name || c.email || "Unnamed";
-}
+import { saveNewQuote } from "../actions";
 
-export default async function NewQuotePage() {
-  await requireUser();
+export const metadata: Metadata = { title: "New quote" };
+
+export default async function NewQuotePage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const workspace = await requireCurrentWorkspace();
-
-  const [orgOptions, dealOptions, contactRows] = await Promise.all([
-    db
-      .select({ id: organizations.id, name: organizations.name })
-      .from(organizations)
-      .where(eq(organizations.workspaceId, workspace.id))
-      .orderBy(desc(organizations.updatedAt))
-      .limit(200),
-    db
-      .select({ id: deals.id, name: deals.name })
-      .from(deals)
-      .where(eq(deals.workspaceId, workspace.id))
-      .orderBy(desc(deals.updatedAt))
-      .limit(200),
-    db
-      .select({
-        id: contacts.id,
-        firstName: contacts.firstName,
-        lastName: contacts.lastName,
-        email: contacts.email,
-      })
-      .from(contacts)
-      .where(eq(contacts.workspaceId, workspace.id))
-      .orderBy(desc(contacts.updatedAt))
-      .limit(200),
-  ]);
-
-  const contactOptions = contactRows.map((c) => ({
-    id: c.id,
-    name: contactName(c),
-  }));
+  const dealId = oneParam((await searchParams).dealId);
+  const [defaults, from] = await Promise.all([quoteDefaults(workspace.id), dealId ? lookUpDeal(dealId) : null]);
+  const percent = ratePercent(defaults.taxRate);
 
   return (
     <>
-      <Topbar
-        crumbs={[
-          { icon: FileText, label: "Quotes" },
-          { label: "New" },
-        ]}
-      />
-      <main className="screen flex-1 overflow-auto" style={{ minWidth: 0 }}>
-        <div className="mx-auto max-w-4xl p-4 lg:p-8">
-          <QuoteForm
-            action={createQuote}
-            organizationOptions={orgOptions}
-            dealOptions={dealOptions}
-            contactOptions={contactOptions}
-            cancelHref="/quotes"
-          />
-        </div>
-      </main>
+      <Topbar crumbs={[{ label: "Quotes", href: "/quotes" }, { label: "New quote" }]} />
+      <Page width="narrow" className="max-w-4xl">
+        <QuoteForm
+          action={saveNewQuote}
+          submitLabel="Save draft"
+          cancelHref={from ? `/deals/${from.deal.id}` : "/quotes"}
+          defaultVatPercent={String(percent || 20)}
+          initial={{
+            company: from?.company ?? null,
+            deal: from ? { ...from.deal, companyId: from.company?.id } : null,
+            contact: from?.contact ?? null,
+            currency: from?.currency ?? "GBP",
+            vatPercent: percent > 0 ? String(percent) : null,
+            validUntil: defaults.validUntil,
+            notes: null,
+            terms: defaults.terms,
+            lines: [],
+          }}
+        />
+      </Page>
     </>
   );
 }

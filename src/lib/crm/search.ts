@@ -5,6 +5,7 @@ import type { PgColumn } from "drizzle-orm/pg-core";
 
 import { db } from "@/lib/db";
 import { contacts, deals, organizations, projects } from "@/lib/db/schema";
+import { isUuid } from "@/lib/ids";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 
 import { contactName } from "./names";
@@ -19,12 +20,19 @@ const contains = (column: PgColumn | SQL, query: string) =>
 /**
  * Records for a picker: the best matches for what was typed, or the most
  * recently edited ones before anything is. Searching on the server means a
- * picker reaches every record and not just the newest 200.
+ * picker reaches every record and not just the newest 200. With
+ * `companyFirst`, a company's id, that company's own records come first.
  */
-export async function searchEntities(kind: EntityKind, query: string): Promise<EntityOption[]> {
+export async function searchEntities(
+  kind: EntityKind,
+  query: string,
+  companyFirst?: string,
+): Promise<EntityOption[]> {
   const workspace = await requireCurrentWorkspace();
   const q = query.trim().slice(0, 100);
   const LIMIT = 20;
+  const ownFirst = (column: PgColumn) =>
+    isUuid(companyFirst) ? [sql`(${column} is not distinct from ${companyFirst}::uuid) desc`] : [];
 
   if (kind === "contact") {
     const fullName = sql`concat_ws(' ', ${contacts.firstName}, ${contacts.lastName})`;
@@ -44,7 +52,7 @@ export async function searchEntities(kind: EntityKind, query: string): Promise<E
           q ? or(contains(fullName, q), contains(contacts.email, q), contains(organizations.name, q)) : undefined,
         ),
       )
-      .orderBy(desc(contacts.updatedAt))
+      .orderBy(...ownFirst(contacts.organizationId), desc(contacts.updatedAt))
       .limit(LIMIT);
     return rows.map((r) => ({
       id: r.id,
@@ -79,7 +87,7 @@ export async function searchEntities(kind: EntityKind, query: string): Promise<E
         q ? or(contains(table.name, q), contains(organizations.name, q)) : undefined,
       ),
     )
-    .orderBy(desc(table.updatedAt))
+    .orderBy(...ownFirst(table.organizationId), desc(table.updatedAt))
     .limit(LIMIT);
   return rows.map((r) => ({ id: r.id, label: r.name, sublabel: r.company ?? undefined }));
 }

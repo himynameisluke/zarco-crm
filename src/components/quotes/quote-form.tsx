@@ -1,451 +1,342 @@
 "use client";
 
-import { useMemo, useState } from "react";
-
-import { useActionForm } from "@/lib/use-action-form";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Loader2, Plus, Trash2 } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { EntityCombobox } from "@/components/ui/entity-combobox";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatMoney } from "@/lib/format";
-import {
-  quickCreateContact,
-  quickCreateDeal,
-  quickCreateOrganization,
-} from "@/app/(app)/quotes/quick-create";
+import { EntityPicker } from "@/components/kit/entity-picker";
+import { Field, FormError, SubmitButton } from "@/components/kit/form";
+import { Section } from "@/components/kit/page";
+import type { EntityOption } from "@/lib/crm/search";
+import { formatMoneyExact } from "@/lib/format";
+import type { FormState } from "@/lib/forms";
+import { createFromPicker, lookUpContactCompany, lookUpDeal } from "@/lib/quotes/links";
+import type { LineDraft } from "@/lib/quotes/input";
+import { taxPence, vatLabel } from "@/lib/quotes/totals";
+import { useActionForm } from "@/lib/use-action-form";
 
-type Option = { id: string; name: string };
+import { draftTotalPence, firstLines, QuoteLines, type EditorLine } from "./quote-lines";
 
-type LineItem = {
-  description: string;
-  quantity: string;
-  unitPrice: string;
+/** A record the quote is linked to, and the company that record belongs to. */
+type Linked = EntityOption & { companyId?: string | null };
+
+export type QuoteFormValues = {
+  company: EntityOption | null;
+  deal: Linked | null;
+  contact: Linked | null;
+  currency: string;
+  /** "20", or null for no VAT. */
+  vatPercent: string | null;
+  validUntil: string | null;
+  notes: string | null;
+  terms: string | null;
+  lines: LineDraft[];
+  version?: string;
 };
-
-type QuoteFormProps = {
-  action: (state: unknown, formData: FormData) => Promise<{ error?: string } | void>;
-  defaultValues?: {
-    dealId?: string | null;
-    organizationId?: string | null;
-    contactId?: string | null;
-    taxRate?: string | null;
-    validUntil?: string | null;
-    notes?: string | null;
-    currency?: string | null;
-    lineItems?: Array<{
-      description: string;
-      quantity: string;
-      unitPricePence: number;
-    }>;
-  };
-  organizationOptions: Option[];
-  dealOptions: Option[];
-  contactOptions: Option[];
-  submitLabel?: string;
-  cancelHref: string;
-};
-
-function emptyLine(): LineItem {
-  return { description: "", quantity: "1", unitPrice: "" };
-}
-
-function penceToPounds(pence: number): string {
-  return (pence / 100).toFixed(2);
-}
 
 export function QuoteForm({
   action,
-  defaultValues,
-  organizationOptions,
-  dealOptions,
-  contactOptions,
-  submitLabel = "Save quote",
+  initial,
+  defaultVatPercent,
+  submitLabel,
   cancelHref,
-}: QuoteFormProps) {
-  const initialItems: LineItem[] =
-    defaultValues?.lineItems && defaultValues.lineItems.length > 0
-      ? defaultValues.lineItems.map((li) => ({
-          description: li.description,
-          quantity: li.quantity,
-          unitPrice: penceToPounds(li.unitPricePence),
-        }))
-      : [emptyLine()];
+}: {
+  action: (state: FormState, formData: FormData) => Promise<FormState>;
+  initial: QuoteFormValues;
+  defaultVatPercent: string;
+  submitLabel: string;
+  cancelHref: string;
+}) {
+  const form = useActionForm(action);
+  const errors = form.state?.fieldErrors;
+  const root = useRef<HTMLFormElement>(null);
 
-  const [lineItems, setLineItems] = useState<LineItem[]>(initialItems);
-  const [taxRate, setTaxRate] = useState<string>(
-    defaultValues?.taxRate ? (Number(defaultValues.taxRate) * 100).toString() : "0",
-  );
+  const [company, setCompany] = useState(initial.company);
+  const [deal, setDeal] = useState(initial.deal);
+  const [contact, setContact] = useState(initial.contact);
+  const [currency, setCurrency] = useState(initial.currency);
+  // A picker keeps its own choice, so one that is filled in for you is started afresh.
+  const [filled, setFilled] = useState({ company: 0, deal: 0, contact: 0 });
+  const fill = (which: keyof typeof filled) => setFilled((n) => ({ ...n, [which]: n[which] + 1 }));
+  const [lookupError, setLookupError] = useState<string>();
+  // Only the answer about the record chosen last may fill in the form.
+  const latestLookup = useRef(0);
 
-  // Controlled values for the comboboxes. We also keep newly-created rows
-  // in local state so they show up immediately after a quick-create (the
-  // server-rendered list doesn't refresh until the form action runs).
-  const [selectedOrgId, setSelectedOrgId] = useState<string | null>(
-    defaultValues?.organizationId ?? null,
-  );
-  const [selectedContactId, setSelectedContactId] = useState<string | null>(
-    defaultValues?.contactId ?? null,
-  );
-  const [selectedDealId, setSelectedDealId] = useState<string | null>(
-    defaultValues?.dealId ?? null,
-  );
-  const [orgOptions, setOrgOptions] = useState(organizationOptions);
-  const [contactOpts, setContactOpts] = useState(contactOptions);
-  const [dealOpts, setDealOpts] = useState(dealOptions);
+  const [lines, setLines] = useState<EditorLine[]>(() => firstLines(initial.lines));
+  const [chargeVat, setChargeVat] = useState(initial.vatPercent !== null);
+  const [vatPercent, setVatPercent] = useState(initial.vatPercent ?? defaultVatPercent);
+  // The one the form was opened with, even if the page is refreshed behind it.
+  const [version] = useState(initial.version);
 
-  const { state, pending, onSubmit } = useActionForm(action);
+  // After a failed save, go to the first thing to put right.
+  useEffect(() => {
+    if (form.state?.error) {
+      root.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-invalid="true"] button')?.focus();
+    }
+  }, [form.state]);
 
-  const totals = useMemo(() => {
-    const subtotal = lineItems.reduce((sum, li) => {
-      const q = Number(li.quantity);
-      const p = Number(li.unitPrice);
-      if (!Number.isFinite(q) || !Number.isFinite(p)) return sum;
-      return sum + q * p;
-    }, 0);
-    const taxFraction = Number(taxRate) / 100;
-    const tax = subtotal * (Number.isFinite(taxFraction) ? taxFraction : 0);
-    const total = subtotal + tax;
-    return {
-      subtotalPence: Math.round(subtotal * 100),
-      taxPence: Math.round(tax * 100),
-      totalPence: Math.round(total * 100),
+  const fillCompany = (next: EntityOption) => {
+    setCompany(next);
+    fill("company");
+  };
+  const fillDeal = (next: Linked | null) => {
+    setDeal(next);
+    fill("deal");
+  };
+  const fillContact = (next: Linked | null) => {
+    setContact(next);
+    fill("contact");
+  };
+
+  function chooseCompany(next: EntityOption | null) {
+    setCompany(next);
+    // A deal or a person at another company cannot stay.
+    if (deal?.companyId && deal.companyId !== next?.id) fillDeal(null);
+    if (contact?.companyId && contact.companyId !== next?.id) fillContact(null);
+  }
+
+  /** Asks the server about a choice, and uses the answer unless another choice has been made since. */
+  async function lookUp<T>(ask: Promise<T | null>, fillIn: (found: T) => void) {
+    const mine = ++latestLookup.current;
+    setLookupError(undefined);
+    const found = await ask.catch(() => undefined);
+    if (mine !== latestLookup.current) return;
+    if (found) fillIn(found);
+    else if (found === undefined) setLookupError("Could not fill in the rest. Choose it yourself.");
+  }
+
+  function chooseDeal(next: EntityOption | null) {
+    setDeal(next);
+    if (!next) return;
+    void lookUp(lookUpDeal(next.id), (found) => {
+      setDeal({ ...next, companyId: found.company?.id });
+      setCurrency(found.currency);
+      if (found.company) fillCompany(found.company);
+      if (found.contact) fillContact(found.contact);
+      else if (found.company && contact?.companyId && contact.companyId !== found.company.id) fillContact(null);
+    });
+  }
+
+  function chooseContact(next: EntityOption | null) {
+    setContact(next);
+    if (!next) return;
+    void lookUp(lookUpContactCompany(next.id), (found) => {
+      setContact({ ...next, companyId: found.id });
+      if (!company) fillCompany(found);
+    });
+  }
+
+  const creator =
+    (kind: "organization" | "contact" | "deal", companyId: string | null) => async (name: string) => {
+      const made = await createFromPicker(kind, name, companyId);
+      if ("error" in made) throw new Error(made.error);
+      return made.option;
     };
-  }, [lineItems, taxRate]);
 
-  function updateLine(index: number, patch: Partial<LineItem>) {
-    setLineItems((prev) =>
-      prev.map((li, i) => (i === index ? { ...li, ...patch } : li)),
-    );
-  }
-
-  function addLine() {
-    setLineItems((prev) => [...prev, emptyLine()]);
-  }
-
-  function removeLine(index: number) {
-    setLineItems((prev) => (prev.length === 1 ? prev : prev.filter((_, i) => i !== index)));
-  }
-
-  // Serialise line items for the server action.
-  const lineItemsForSubmit = lineItems
-    .filter((li) => li.description.trim().length > 0)
-    .map((li) => ({
-      description: li.description,
-      quantity: Number(li.quantity) || 0,
-      unitPricePounds: Number(li.unitPrice) || 0,
-    }));
+  const subtotal = lines.reduce((sum, line) => sum + (draftTotalPence(line) ?? 0), 0);
+  const rate = chargeVat && Number(vatPercent) <= 100 ? Number(vatPercent) / 100 || 0 : 0;
+  const tax = taxPence(subtotal, rate);
 
   return (
-    <form onSubmit={onSubmit} className="space-y-6">
+    <form ref={root} onSubmit={form.onSubmit} className="grid gap-4" noValidate>
+      <input type="hidden" name="currency" value={currency} />
       <input
         type="hidden"
-        name="lineItems"
-        value={JSON.stringify(lineItemsForSubmit)}
+        name="lines"
+        value={JSON.stringify(
+          lines.map(({ description, quantity, unitPrice }) => ({ description, quantity, unitPrice })),
+        )}
       />
-      <input
-        type="hidden"
-        name="taxRate"
-        value={String((Number(taxRate) || 0) / 100)}
-      />
-      <input type="hidden" name="currency" value={defaultValues?.currency ?? "GBP"} />
+      {version ? <input type="hidden" name="version" value={version} /> : null}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Recipient</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-3">
-          <div className="grid gap-2">
-            <Label>
-              Organization <span className="text-destructive">*</span>
-            </Label>
-            <EntityCombobox
-              name="organizationId"
-              entityNoun="organization"
-              required
-              disabled={pending}
-              value={selectedOrgId}
-              onChange={setSelectedOrgId}
-              items={orgOptions.map((o) => ({ id: o.id, label: o.name }))}
-              onCreate={async (q) => {
-                const created = await quickCreateOrganization(q);
-                setOrgOptions((prev) => [
-                  ...prev,
-                  { id: created.id, name: created.label },
-                ]);
-                return created;
-              }}
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label>
-              Linked deal <span className="text-destructive">*</span>
-            </Label>
-            <EntityCombobox
-              name="dealId"
-              entityNoun="deal"
-              required
-              disabled={pending}
-              value={selectedDealId}
-              onChange={setSelectedDealId}
-              items={dealOpts.map((d) => ({ id: d.id, label: d.name }))}
-              createHint={
-                selectedOrgId
-                  ? "Auto-linked to the selected organization. Stage: lead."
-                  : "Stage: lead. Pick an organization first to link it."
-              }
-              onCreate={async (q) => {
-                // selectedOrgId may be null here — that's allowed at the deal
-                // level (deals can be unlinked from an org). The quote itself
-                // still requires both.
-                const created = await quickCreateDeal(
-                  q,
-                  selectedOrgId ?? undefined,
-                );
-                setDealOpts((prev) => [
-                  ...prev,
-                  { id: created.id, name: created.label },
-                ]);
-                return created;
-              }}
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label>Contact</Label>
-            <EntityCombobox
-              name="contactId"
-              entityNoun="contact"
-              disabled={pending}
-              value={selectedContactId}
-              onChange={setSelectedContactId}
-              items={contactOpts.map((c) => ({ id: c.id, label: c.name }))}
-              createHint={
-                selectedOrgId
-                  ? "Name will be split into first/last. Auto-linked to the selected organization."
-                  : "Name will be split into first/last. Pick an organization first to link it."
-              }
-              onCreate={async (q) => {
-                const created = await quickCreateContact(
-                  q,
-                  selectedOrgId ?? undefined,
-                );
-                setContactOpts((prev) => [
-                  ...prev,
-                  { id: created.id, name: created.label },
-                ]);
-                return created;
-              }}
-            />
-          </div>
-        </CardContent>
-      </Card>
+      {/* Not clipped, so the lists of matches can hang over the edge. */}
+      <Section
+        title="Who it is for"
+        description="Choose the deal and the rest fills itself in."
+        className="overflow-visible"
+      >
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field label="Deal" htmlFor="quote-deal" error={errors?.dealId}>
+            <div data-invalid={Boolean(errors?.dealId)}>
+              <EntityPicker
+                key={filled.deal}
+                kind="deal"
+                id="quote-deal"
+                name="dealId"
+                defaultValue={deal}
+                onChange={chooseDeal}
+                onCreate={creator("deal", company?.id ?? null)}
+                companyFirst={company?.id}
+                invalid={Boolean(errors?.dealId)}
+                disabled={form.pending}
+              />
+            </div>
+          </Field>
+          <Field label="Company" htmlFor="quote-company" error={errors?.organizationId}>
+            <div data-invalid={Boolean(errors?.organizationId)}>
+              <EntityPicker
+                key={filled.company}
+                kind="organization"
+                id="quote-company"
+                name="organizationId"
+                defaultValue={company}
+                onChange={chooseCompany}
+                onCreate={creator("organization", null)}
+                invalid={Boolean(errors?.organizationId)}
+                disabled={form.pending}
+              />
+            </div>
+          </Field>
+          <Field label="Contact" htmlFor="quote-contact" error={errors?.contactId} optional>
+            <div data-invalid={Boolean(errors?.contactId)}>
+              <EntityPicker
+                key={filled.contact}
+                kind="contact"
+                id="quote-contact"
+                name="contactId"
+                defaultValue={contact}
+                onChange={chooseContact}
+                onCreate={creator("contact", company?.id ?? null)}
+                companyFirst={company?.id}
+                invalid={Boolean(errors?.contactId)}
+                disabled={form.pending}
+              />
+            </div>
+          </Field>
+        </div>
+        {lookupError ? (
+          <p role="alert" className="mt-3 text-[12.5px] text-crit-text">
+            {lookupError}
+          </p>
+        ) : null}
+      </Section>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Line items</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>Description</th>
-                <th style={{ width: 90, textAlign: "right" }}>Qty</th>
-                <th style={{ width: 130, textAlign: "right" }}>Unit (£)</th>
-                <th style={{ width: 130, textAlign: "right" }}>Total</th>
-                <th style={{ width: 32 }} aria-label="Remove" />
-              </tr>
-            </thead>
-            <tbody>
-              {lineItems.map((li, i) => {
-                const qty = Number(li.quantity) || 0;
-                const unit = Number(li.unitPrice) || 0;
-                const lineTotal = Math.round(qty * unit * 100);
-                return (
-                  <tr key={i}>
-                    <td style={{ padding: 4 }}>
-                      <input
-                        className="input"
-                        style={{ height: 30 }}
-                        value={li.description}
-                        onChange={(e) =>
-                          updateLine(i, { description: e.target.value })
-                        }
-                        placeholder="What you're charging for"
-                        disabled={pending}
-                      />
-                    </td>
-                    <td style={{ padding: 4 }}>
-                      <input
-                        className="input"
-                        style={{ height: 30, textAlign: "right" }}
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        value={li.quantity}
-                        onChange={(e) =>
-                          updateLine(i, { quantity: e.target.value })
-                        }
-                        disabled={pending}
-                      />
-                    </td>
-                    <td style={{ padding: 4 }}>
-                      <input
-                        className="input"
-                        style={{ height: 30, textAlign: "right" }}
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        value={li.unitPrice}
-                        onChange={(e) =>
-                          updateLine(i, { unitPrice: e.target.value })
-                        }
-                        placeholder="0.00"
-                        disabled={pending}
-                      />
-                    </td>
-                    <td
-                      className="t-num"
-                      style={{ textAlign: "right", padding: "0 12px" }}
-                    >
-                      {formatMoney(lineTotal, defaultValues?.currency ?? "GBP")}
-                    </td>
-                    <td style={{ textAlign: "right" }}>
-                      <button
-                        type="button"
-                        onClick={() => removeLine(i)}
-                        disabled={pending || lineItems.length === 1}
-                        aria-label="Remove line"
-                        style={{
-                          background: "transparent",
-                          border: 0,
-                          color: "var(--ink-4)",
-                          padding: 4,
-                          cursor: lineItems.length === 1 ? "not-allowed" : "pointer",
-                          opacity: lineItems.length === 1 ? 0.4 : 1,
-                        }}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+      <Section title="What it costs">
+        <QuoteLines
+          lines={lines}
+          onChange={setLines}
+          currency={currency}
+          showErrors={Boolean(form.state?.error)}
+          disabled={form.pending}
+        />
+        {errors?.lines ? (
+          <p role="alert" className="mt-2 text-[12.5px] text-crit-text">
+            {errors.lines}
+          </p>
+        ) : null}
 
-          <button
-            type="button"
-            onClick={addLine}
-            className="btn btn-ghost btn-sm"
-            disabled={pending}
-            style={{ color: "var(--ink-3)" }}
+        <div className="mt-4 flex flex-col gap-5 border-t border-line pt-4 sm:flex-row sm:items-start sm:justify-between">
+          <fieldset className="grid gap-2" disabled={form.pending}>
+            <legend className="mb-1.5 text-[13px] font-semibold text-ink-2">VAT</legend>
+            <div className="flex items-center gap-2">
+              <label className="flex min-h-(--ctrl-h) items-center gap-2">
+                <input
+                  type="radio"
+                  name="vat"
+                  value="charge"
+                  checked={chargeVat}
+                  onChange={() => setChargeVat(true)}
+                  className="size-4 accent-link"
+                />
+                Charge VAT at
+              </label>
+              <input
+                name="vatPercent"
+                className="input w-18 text-right"
+                inputMode="decimal"
+                autoComplete="off"
+                aria-label="VAT rate, per cent"
+                aria-invalid={Boolean(errors?.vatPercent)}
+                value={vatPercent}
+                onFocus={() => setChargeVat(true)}
+                onChange={(e) => setVatPercent(e.target.value)}
+              />
+              <span>%</span>
+            </div>
+            <label className="flex min-h-(--ctrl-h) items-center gap-2">
+              <input
+                type="radio"
+                name="vat"
+                value="none"
+                checked={!chargeVat}
+                onChange={() => setChargeVat(false)}
+                className="size-4 accent-link"
+              />
+              No VAT
+            </label>
+            {errors?.vatPercent ? (
+              <p role="alert" className="text-[12.5px] text-crit-text">
+                {errors.vatPercent}
+              </p>
+            ) : null}
+          </fieldset>
+
+          <dl
+            aria-live="polite"
+            className="t-num grid grid-cols-[auto_auto] items-baseline justify-between gap-x-10 gap-y-1.5 sm:justify-end [&_dd]:text-right"
           >
-            <Plus size={12} />
-            Add line
-          </button>
+            <dt className="text-ink-3">Subtotal</dt>
+            <dd>{formatMoneyExact(subtotal, currency)}</dd>
+            <dt className="text-ink-3">{vatLabel(rate)}</dt>
+            <dd>{formatMoneyExact(tax, currency)}</dd>
+            <dt className="text-[15px] font-semibold">Total</dt>
+            <dd className="text-[19px] font-semibold">{formatMoneyExact(subtotal + tax, currency)}</dd>
+          </dl>
+        </div>
+      </Section>
 
-          <div
-            style={{
-              marginTop: 12,
-              paddingTop: 12,
-              borderTop: "1px solid var(--line)",
-              display: "grid",
-              gridTemplateColumns: "1fr auto auto",
-              gap: 8,
-              alignItems: "center",
-            }}
+      <Section title="The small print">
+        <div className="grid gap-4">
+          <Field
+            label="Valid until"
+            htmlFor="quote-valid"
+            error={errors?.validUntil}
+            hint="The client can accept it up to the end of this day. Leave it empty for no limit."
           >
-            <span style={{ color: "var(--ink-3)", fontSize: 12.5 }}>Subtotal</span>
-            <span style={{ color: "var(--ink-4)", fontSize: 12 }}>
-              tax rate %
-            </span>
-            <span
-              className="t-num"
-              style={{ textAlign: "right", fontSize: 14, color: "var(--ink-2)" }}
-            >
-              {formatMoney(totals.subtotalPence, defaultValues?.currency ?? "GBP")}
-            </span>
-
-            <span style={{ color: "var(--ink-3)", fontSize: 12.5 }}>VAT</span>
             <input
-              className="input"
-              style={{ height: 28, width: 80, textAlign: "right" }}
-              type="number"
-              min={0}
-              max={100}
-              step="0.5"
-              value={taxRate}
-              onChange={(e) => setTaxRate(e.target.value)}
-              disabled={pending}
-            />
-            <span
-              className="t-num"
-              style={{ textAlign: "right", fontSize: 14, color: "var(--ink-2)" }}
-            >
-              {formatMoney(totals.taxPence, defaultValues?.currency ?? "GBP")}
-            </span>
-
-            <span style={{ color: "var(--ink)", fontWeight: 500, fontSize: 13 }}>
-              Total
-            </span>
-            <span />
-            <span
-              className="t-num"
-              style={{
-                textAlign: "right",
-                fontSize: 20,
-                color: "var(--ink)",
-              }}
-            >
-              {formatMoney(totals.totalPence, defaultValues?.currency ?? "GBP")}
-            </span>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Validity + notes</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2">
-          <div className="grid gap-2">
-            <Label htmlFor="validUntil">Valid until</Label>
-            <Input
-              id="validUntil"
+              id="quote-valid"
               name="validUntil"
               type="date"
-              defaultValue={defaultValues?.validUntil ?? ""}
-              disabled={pending}
+              className="input sm:w-48"
+              defaultValue={initial.validUntil ?? ""}
+              aria-invalid={Boolean(errors?.validUntil)}
+              disabled={form.pending}
             />
-          </div>
-          <div className="grid gap-2 sm:col-span-2">
-            <Label htmlFor="notes">Notes for the recipient</Label>
-            <Textarea
-              id="notes"
+          </Field>
+          <Field label="Notes to the client" htmlFor="quote-notes" error={errors?.notes} optional>
+            <textarea
+              id="quote-notes"
               name="notes"
-              rows={4}
-              defaultValue={defaultValues?.notes ?? ""}
-              disabled={pending}
+              className="input"
+              defaultValue={initial.notes ?? ""}
+              aria-invalid={Boolean(errors?.notes)}
+              disabled={form.pending}
             />
-          </div>
-        </CardContent>
-      </Card>
+          </Field>
+          <Field
+            label="Terms"
+            htmlFor="quote-terms"
+            error={errors?.terms}
+            optional
+            hint="The client has to agree to these to accept. New quotes start with the terms in Settings, Company details."
+          >
+            <textarea
+              id="quote-terms"
+              name="terms"
+              className="input min-h-32"
+              defaultValue={initial.terms ?? ""}
+              aria-invalid={Boolean(errors?.terms)}
+              disabled={form.pending}
+            />
+          </Field>
+        </div>
+      </Section>
 
-      {state?.error ? (
-        <p className="text-sm text-destructive">{state.error}</p>
-      ) : null}
-
-      <div className="flex items-center justify-end gap-2">
-        <Button variant="outline" type="button" asChild disabled={pending}>
-          <Link href={cancelHref}>Cancel</Link>
-        </Button>
-        <Button type="submit" disabled={pending}>
-          {pending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-          {submitLabel}
-        </Button>
+      <FormError>{form.state?.error}</FormError>
+      <div className="flex justify-end gap-2">
+        <Link href={cancelHref} className="btn">
+          Cancel
+        </Link>
+        <SubmitButton pending={form.pending}>{submitLabel}</SubmitButton>
       </div>
     </form>
   );
