@@ -33,13 +33,27 @@ export function SearchFilter({ placeholder, param = "q" }: { placeholder: string
   const { params, set, pending } = useQueryFilter();
   const current = params.get(param) ?? "";
   const [value, setValue] = useState(current);
+  // The address can change without us: a "Clear" link, a saved view, the back
+  // button. Show what it says then, but not while it catches up with typing.
+  const [seen, setSeen] = useState(current);
+  const [sent, setSent] = useState(current);
+  if (seen !== current) {
+    setSeen(current);
+    if (current !== sent) {
+      setSent(current);
+      setValue(current);
+    }
+  }
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
   function change(next: string) {
     setValue(next);
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => set({ [param]: next.trim() || null }), 300);
+    timer.current = setTimeout(() => {
+      setSent(next.trim());
+      set({ [param]: next.trim() || null });
+    }, 300);
   }
 
   return (

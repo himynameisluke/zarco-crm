@@ -21,7 +21,7 @@ type FieldProps = {
 /** A label, its control, and the hint or error that belongs to it. */
 export function Field({ label, htmlFor, hint, error, optional, className, children }: FieldProps) {
   return (
-    <div className={cn("grid content-start gap-1.5", className)}>
+    <div className={cn("grid grid-cols-[minmax(0,1fr)] content-start gap-1.5", className)}>
       <label htmlFor={htmlFor} className="text-[13px] font-semibold text-ink-2">
         {label}
         {optional ? <span className="ml-1.5 font-normal text-ink-4">optional</span> : null}

@@ -1,72 +1,43 @@
-import { NextResponse } from "next/server";
-import { desc, eq } from "drizzle-orm";
+import { NextResponse, type NextRequest } from "next/server";
 
-import { db } from "@/lib/db";
-import { contacts, organizations } from "@/lib/db/schema";
-import { getCurrentWorkspace } from "@/lib/workspace/current";
-import { toCsv } from "@/lib/csv";
+import { readContactList } from "@/lib/crm/contacts-filters";
+import { allContacts } from "@/lib/crm/contacts-queries";
+import { getCustomFields } from "@/lib/crm/custom-fields";
+import { customCell, customValues } from "@/lib/crm/custom-fields-values";
+import { LEAD_SOURCES, LIFECYCLE_STAGES, term } from "@/lib/crm/vocabulary";
+import { csvResponse } from "@/lib/csv";
 import { businessDateString } from "@/lib/dates/business";
+import { getCurrentWorkspace } from "@/lib/workspace/current";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
 
-export const dynamic = "force-dynamic";
+const day = (date: Date | null) => (date ? businessDateString(date) : null);
 
-/**
- * CSV export of the workspace's contacts. Route handlers don't inherit the
- * (app) layout's auth gate, so auth + workspace scoping are enforced here.
- */
-export async function GET() {
+/** The contacts list as a CSV: the same people, in the same order. The headings are ones the import knows. */
+export async function GET(request: NextRequest) {
   const workspace = await getCurrentWorkspace();
-  if (!workspace) {
-    return new NextResponse("Unauthorized", { status: 401 });
-  }
+  if (!workspace) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
 
-  const rows = await db
-    .select({
-      firstName: contacts.firstName,
-      lastName: contacts.lastName,
-      email: contacts.email,
-      phone: contacts.phone,
-      title: contacts.title,
-      organizationName: organizations.name,
-      linkedinUrl: contacts.linkedinUrl,
-      notes: contacts.notes,
-      createdAt: contacts.createdAt,
-    })
-    .from(contacts)
-    .leftJoin(organizations, eq(contacts.organizationId, organizations.id))
-    .where(eq(contacts.workspaceId, workspace.id))
-    .orderBy(desc(contacts.updatedAt));
+  const state = readContactList(Object.fromEntries(request.nextUrl.searchParams));
+  const [rows, fields, members] = await Promise.all([
+    allContacts(workspace, state),
+    getCustomFields(workspace.id, "contact"),
+    getWorkspaceMembers(workspace.id),
+  ]);
+  const owners = new Map(members.map((m) => [m.id, m.email]));
 
-  const csv = toCsv(
+  return csvResponse(
+    `contacts-${businessDateString(new Date())}.csv`,
     [
-      "First name",
-      "Last name",
-      "Email",
-      "Phone",
-      "Title",
-      "Organization",
-      "LinkedIn",
-      "Notes",
-      "Created",
+      "First name", "Last name", "Email", "Phone", "Job title", "Company", "Company domain", "Stage", "Source",
+      "Location", "LinkedIn", "Tags", "Owner", "Score", "Open deals", "Last contacted", "Last reply", "Added", "Notes",
+      ...fields.map((f) => f.label),
     ],
     rows.map((c) => [
-      c.firstName,
-      c.lastName,
-      c.email,
-      c.phone,
-      c.title,
-      c.organizationName,
-      c.linkedinUrl,
-      c.notes,
-      businessDateString(c.createdAt),
+      c.firstName, c.lastName, c.email, c.phone, c.title, c.company, c.companyDomain,
+      term(LIFECYCLE_STAGES, c.stage).label, c.leadSource ? term(LEAD_SOURCES, c.leadSource).label : null,
+      c.location, c.linkedinUrl, c.tags.join(", "), c.ownerId ? owners.get(c.ownerId) : null, c.score, c.openDeals,
+      day(c.lastContactedAt), day(c.lastReplyAt), day(c.createdAt), c.notes,
+      ...fields.map((f) => customCell(f, customValues(c.custom)[f.key])),
     ]),
   );
-
-  return new NextResponse(csv, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="contacts-${businessDateString()}.csv"`,
-      "Cache-Control": "no-store",
-    },
-  });
 }
