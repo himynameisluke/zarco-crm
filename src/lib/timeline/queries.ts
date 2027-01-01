@@ -2,7 +2,7 @@ import "server-only";
 import { and, desc, eq, getTableColumns, gte, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "@/lib/db";
-import { activities, contacts, deals, projects, quotes } from "@/lib/db/schema";
+import { activities, contacts, dealContacts, deals, projects, quotes } from "@/lib/db/schema";
 import { isUuid } from "@/lib/ids";
 import { subjectHref, subjectNames, type SubjectRef, type SubjectType } from "@/lib/crm/subjects";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
@@ -36,8 +36,8 @@ export type TimelineFilter = {
 
 /**
  * The history of a record together with everything under it. A company shows
- * what happened to its contacts, deals and projects; a contact shows their
- * deals too. Leave `subject` out for the whole workspace.
+ * what happened to its contacts, deals and projects; a contact shows
+ * every deal they are on. Leave `subject` out for the whole workspace.
  *
  * Pass `before` (the last item's date and id, see nextCursor) for older items.
  */
@@ -126,13 +126,15 @@ async function aboutAny(workspaceId: string, { type, id }: SubjectRef): Promise<
     return or(is(type, [id]), is("contact", ids(people)), is("deal", ids(orgDeals)), is("project", ids(orgProjects)));
   }
   if (type === "contact") {
-    const [own, quoted] = await Promise.all([
+    const [own, involved, quoted] = await Promise.all([
       db.select({ id: deals.id }).from(deals)
         .where(and(eq(deals.workspaceId, workspaceId), eq(deals.primaryContactId, id))),
+      db.select({ id: deals.id }).from(dealContacts).innerJoin(deals, eq(deals.id, dealContacts.dealId))
+        .where(and(eq(deals.workspaceId, workspaceId), eq(dealContacts.contactId, id))),
       db.select({ id: quotes.dealId }).from(quotes)
         .where(and(eq(quotes.workspaceId, workspaceId), eq(quotes.contactId, id))),
     ]);
-    return or(is(type, [id]), is("deal", ids([...own, ...quoted])));
+    return or(is(type, [id]), is("deal", [...new Set(ids([...own, ...involved, ...quoted]))]));
   }
   if (type === "deal") {
     const delivered = await db.select({ id: projects.id }).from(projects)
