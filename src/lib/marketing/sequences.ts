@@ -134,8 +134,13 @@ export function sendersOfStep(reader: Pick<typeof db, "select">, sequenceId: str
     .orderBy(desc(count()));
 }
 
-/** Tells the others an email will go out from that its words are not what they agreed to when they added people. */
-async function tellSenders(tx: Tx, sequence: Sequence, step: { id: string; position: number }, actorId: string) {
+/** Tells the others an email will go out from that it is not what they saw when they added people. */
+async function tellSenders(
+  tx: Tx,
+  sequence: Sequence,
+  step: { id: string; position: number },
+  { what, actorId }: { what: "added" | "changed"; actorId: string },
+) {
   for (const { userId, people: n } of await sendersOfStep(tx, sequence.id, step.position)) {
     await notify(
       {
@@ -143,7 +148,7 @@ async function tellSenders(tx: Tx, sequence: Sequence, step: { id: string; posit
         userIds: [userId],
         exceptUserId: actorId,
         kind: "other",
-        title: `An email that goes out from you has changed`,
+        title: `An email that goes out from you was ${what}`,
         body: `Step ${step.position + 1} of ${sequence.name}, for ${people(n)} you added. Read it before it goes.`,
         href: `/sequences/${sequence.id}/steps/${step.id}`,
       },
@@ -179,7 +184,7 @@ export async function addStep(
       .insert(sequenceSteps)
       .values({ workspaceId, sequenceId, position: at, ...fields })
       .returning({ id: sequenceSteps.id, position: sequenceSteps.position });
-    if (fields.kind === "email") await tellSenders(tx, sequence, step, actorId);
+    if (fields.kind === "email") await tellSenders(tx, sequence, step, { what: "added", actorId });
     return {};
   });
   return result ?? { error: "That sequence is not there any more" };
@@ -207,7 +212,7 @@ export async function updateStep(
       .where(and(eq(sequenceSteps.id, stepId), unchangedSince(sequenceSteps.updatedAt, version)))
       .returning({ id: sequenceSteps.id });
     if (rows.length === 0) return { error: STALE_ERROR };
-    if (saysSomethingElse(before, fields)) await tellSenders(tx, sequence, before, actorId);
+    if (saysSomethingElse(before, fields)) await tellSenders(tx, sequence, before, { what: "changed", actorId });
     return {};
   });
   return result ?? gone;

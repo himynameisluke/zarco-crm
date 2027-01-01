@@ -45,7 +45,9 @@ export default async function EditStepPage({ params }: { params: Promise<{ id: s
             have now. Nobody gets it twice.
           </p>
         ) : null}
-        <ColleaguesSend workspace={workspace} sequenceId={sequence.id} position={position} />
+        {step.kind === "email" ? (
+          <ColleaguesSend workspace={workspace} sequenceId={sequence.id} position={position} />
+        ) : null}
         <StepForm
           sequenceId={sequence.id}
           position={position}

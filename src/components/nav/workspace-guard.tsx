@@ -49,6 +49,8 @@ export function WorkspaceGuard({ id, name }: Shown) {
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
+          {/* A full load, so that nothing of the other workspace stays behind in this tab. */}
+          {/* eslint-disable-next-line @next/next/no-location-assign-relative-destination */}
           <button type="button" className="btn btn-primary" onClick={() => window.location.assign("/")}>
             <RotateCw size={15} aria-hidden />
             Reload
