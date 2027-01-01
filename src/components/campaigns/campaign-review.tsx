@@ -84,7 +84,7 @@ export async function CampaignReview({
                 {campaign.fromName ? `${campaign.fromName} · ` : ""}
                 {campaign.fromEmail || "No From address yet"}
               </p>
-              {campaign.previewText ? <p className="text-[13px] text-ink-3">{campaign.previewText}</p> : null}
+              {campaign.previewText ? <p className="text-[13px] text-ink-3">{mergeSubject(campaign.previewText, merge)}</p> : null}
             </div>
             {/* No scripts, and links open outside: it is somebody's HTML, even if it is ours. */}
             <iframe

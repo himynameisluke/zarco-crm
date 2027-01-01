@@ -34,4 +34,9 @@ describe("merge fields", () => {
       "company",
     ]);
   });
+
+  it("leaves braces that somebody typed in an email of their own", () => {
+    expect(mergeHtml("<p>Write {{first_name}} there</p>", null)).toBe("<p>Write {{first_name}} there</p>");
+    expect(mergeSubject("How {{company}} works", null)).toBe("How {{company}} works");
+  });
 });

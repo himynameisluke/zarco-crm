@@ -336,7 +336,7 @@ export default async function HomePage({
 
           <div className="min-w-0 space-y-5">
             <MonthFigures title={`${formatMonth(month.from)} so far`} figures={figures} />
-            <Section title="Showing interest" description="Opened, clicked or viewed in the last two weeks" flush>
+            <Section title="Showing interest" description="Opened, clicked or viewed in the last two weeks. Opens are an estimate." flush>
               {engagement.length > 0 ? (
                 <ul className="divide-y divide-line-soft border-t border-line-soft">
                   {engagement.map((e) => (

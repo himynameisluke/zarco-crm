@@ -1,6 +1,7 @@
 import { CircleAlert, Eye, MousePointerClick, Reply, type LucideIcon } from "lucide-react";
 
 import type { SendSummary } from "@/lib/email/inbox";
+import { isUnconfirmed, OPEN_IS_AN_ESTIMATE } from "@/lib/email/outcome";
 import { formatAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -20,6 +21,8 @@ export function SendResults({ send, className }: { send: SendSummary; className?
   const lines: { icon: LucideIcon; text: React.ReactNode; tone?: string }[] = [];
   if (send.status === "failed") {
     lines.push({ icon: CircleAlert, tone: "text-crit-text", text: `Not sent. ${send.failureReason ?? ""}` });
+  } else if (isUnconfirmed(send)) {
+    lines.push({ icon: CircleAlert, tone: "text-warn-text", text: send.failureReason });
   } else if (send.bouncedAt) {
     lines.push({ icon: CircleAlert, tone: "text-crit-text", text: `Bounced ${formatAgo(send.bouncedAt)}. ${send.failureReason ?? ""}` });
   } else {
@@ -27,7 +30,15 @@ export function SendResults({ send, className }: { send: SendSummary; className?
     if (send.openCount > 0) {
       const times = send.openCount === 1 ? "once" : send.openCount === 2 ? "twice" : `${send.openCount} times`;
       const last = send.openCount === 1 ? "" : "last ";
-      lines.push({ icon: Eye, text: `Opened ${times}, ${last}${formatAgo(send.lastOpenedAt)}` });
+      lines.push({
+        icon: Eye,
+        text: (
+          <span title={OPEN_IS_AN_ESTIMATE}>
+            Opened {times}, {last}
+            {formatAgo(send.lastOpenedAt)} (estimate)
+          </span>
+        ),
+      });
     } else if (send.trackOpens && !send.repliedAt && send.clickCount === 0) {
       lines.push({ icon: Eye, text: "Not opened yet" });
     }

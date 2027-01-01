@@ -7,6 +7,8 @@ export type SendCounts = {
   waiting: number;
   notSent: number;
   sent: number;
+  /** Of those sent, the ones nobody could confirm. See lib/email/outcome.ts. */
+  unconfirmed: number;
   /** Known to have arrived: reported delivered, or opened, clicked or answered. */
   arrived: number;
   opened: number;

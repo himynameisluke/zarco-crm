@@ -18,6 +18,7 @@ import { Pill, type Tone } from "@/components/kit/pill";
 import { StatStrip } from "@/components/kit/stat-strip";
 import { ActionButton } from "@/components/marketing/action-button";
 import { contactName } from "@/lib/crm/names";
+import { isUnconfirmed } from "@/lib/email/outcome";
 import { formatDateTime } from "@/lib/format";
 import { getList } from "@/lib/marketing/audience";
 import {
@@ -39,7 +40,7 @@ import { KeepFresh } from "./keep-fresh";
 
 const PAGE_SIZE = 50;
 const NO_SENDS: SendCounts = {
-  total: 0, waiting: 0, notSent: 0, sent: 0, arrived: 0, opened: 0, clicked: 0, replied: 0, bounced: 0, optedOut: 0,
+  total: 0, waiting: 0, notSent: 0, sent: 0, unconfirmed: 0, arrived: 0, opened: 0, clicked: 0, replied: 0, bounced: 0, optedOut: 0,
 };
 
 /** A campaign that is going out, or has gone: how far it is, and what people did. */
@@ -76,7 +77,7 @@ export async function CampaignReport({
       <StatStrip
         className="max-sm:[&>:last-child]:col-span-2"
         stats={[
-          { label: "Sent", value: counts.sent.toLocaleString("en-GB"), hint: counts.notSent > 0 ? `${counts.notSent.toLocaleString("en-GB")} not sent` : `of ${counts.total.toLocaleString("en-GB")}` },
+          { label: "Sent", value: counts.sent.toLocaleString("en-GB"), hint: sentHint(counts), href: counts.unconfirmed > 0 ? show("not_confirmed") : undefined },
           {
             label: "Delivered",
             value: delivered.value.toLocaleString("en-GB"),
@@ -197,7 +198,7 @@ export async function CampaignReport({
                       <td className="hidden md:table-cell">{r.company}</td>
                       <td>
                         <Pill tone={outcome.tone}>{outcome.label}</Pill>
-                        {r.failureReason && (r.status === "failed" || r.bouncedAt || r.status === "queued") ? (
+                        {r.failureReason && (r.status === "failed" || r.bouncedAt || r.status === "queued" || isUnconfirmed(r)) ? (
                           <p className="mt-1 max-w-72 text-[12.5px] text-ink-3">{r.failureReason}</p>
                         ) : null}
                       </td>
@@ -225,12 +226,22 @@ export async function CampaignReport({
   );
 }
 
+/** What to know beside the number that went: those that did not, those nobody is sure of, or how many it was for. */
+function sentHint({ notSent, unconfirmed, total }: SendCounts): string {
+  const notes = [
+    notSent > 0 && `${notSent.toLocaleString("en-GB")} not sent`,
+    unconfirmed > 0 && `${unconfirmed.toLocaleString("en-GB")} not confirmed`,
+  ].filter(Boolean);
+  return notes.length > 0 ? notes.join(", ") : `of ${total.toLocaleString("en-GB")}`;
+}
+
 type Row = Awaited<ReturnType<typeof campaignRecipients>>["rows"][number];
 
 /** The one word that matters most about what became of an email. */
 function outcomeOf(r: Row): { label: string; tone: Tone } {
   if (r.status === "queued") return { label: "Waiting", tone: "neutral" };
   if (r.status === "failed") return { label: "Not sent", tone: "crit" };
+  if (isUnconfirmed(r)) return { label: "Not confirmed", tone: "warn" };
   if (r.unsubscribedAt) return { label: "Opted out", tone: "warn" };
   if (r.bouncedAt) return { label: "Bounced", tone: "crit" };
   if (r.repliedAt) return { label: "Replied", tone: "ok" };

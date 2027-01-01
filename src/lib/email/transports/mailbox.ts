@@ -6,6 +6,7 @@ import { db } from "@/lib/db";
 import { emailSends, mailboxes, type EmailAddress } from "@/lib/db/schema";
 import { matchMessage, type Match } from "@/lib/email/matching";
 import { stripTracking } from "@/lib/email/message-view";
+import { noAnswer } from "@/lib/email/outcome";
 import { htmlToText, snippetOf } from "@/lib/email/sanitize";
 import { loadDirectory, loadUs, storeMessages } from "@/lib/email/threads";
 import type { EmailTransport, OutgoingEmail, SendResult } from "@/lib/email/transport";
@@ -60,33 +61,25 @@ type Draft = { id: string; conversationId: string; internetMessageId: string | n
 /**
  * Writes a draft and then sends it. Graph's one-step "sendMail" says nothing
  * about the message it made, and we need its ids to recognise the answer.
+ * Never throws: whatever goes wrong before the request to send is a plain "not
+ * sent", and the caller takes an exception to mean that nobody knows.
  */
 async function sendFrom(box: Mailbox, email: OutgoingEmail, sendId: string): Promise<SendResult> {
   const graph = new GraphClient(box.id, Date.now() + 30_000);
   let draft: Draft;
   try {
     draft = await writeDraft(graph, email);
+    // Saved first: an answer can arrive before we have finished here.
+    await db.update(emailSends).set({ internetMessageId: draft.internetMessageId }).where(eq(emailSends.id, sendId));
   } catch (error) {
     return refusal(error);
   }
-  // Saved first: an answer can arrive before we have finished here.
-  await db.update(emailSends).set({ internetMessageId: draft.internetMessageId }).where(eq(emailSends.id, sendId));
   try {
     await graph.post(`${draftPath(draft.id)}/send`);
   } catch (error) {
     const fate = await whatHappened(graph, draft.id, error);
-    if (fate === "unknown") {
-      return {
-        ok: false,
-        error: "Microsoft did not confirm that it was sent. Check your Sent Items before trying again.",
-        retryable: false,
-        unsure: true,
-      };
-    }
-    if (fate === "not sent") {
-      await graph.delete(draftPath(draft.id)).catch(() => undefined);
-      return refusal(error);
-    }
+    if (fate === "unknown") return { ok: false, error: noAnswer("mailbox"), retryable: false, unsure: true };
+    if (fate === "not sent") return refusal(error);
   }
   try {
     await saveSent(box, email, draft, sendId);
@@ -168,16 +161,28 @@ const draftPath = (id: string) => `/me/messages/${encodeURIComponent(id)}`;
 
 const withQuote = (html: string, quoted: string) => (quoted ? html.replace("</body>", () => `${quoted}</body>`) : html);
 
-/** After Microsoft failed to answer a request to send: did the draft go? */
+/**
+ * After Microsoft failed to answer a request to send: did the draft go? One
+ * that is still a draft may be sent yet, so only once it has been deleted is it
+ * certain that it did not.
+ */
 async function whatHappened(graph: GraphClient, draftId: string, error: unknown): Promise<"sent" | "not sent" | "unknown"> {
+  const discard = () => graph.delete(draftPath(draftId)).then(() => true, () => false);
   // Any plain refusal, such as "slow down", came before it was sent.
-  if (!(error instanceof GraphError) || (error.status > 0 && error.status < 500)) return "not sent";
+  const isRefusal =
+    error instanceof GraphError
+      ? error.status >= 400 && error.status < 500 && error.status !== 408
+      : error instanceof MailboxUnavailable || error instanceof TokenError;
+  if (isRefusal) {
+    await discard();
+    return "not sent";
+  }
   for (let attempt = 0; attempt < 3; attempt++) {
     await new Promise((done) => setTimeout(done, 1000));
     try {
       const now = await graph.get<GraphMessage>(draftPath(draftId), { query: { $select: "isDraft" } });
       if (now.isDraft === false) return "sent";
-      if (attempt === 2) return "not sent";
+      if (attempt === 2 && (await discard())) return "not sent";
     } catch {
       // Not to be found while it moves to Sent Items, or Microsoft is still in trouble.
     }
@@ -193,7 +198,10 @@ function refusal(error: unknown): SendResult {
     const blocked = error.appIsWrong ? { blocked: "account" as const } : {};
     return { ok: false, error: error.message, retryable: true, ...blocked };
   }
-  if (!(error instanceof GraphError)) throw error;
+  if (!(error instanceof GraphError)) {
+    console.error("could not write an email in a mailbox", error);
+    return { ok: false, error: "Something went wrong before it was sent.", retryable: false };
+  }
   if (error.status === 429) {
     const retryAfterMs = Math.max(0, (error.retryAt?.getTime() ?? Date.now() + 60_000) - Date.now());
     return { ok: false, error: error.message, retryable: true, blocked: "limit", retryAfterMs };

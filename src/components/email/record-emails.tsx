@@ -6,6 +6,7 @@ import { Pill } from "@/components/kit/pill";
 import type { SubjectRef } from "@/lib/crm/subjects";
 import { looseSends, sendsIn, threadsOf, type SendSummary } from "@/lib/email/inbox";
 import { listMailboxes } from "@/lib/email/mailboxes";
+import { isUnconfirmed } from "@/lib/email/outcome";
 import { formatDateTime } from "@/lib/format";
 
 import { FindPastMailButton } from "./find-past-mail-button";
@@ -111,7 +112,7 @@ function SentLine({ send }: { send: SendSummary }) {
   return (
     <div className="flex flex-wrap items-start gap-x-4 gap-y-0.5 text-[13px] text-ink-3">
       <span>
-        {send.sentAt ? `Sent ${formatDateTime(send.sentAt)}` : "Tried"} to {send.toEmail}
+        {!send.sentAt ? "Tried" : `${isUnconfirmed(send) ? "Tried" : "Sent"} ${formatDateTime(send.sentAt)}`} to {send.toEmail}
       </span>
       <SendResults send={send} className="flex flex-wrap" />
     </div>

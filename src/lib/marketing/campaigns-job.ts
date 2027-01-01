@@ -9,11 +9,13 @@ import type { Job } from "@/lib/jobs/types";
 import { notify } from "@/lib/notifications/notify";
 
 import {
+  campaignSenderName,
   changeStatus,
   checkAndLaunch,
   dueCampaigns,
   finishIfDone,
   nextSendId,
+  previewTextFor,
   sendingCampaigns,
   type Campaign,
 } from "./campaigns";
@@ -23,7 +25,7 @@ import { RESEND_GAP_MS, mailboxWait, sleep } from "./pacing";
 const RUN_MS = 120_000;
 /** This many refusals one after another mean the campaign is at fault, not the people. */
 const REFUSALS_BEFORE_PAUSE = 5;
-/** And this many failures to get an answer mean Resend is down. */
+/** And this many failures to get an answer mean that Resend, or Microsoft, is down. */
 const TROUBLES_BEFORE_STOP = 3;
 
 export const campaignsJob: Job = {
@@ -82,6 +84,7 @@ async function deliverCampaign(campaign: Campaign, stopAt: number): Promise<numb
     return 0;
   }
 
+  const senderName = await campaignSenderName(campaign);
   let sent = 0;
   let refusals = 0;
   let troubles = 0;
@@ -101,13 +104,19 @@ async function deliverCampaign(campaign: Campaign, stopAt: number): Promise<numb
         ? { ...transport.defaultFrom, name: campaign.fromName ?? transport.defaultFrom.name }
         : { email: campaign.fromEmail, name: campaign.fromName },
       replyTo: campaign.replyTo,
-      previewText: campaign.previewText,
+      previewText: await previewTextFor(campaign, senderName, sendId),
     });
 
     if (outcome.status === "sent") {
       sent += 1;
       refusals = 0;
       troubles = 0;
+    } else if (outcome.status === "failed" && outcome.unsure) {
+      // No answer is not a refusal. But to ask on while nobody answers would leave everyone in doubt.
+      if (++troubles >= TROUBLES_BEFORE_STOP) {
+        await pauseForProblem(campaign, `${viaMailbox ? "Microsoft" : "Resend"} did not say whether the last ${troubles} emails went. Look in ${viaMailbox ? "Sent Items" : "Resend"} before you resume.`);
+        break;
+      }
     } else if (outcome.status === "failed" && !outcome.refused) {
       refusals += 1;
       if (refusals >= REFUSALS_BEFORE_PAUSE) {

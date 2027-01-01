@@ -1,12 +1,13 @@
 import "server-only";
-import { and, desc, eq, exists, inArray, isNotNull, isNull, lte, notExists, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, isNotNull, isNull, lte, notExists, or, sql, type SQL } from "drizzle-orm";
 
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { authUsers, contacts, emailCampaigns, emailEvents, emailSends, mailboxes, mailingLists, organizations } from "@/lib/db/schema";
-import { fieldsWithoutFallback, unknownMergeFields } from "@/lib/email/merge";
+import { fieldsWithoutFallback, mergeSubject, unknownMergeFields } from "@/lib/email/merge";
 import { INTERRUPTED, NOT_SENT, buildSendRow, readyToSend } from "@/lib/email/outbound";
 import { htmlToText } from "@/lib/email/sanitize";
+import { unconfirmed } from "@/lib/email/unconfirmed";
 import { unchangedSince } from "@/lib/forms";
 import { displayNameFromEmail } from "@/lib/workspace/display-name";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
@@ -72,12 +73,18 @@ export async function getMailbox(workspaceId: string, mailboxId: string | null) 
   return mailbox ?? null;
 }
 
-/** The mailbox a person has connected, if it is working. */
+/** The mailbox a person can send from. Pausing it stops what comes in, not what goes out. */
 export async function getOwnMailbox(workspaceId: string, userId: string) {
   const [mailbox] = await db
-    .select({ id: mailboxes.id, email: mailboxes.email, name: mailboxes.displayName })
+    .select({ id: mailboxes.id, email: mailboxes.email, name: mailboxes.displayName, status: mailboxes.status })
     .from(mailboxes)
-    .where(and(eq(mailboxes.workspaceId, workspaceId), eq(mailboxes.userId, userId), eq(mailboxes.status, "active")))
+    .where(
+      and(
+        eq(mailboxes.workspaceId, workspaceId),
+        eq(mailboxes.userId, userId),
+        inArray(mailboxes.status, ["active", "paused"]),
+      ),
+    )
     .orderBy(mailboxes.createdAt)
     .limit(1);
   return mailbox ?? null;
@@ -93,6 +100,18 @@ export async function campaignSenderName(campaign: Campaign): Promise<string | n
 
 export type CampaignReview = { list: MailingList | null; counts: AudienceCounts | null; checks: Check[] };
 
+/** The preview text as one person gets it. It is not kept with their email, so it is filled in as the email goes. */
+export async function previewTextFor(campaign: Campaign, senderName: string | null, sendId: string): Promise<string | null> {
+  if (!campaign.previewText?.includes("{{")) return campaign.previewText;
+  const [person] = await db
+    .select({ firstName: contacts.firstName, lastName: contacts.lastName, title: contacts.title, company: organizations.name })
+    .from(emailSends)
+    .innerJoin(contacts, eq(contacts.id, emailSends.contactId))
+    .leftJoin(organizations, eq(organizations.id, contacts.organizationId))
+    .where(eq(emailSends.id, sendId));
+  return person ? mergeSubject(campaign.previewText, mergeDataFor(person, senderName)) : null;
+}
+
 /** Everything to look at before a campaign goes. `askResend` checks the domain now rather than trusting the last answer. */
 export async function reviewCampaign(
   campaign: Campaign,
@@ -102,7 +121,7 @@ export async function reviewCampaign(
   const { workspaceId } = campaign;
   const list = campaign.listId ? await getList(workspaceId, campaign.listId) : null;
   const source = list ? sourceOf(list) : null;
-  const gaps = fieldsWithoutFallback(campaign.subject, campaign.bodyHtml);
+  const gaps = fieldsWithoutFallback(campaign.subject, campaign.previewText ?? "", campaign.bodyHtml);
   const [counts, missing, settings, sender] = await Promise.all([
     source ? countAudience(workspaceId, source) : null,
     source ? countMissingFields(workspaceId, source, gaps) : {},
@@ -144,7 +163,7 @@ async function mailboxSender(campaign: Campaign, userId: string | null) {
   const mailbox = await getMailbox(campaign.workspaceId, campaign.mailboxId);
   return {
     via: "mailbox" as const,
-    connected: mailbox?.status === "active",
+    connected: mailbox?.status === "active" || mailbox?.status === "paused",
     // Checked against the person pressing Send. A schedule was set by the owner already.
     isOwn: userId === null || mailbox?.userId === userId,
     email: mailbox?.email ?? null,
@@ -396,6 +415,7 @@ export const sendCountColumns = {
   waiting: tally(sql`${emailSends.status} = 'queued'`),
   notSent: tally(sql`${emailSends.status} = 'failed'`),
   sent: tally(wasSent),
+  unconfirmed: tally(sql`${unconfirmed}`),
   arrived: tally(
     sql`${wasSent} and ${emailSends.bouncedAt} is null
       and coalesce(${emailSends.deliveredAt}, ${emailSends.openedAt}, ${emailSends.clickedAt}, ${emailSends.repliedAt}) is not null`,
@@ -450,6 +470,7 @@ export const RECIPIENT_FILTERS = [
   { value: "opted_out", label: "Opted out", where: sql`${emailSends.unsubscribedAt} is not null` },
   { value: "waiting", label: "Waiting to go", where: sql`${emailSends.status} = 'queued'` },
   { value: "not_sent", label: "Not sent", where: sql`${emailSends.status} = 'failed'` },
+  { value: "not_confirmed", label: "Not confirmed", where: sql`${unconfirmed}` },
 ] as const;
 
 export async function campaignRecipients(
@@ -506,7 +527,7 @@ export async function lastProblem(campaignId: string): Promise<string | null> {
     .where(
       and(
         eq(emailSends.campaignId, campaignId),
-        inArray(emailSends.status, ["queued", "failed"]),
+        or(inArray(emailSends.status, ["queued", "failed"]), unconfirmed),
         isNotNull(emailSends.failureReason),
         sql`${emailSends.failureReason} not like ${`${NOT_SENT}%`}`,
       ),

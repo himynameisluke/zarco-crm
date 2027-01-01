@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { deliveredCount, people, percent, type SendCounts } from "./figures";
 
 const counts = (over: Partial<SendCounts>): SendCounts => ({
-  total: 0, waiting: 0, notSent: 0, sent: 0, arrived: 0, opened: 0, clicked: 0, replied: 0, bounced: 0, optedOut: 0, ...over,
+  total: 0, waiting: 0, notSent: 0, sent: 0, unconfirmed: 0, arrived: 0, opened: 0, clicked: 0, replied: 0, bounced: 0, optedOut: 0, ...over,
 });
 
 describe("percent", () => {

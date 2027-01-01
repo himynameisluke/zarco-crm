@@ -53,6 +53,11 @@ describe("sanitising", () => {
     expect(sanitizeOutgoing(html)).toBe(html);
     expect(htmlToText(html)).toContain("one");
   });
+  it("leaves a button its looks", () => {
+    const style = "display:inline-block;padding:11px 18px;border-radius:10px;background-color:#ffc72e;color:#2b1b0e;font-weight:600;text-decoration:none";
+    expect(sanitizeOutgoing(`<a href="https://a.example" style="${style}">View</a>`)).toContain(`style="${style}"`);
+    expect(sanitizeOutgoing('<p style="display:none;position:fixed">x</p>')).toBe("<p>x</p>");
+  });
 });
 
 describe("click tracking", () => {

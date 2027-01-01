@@ -3,7 +3,10 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { db } from "@/lib/db";
-import { contacts, emailCampaigns, emailSends, mailingListMembers, mailingLists, suppressions } from "@/lib/db/schema";
+import { contacts, emailCampaigns, mailingListMembers, mailingLists, suppressions } from "@/lib/db/schema";
+import { campaignCounts } from "@/lib/marketing/campaigns";
+import { deliveredCount } from "@/lib/marketing/figures";
+import { getResendConnection } from "@/lib/marketing/resend-settings";
 import { requireMcpWorkspace, textResult } from "../context";
 import { percent } from "../percent";
 
@@ -67,7 +70,7 @@ export function registerMarketingTools(server: McpServer) {
     "get_campaign_results",
     {
       description:
-        "How email campaigns did: how many were sent, opened, clicked, answered, bounced and opted out, with percentages of those that did not bounce. Pass campaignId for one, or leave it out for the latest. Opens are a rough guide only, because some mail apps hide them and some open everything; clicks and replies say more.",
+        "How email campaigns did: how many were sent, opened, clicked, answered, bounced and opted out, with percentages of those that were delivered. 'unconfirmed' are sent ones that nobody could vouch for. Pass campaignId for one, or leave it out for the latest. Opens are a rough guide only, because some mail apps hide them and some open everything; clicks and replies say more.",
       inputSchema: {
         campaignId: z.string().uuid().optional(),
         limit: z.number().int().min(1).max(50).default(10),
@@ -82,6 +85,7 @@ export function registerMarketingTools(server: McpServer) {
           name: emailCampaigns.name,
           subject: emailCampaigns.subject,
           status: emailCampaigns.status,
+          transport: emailCampaigns.transport,
           listName: mailingLists.name,
           tracksOpens: emailCampaigns.trackOpens,
           tracksClicks: emailCampaigns.trackClicks,
@@ -97,42 +101,32 @@ export function registerMarketingTools(server: McpServer) {
         .limit(limit);
       if (campaignId && campaigns.length === 0) return textResult({ error: "not_found", id: campaignId });
 
-      const counts = campaigns.length
-        ? await db
-            .select({
-              campaignId: emailSends.campaignId,
-              recipients: sql<number>`count(*)::int`,
-              waiting: sql<number>`(count(*) filter (where ${emailSends.status} = 'queued'))::int`,
-              notSent: sql<number>`(count(*) filter (where ${emailSends.status} = 'failed'))::int`,
-              sent: sql<number>`(count(*) filter (where ${emailSends.sentAt} is not null))::int`,
-              opened: sql<number>`(count(*) filter (where ${emailSends.openedAt} is not null))::int`,
-              clicked: sql<number>`(count(*) filter (where ${emailSends.clickedAt} is not null))::int`,
-              replied: sql<number>`(count(*) filter (where ${emailSends.repliedAt} is not null))::int`,
-              bounced: sql<number>`(count(*) filter (where ${emailSends.bouncedAt} is not null))::int`,
-              optedOut: sql<number>`(count(*) filter (where ${emailSends.unsubscribedAt} is not null))::int`,
-            })
-            .from(emailSends)
-            .where(
-              and(eq(emailSends.workspaceId, workspaceId), inArray(emailSends.campaignId, campaigns.map((c) => c.id))),
-            )
-            .groupBy(emailSends.campaignId)
-        : [];
+      // The same figures as on the campaign's own page.
+      const [counts, connection] = await Promise.all([
+        campaignCounts(campaigns.map((c) => c.id)),
+        getResendConnection(workspaceId),
+      ]);
 
       return textResult({
         count: campaigns.length,
-        campaigns: campaigns.map((campaign) => {
-          const found = counts.find((c) => c.campaignId === campaign.id);
+        campaigns: campaigns.map(({ transport, ...campaign }) => {
+          const found = counts.get(campaign.id);
           if (!found) return { ...campaign, results: null };
-          const { campaignId: _, ...results } = found;
-          const arrived = results.sent - results.bounced;
+          const { total, arrived: _, ...results } = found;
+          const delivered = deliveredCount(found, transport === "resend" && Boolean(connection?.hasWebhook));
           return {
             ...campaign,
-            results,
+            results: {
+              recipients: total,
+              ...results,
+              delivered: delivered.value,
+              ...(delivered.isEstimate ? { deliveredIsAnEstimate: "sent, and did not bounce" } : {}),
+            },
             rates: {
-              opened: campaign.tracksOpens ? percent(results.opened, arrived) : "not tracked",
-              clicked: campaign.tracksClicks ? percent(results.clicked, arrived) : "not tracked",
-              replied: percent(results.replied, arrived),
-              optedOut: percent(results.optedOut, arrived),
+              opened: campaign.tracksOpens ? percent(results.opened, delivered.value) : "not tracked",
+              clicked: campaign.tracksClicks ? percent(results.clicked, delivered.value) : "not tracked",
+              replied: percent(results.replied, delivered.value),
+              optedOut: percent(results.optedOut, delivered.value),
               bounced: percent(results.bounced, results.sent),
             },
           };

@@ -20,7 +20,7 @@ import { deleteQuote } from "@/lib/quotes/writes";
 import { auditMcpWrite } from "../audit";
 import { mcpClientName, requireMcpWorkspace, textResult } from "../context";
 import { entityInWorkspace } from "../scope";
-import { MAX_RECIPIENTS, sendForAssistant, whyItMayNotSend } from "../sending";
+import { MAX_RECIPIENTS, sendForAssistant, whyItMayNotSend, whyNotTo } from "../sending";
 
 const CONFIRM_REQUIRED_NOTE =
   "DESTRUCTIVE — you MUST confirm with the user in plain language before calling with confirm=true. The tool will refuse without explicit confirm=true.";
@@ -327,7 +327,7 @@ export function registerHighStakesTools(server: McpServer) {
   server.registerTool(
     "send_email",
     {
-      description: `Send an email to one or more people on the user's behalf. Each gets a copy of their own, and cannot see who else it went to. Plain text, exactly as it will read: merge fields are not filled in. A blank line starts a new paragraph, and the person's signature is added. Returns who it went to and who it did not. ${SEND_REQUIRED_NOTE}`,
+      description: `Send an email to one or more people on the user's behalf. Each gets a copy of their own, and cannot see who else it went to. Plain text, exactly as it will read: merge fields are not filled in. A blank line starts a new paragraph, and the person's signature is added. Anybody who has opted out, bounced or complained is left out. Returns who it went to, who it did not and why, and, as "unconfirmed", anybody it may or may not have gone to: never send to those again before the user has looked in Sent Items. ${SEND_REQUIRED_NOTE}`,
       inputSchema: {
         to: z.array(z.string().email()).min(1).max(MAX_RECIPIENTS),
         subject: z.string().trim().min(1).max(500),
@@ -363,7 +363,9 @@ export function registerHighStakesTools(server: McpServer) {
 
       const delivery = await sendForAssistant({ workspaceId, userId }, { to, subject, body, contactId });
       if ("error" in delivery) return textResult(delivery);
-      if (delivery.sent.length > 0) {
+      const unconfirmed = (delivery.unconfirmed ?? []).map((d) => `${d.to} (not confirmed)`);
+      const went = [...delivery.sent, ...unconfirmed];
+      if (went.length > 0) {
         await audit({
           workspaceId,
           actorId: userId,
@@ -372,7 +374,7 @@ export function registerHighStakesTools(server: McpServer) {
           action: "email.sent",
           entityType: contactId ? "contact" : null,
           entityId: contactId ?? null,
-          summary: `Sent the email “${subject.slice(0, 200)}” to ${delivery.sent.join(", ")}`,
+          summary: `Sent the email “${subject.slice(0, 200)}” to ${went.join(", ")}`,
         });
       }
       return textResult(delivery);
@@ -382,7 +384,7 @@ export function registerHighStakesTools(server: McpServer) {
   server.registerTool(
     "send_quote",
     {
-      description: `Email a DRAFT quote to its contact, with a link to view and accept it, and move it to 'sent'. Sending makes the public /q/[token] page and PDF live to anyone who has the link. The quote needs a contact with an email address. ${SEND_REQUIRED_NOTE}`,
+      description: `Email a DRAFT quote to its contact, with a link to view and accept it, and move it to 'sent'. Sending makes the public /q/[token] page and PDF live to anyone who has the link. The quote needs a contact with an email address, who has not opted out of our email. ${SEND_REQUIRED_NOTE}`,
       inputSchema: {
         quoteId: z.string().uuid(),
         message: z
@@ -430,6 +432,13 @@ export function registerHighStakesTools(server: McpServer) {
         return textResult({
           error: "no_recipient",
           message: "The quote has no contact with an email address. Set one with update_quote or update_contact first.",
+        });
+      }
+      const objection = await whyNotTo(workspaceId, found.email);
+      if (objection) {
+        return textResult({
+          error: "opted_out",
+          message: `Nothing was sent. ${objection}. The user can send the quote from its page in the CRM.`,
         });
       }
       const refusal = await whyItMayNotSend({ workspaceId, userId });

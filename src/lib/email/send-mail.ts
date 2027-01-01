@@ -11,7 +11,6 @@ import {
   emailSends,
   emailThreads,
   organizations,
-  suppressions,
   type EmailAddress,
 } from "@/lib/db/schema";
 import { GraphClient } from "@/lib/microsoft/graph";
@@ -25,6 +24,7 @@ import { MERGE_FIELDS, unknownMergeFields, type MergeData } from "./merge";
 import { stripTracking } from "./message-view";
 import { sendEmail, type DeliverOptions } from "./outbound";
 import { addPeopleAsGuessed } from "./people";
+import { findSuppressed } from "./suppressions";
 import { sanitizeIncoming } from "./sanitize";
 import { loadDirectory, loadUs } from "./threads";
 import { getMailboxTransport, getMyMailbox, type MyMailbox } from "./transports/mailbox";
@@ -128,17 +128,14 @@ async function findWarnings(who: Who, message: OutgoingMessage, data: MergeData)
     warnings.push(`We have nothing to put in ${list(labels)} for ${message.to[0].name || message.to[0].email}, so there will be a gap.`);
   }
   const everyone = [...message.to, ...message.cc, ...message.bcc].map((a) => cleanAddress(a.email));
-  const bounced = await db
-    .select({ email: suppressions.email })
-    .from(suppressions)
-    .where(
-      and(
-        eq(suppressions.workspaceId, who.workspaceId),
-        eq(suppressions.reason, "bounced"),
-        inArray(suppressions.email, everyone),
-      ),
-    );
-  if (bounced.length > 0) warnings.push(`The last email to ${list(bounced.map((b) => b.email))} bounced.`);
+  const suppressed = [...(await findSuppressed(who.workspaceId, everyone))];
+  const bounced = suppressed.filter(([, reason]) => reason === "bounced").map(([email]) => email);
+  const optedOut = suppressed.filter(([, reason]) => reason !== "bounced").map(([email]) => email);
+  if (bounced.length > 0) warnings.push(`The last email to ${list(bounced)} bounced.`);
+  // You may still answer somebody by hand. It is marketing they said no to.
+  if (optedOut.length > 0) {
+    warnings.push(`${list(optedOut)} ${optedOut.length === 1 ? "has" : "have"} opted out of marketing. Only write about something they asked you.`);
+  }
   return warnings;
 }
 
@@ -231,6 +228,7 @@ export async function sendMessage(who: Who, message: OutgoingMessage, confirmed:
       .update(emailSends)
       .set({ status: "failed" })
       .where(and(eq(emailSends.id, result.sendId), eq(emailSends.status, "queued")));
+    if (result.status === "failed" && result.unsure) return error(result.error);
     const why = "error" in result ? result.error : "";
     return error(["It was not sent.", why, result.status === "retry" ? "Try again in a few minutes." : ""].filter(Boolean).join(" "));
   }

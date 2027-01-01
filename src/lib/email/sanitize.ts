@@ -22,6 +22,8 @@ const SAFE_STYLE = {
     margin: [/^[\d.\spxemt%auto-]+$/],
     padding: [/^[\d.\spxemt%]+$/],
     border: [/^[\w\s#.,()-]+$/],
+    "border-radius": [/^\d+(px|%)$/],
+    display: [/^(block|inline-block|inline)$/],
     "max-width": [/^\d+(px|%)$/],
     width: [/^\d+(px|%)$/],
   },

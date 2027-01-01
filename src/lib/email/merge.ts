@@ -47,8 +47,9 @@ function untangle(html: string): string {
   return html.replace(SPLIT_FIELD, (whole) => whole.replace(TAG, "") + (whole.match(TAG) ?? []).join(""));
 }
 
-/** Fills merge fields in HTML. Values are escaped, so a name cannot add markup. */
-export function mergeHtml(html: string, data: MergeData): string {
+/** Fills merge fields in HTML. Values are escaped, so a name cannot add markup. Null leaves it as it is written. */
+export function mergeHtml(html: string, data: MergeData | null): string {
+  if (!data) return html;
   // The fallback sits in HTML already, so undo its escaping before redoing it.
   return fill(untangle(html), data, (v) =>
     escapeHtml(
@@ -57,9 +58,9 @@ export function mergeHtml(html: string, data: MergeData): string {
   );
 }
 
-/** Fills merge fields in a subject line, and keeps it to one line. */
-export function mergeSubject(subject: string, data: MergeData): string {
-  return fill(subject, data, (v) => v).replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+/** Fills merge fields in a subject line, and keeps it to one line. Null leaves the fields as they are written. */
+export function mergeSubject(subject: string, data: MergeData | null): string {
+  return (data ? fill(subject, data, (v) => v) : subject).replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
 /** Everything written in double braces, as it reads on the page. */

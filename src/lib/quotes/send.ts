@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 import { appUrl } from "@/lib/app-url";
 import { db } from "@/lib/db";
@@ -18,7 +18,7 @@ export const quoteLink = (publicToken: string) => appUrl(`/q/${publicToken}`);
 export const NO_MAILBOX =
   "Your mailbox is not connected, so the CRM cannot send this for you. Connect it in Settings, Connections.";
 
-/** The signed-in person's own mailbox, if it is ready to send. */
+/** The signed-in person's own mailbox, if it is ready to send. A paused one is: pausing only stops what comes in. */
 export async function findMailbox(workspaceId: string, userId: string) {
   const [mailbox] = await db
     .select({
@@ -29,7 +29,7 @@ export async function findMailbox(workspaceId: string, userId: string) {
     })
     .from(mailboxes)
     .where(
-      and(eq(mailboxes.workspaceId, workspaceId), eq(mailboxes.userId, userId), eq(mailboxes.status, "active")),
+      and(eq(mailboxes.workspaceId, workspaceId), eq(mailboxes.userId, userId), inArray(mailboxes.status, ["active", "paused"])),
     )
     .limit(1);
   return mailbox ?? null;
@@ -53,7 +53,7 @@ export function quoteEmailHtml(message: string, link: string, label: string, sig
   const href = escapeHtml(link);
   return (
     `${paragraphs}<p><a href="${href}" style="display:inline-block;padding:11px 18px;border-radius:10px;` +
-    `background:#ffc72e;color:#2b1b0e;font-weight:600;text-decoration:none">${escapeHtml(label)}</a></p>` +
+    `background-color:#ffc72e;color:#2b1b0e;font-weight:600;text-decoration:none">${escapeHtml(label)}</a></p>` +
     `<p style="font-size:13px;color:#6a5644">Or open this link: <a href="${href}">${href}</a></p>${signatureHtml ?? ""}`
   );
 }
@@ -95,7 +95,8 @@ export async function emailQuote(
         `View quote ${quote.quoteNumber}`,
         mailbox.signatureHtml,
       ),
-      merge: {},
+      // Its braces are the client's own words, not fields to fill in.
+      merge: null,
       // The quote's own page says when it has been opened.
       trackOpens: false,
       trackClicks: false,

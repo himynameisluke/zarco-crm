@@ -1,18 +1,21 @@
 import "server-only";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 
 import { db } from "@/lib/db";
 import {
   contacts,
   emailEvents,
+  emailMessages,
   emailSends,
   sequenceEnrollments,
   type NotificationKind,
 } from "@/lib/db/schema";
 import { notify } from "@/lib/notifications/notify";
 
+import { OPEN_IS_AN_ESTIMATE } from "./outcome";
 import { suppress } from "./suppressions";
+import { confirmSent, unconfirmed, UNSURE } from "./unconfirmed";
 
 type EventType = (typeof emailEvents.$inferInsert)["type"];
 type Send = typeof emailSends.$inferSelect;
@@ -37,12 +40,30 @@ function statusAfter(next: Status) {
   return sql`case when ${inArray(emailSends.status, below)} then ${next}::email_send_status else ${emailSends.status} end`;
 }
 
-const TELLS_SENDER: Partial<Record<EventType, { kind: NotificationKind; verb: string }>> = {
-  open: { kind: "email_opened", verb: "opened your email" },
-  click: { kind: "email_clicked", verb: "clicked a link in your email" },
-  replied: { kind: "email_replied", verb: "replied" },
-  bounced: { kind: "email_bounced", verb: "did not get your email: it bounced" },
+const TELLS_SENDER: Partial<Record<EventType, NotificationKind>> = {
+  open: "email_opened",
+  click: "email_clicked",
+  replied: "email_replied",
+  bounced: "email_bounced",
 };
+
+/** What the sender is told. Opens and clicks do not say who: everybody on an email gets the same copy of it. */
+export function tellingWords(type: EventType, who: string, hasOthers: boolean): { title: string; note?: string } {
+  const whom = hasOthers ? `${who} and others` : who;
+  switch (type) {
+    case "open":
+      return {
+        title: `Your email to ${whom} was opened`,
+        note: OPEN_IS_AN_ESTIMATE,
+      };
+    case "click":
+      return { title: hasOthers ? `Somebody clicked a link in your email to ${whom}` : `${who} clicked a link in your email` };
+    case "bounced":
+      return { title: `${who} did not get your email: it bounced` };
+    default:
+      return { title: `${who} replied` };
+  }
+}
 
 /**
  * Records one thing that happened to an email we sent, and everything that
@@ -71,7 +92,19 @@ export async function recordEmailEvent(
 
   // All or nothing. If the event were saved and the opt-out lost, a repeat of
   // the webhook would be ignored and the person would go on getting email.
-  const isNew = await db.transaction(async (tx) => {
+  const outcome = await db.transaction(async (tx): Promise<"repeat" | "noted" | "counted"> => {
+    const endMarketing = async (reason: "bounced" | "complained" | "unsubscribed") => {
+      await suppress(
+        {
+          workspaceId: send.workspaceId,
+          email: send.toEmail,
+          reason,
+          detail: event.detail ?? `After "${send.subject}"`,
+        },
+        tx,
+      );
+      if (send.contactId) await stopSequences(send.workspaceId, send.contactId, reason, tx);
+    };
     const inserted = await tx
       .insert(emailEvents)
       .values({
@@ -86,8 +119,19 @@ export async function recordEmailEvent(
       })
       .onConflictDoNothing()
       .returning({ id: emailEvents.id });
-    if (inserted.length === 0) return false;
-    if (isMachine) return true;
+    if (inserted.length === 0) {
+      // Their "unsubscribe" counts each time: somebody may have let them back in since the first.
+      if (event.type === "unsubscribed") await endMarketing("unsubscribed");
+      return "repeat";
+    }
+    if (send.mailboxId && (event.type === "open" || event.type === "click")) {
+      // One that Microsoft never confirmed may still be a draft, and to look at it there opens it too.
+      const [inDoubt] = await tx.select({ id: emailSends.id }).from(emailSends).where(and(eq(emailSends.id, send.id), unconfirmed));
+      if (inDoubt) return "noted";
+    } else {
+      await confirmSent(tx, send.id);
+    }
+    if (isMachine) return "noted";
 
     const next = STATUS[event.type];
     await tx
@@ -122,41 +166,30 @@ export async function recordEmailEvent(
       })
       .where(eq(emailSends.id, send.id));
 
-    if (event.isTemporary) return true;
+    if (event.isTemporary) return "counted";
     if (event.type === "bounced" || event.type === "complained" || event.type === "unsubscribed") {
-      await suppress(
-        {
-          workspaceId: send.workspaceId,
-          email: send.toEmail,
-          reason: event.type,
-          detail: event.detail ?? `After "${send.subject}"`,
-        },
-        tx,
-      );
+      await endMarketing(event.type);
     }
-    if (send.contactId && ["replied", "bounced", "complained", "unsubscribed"].includes(event.type)) {
-      await stopSequences(send.workspaceId, send.contactId, event.type as StopReason, tx);
-    }
-    return true;
+    if (event.type === "replied" && send.contactId) await stopSequences(send.workspaceId, send.contactId, "replied", tx);
+    return "counted";
   });
-  if (!isNew) return false;
-  if (isMachine) return true;
+  if (outcome !== "counted") return outcome === "noted";
 
   const first =
     (event.type === "open" && !send.openedAt) ||
     (event.type === "click" && !send.clickedAt) ||
     (event.type === "replied" && !send.repliedAt) ||
     (event.type === "bounced" && !send.bouncedAt);
-  const tells = TELLS_SENDER[event.type];
+  const kind = TELLS_SENDER[event.type];
   // A campaign would ring the bell hundreds of times. Its page has the figures.
-  if (first && tells && send.sentBy && send.kind !== "campaign") {
-    const who = await recipientName(send);
+  if (first && kind && send.sentBy && send.kind !== "campaign") {
+    const { title, note } = tellingWords(event.type, await recipientName(send), await wentToOthers(send));
     await notify({
       workspaceId: send.workspaceId,
       userIds: [send.sentBy],
-      kind: tells.kind,
-      title: `${who} ${tells.verb}`,
-      body: send.subject,
+      kind,
+      title,
+      body: [send.subject, note].filter(Boolean).join(" · "),
       href: send.threadId ? `/inbox/${send.threadId}` : send.contactId ? `/contacts/${send.contactId}` : null,
       dedupeKey: `email-${event.type}:${send.id}`,
     });
@@ -166,7 +199,10 @@ export async function recordEmailEvent(
 
 type StopReason = "replied" | "bounced" | "complained" | "unsubscribed" | "stopped";
 
-/** Ends every sequence a contact is in. A reply is a success; the rest are not. */
+/**
+ * Ends every sequence a contact is in, also one that is waiting for somebody to
+ * look in Sent Items. A reply is a success; the rest are not.
+ */
 export async function stopSequences(
   workspaceId: string,
   contactId: string,
@@ -185,8 +221,7 @@ export async function stopSequences(
       and(
         eq(sequenceEnrollments.workspaceId, workspaceId),
         eq(sequenceEnrollments.contactId, contactId),
-        eq(sequenceEnrollments.status, "active"),
-        isNull(sequenceEnrollments.finishedAt),
+        or(eq(sequenceEnrollments.status, "active"), eq(sequenceEnrollments.stoppedReason, UNSURE)),
       ),
     );
 }
@@ -199,6 +234,17 @@ async function recipientName(send: Send): Promise<string> {
     .where(eq(contacts.id, send.contactId))
     .limit(1);
   return [c?.first, c?.last].filter(Boolean).join(" ") || send.toEmail;
+}
+
+/** Whether more people than the one it was for were on it. */
+async function wentToOthers(send: Send): Promise<boolean> {
+  if (!send.internetMessageId) return false;
+  const [message] = await db
+    .select({ to: emailMessages.toRecipients, cc: emailMessages.ccRecipients })
+    .from(emailMessages)
+    .where(and(eq(emailMessages.workspaceId, send.workspaceId), eq(emailMessages.internetMessageId, send.internetMessageId)))
+    .limit(1);
+  return message ? message.to.length + message.cc.length > 1 : false;
 }
 
 /** The send a public link belongs to, or null. Tokens are random, so this is the only check needed. */

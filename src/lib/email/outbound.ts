@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 
 import { randomToken } from "@/lib/crypto/secrets";
 import { db } from "@/lib/db";
@@ -7,6 +7,7 @@ import { activities, contacts, emailSends, organizations, type EmailAddress } fr
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
 
 import { escapeHtml, mergeHtml, mergeSubject, type MergeData } from "./merge";
+import { interrupted as interruptedWith } from "./outcome";
 import { htmlToText, sanitizeOutgoing, snippetOf } from "./sanitize";
 import { findSuppressed, normaliseEmail } from "./suppressions";
 import { oneClickUnsubscribeUrl, openPixelUrl, trackLinks, unsubscribeUrl } from "./tracking";
@@ -28,10 +29,11 @@ export type NewSend = {
   kind: SendKind;
   toEmail: string;
   contactId?: string | null;
-  /** With merge fields still in them. */
+  /** With merge fields still in them, unless `merge` is null. */
   subject: string;
   bodyHtml: string;
-  merge: MergeData;
+  /** Null for an email that is finished already, so that "{{first_name}}" in it is left as it was written. */
+  merge: MergeData | null;
   trackOpens: boolean;
   trackClicks: boolean;
   sentBy?: string | null;
@@ -75,6 +77,7 @@ export type DeliverOptions = {
   cc?: EmailAddress[];
   bcc?: EmailAddress[];
   replyTo?: string | null;
+  /** The line mail apps show after the subject, with its merge fields filled in. */
   previewText?: string | null;
   replyToProviderMessageId?: string | null;
   forwardProviderMessageId?: string | null;
@@ -90,7 +93,7 @@ export type DeliverResult =
       error: string;
       /** We refused to send it, rather than the provider. */
       refused?: boolean;
-      /** It may have gone all the same. See SendResult. */
+      /** It may have gone all the same, so nothing may send it again or say that it did not go. See outcome.ts. */
       unsure?: boolean;
     }
   | {
@@ -111,6 +114,7 @@ const IDEMPOTENT_MINUTES = 23 * 60;
 
 /** How every reason we ourselves give for not sending begins. */
 export const NOT_SENT = "Not sent";
+/** What an interrupted email used to say. Old rows still do. */
 export const INTERRUPTED = "Interrupted while sending. Check the Sent folder before trying again.";
 
 const claimOlderThan = (minutes: number) =>
@@ -128,8 +132,8 @@ export const readyToSend = and(
  *
  * If a worker dies between sending and saving, nobody knows whether the email
  * went. An idempotent transport is simply asked again, for as long as it
- * remembers. After that, and for the others, the row is marked failed rather
- * than risk sending twice.
+ * remembers. After that, and for the others, the row is kept as unconfirmed
+ * (outcome.ts) rather than risk sending twice.
  */
 export async function deliverSend(
   sendId: string,
@@ -137,12 +141,10 @@ export async function deliverSend(
   options: DeliverOptions = {},
 ): Promise<DeliverResult> {
   const unknown = claimOlderThan(transport.idempotent ? IDEMPOTENT_MINUTES : CLAIM_MINUTES);
-  const interrupted = await db
-    .update(emailSends)
-    .set({ status: "failed", failureReason: INTERRUPTED })
-    .where(and(eq(emailSends.id, sendId), eq(emailSends.status, "queued"), unknown))
-    .returning({ id: emailSends.id });
-  if (interrupted.length > 0) return { status: "failed", error: INTERRUPTED, unsure: true };
+  const doubt = interruptedWith(transport.name);
+  if (await holdUnconfirmed(and(eq(emailSends.id, sendId), unknown), doubt)) {
+    return { status: "failed", error: doubt, unsure: true };
+  }
   const [send] = await db
     .update(emailSends)
     .set({ claimedAt: new Date(), attempts: sql`${emailSends.attempts} + 1` })
@@ -231,7 +233,9 @@ export async function deliverSend(
         .where(eq(emailSends.id, send.id));
       return { status: "retry", error, unsure };
     }
-    await fail(send.id, error);
+    // An idempotent transport can be asked again by hand, so there it is a plain failure.
+    if (unsure && !transport.idempotent) await holdUnconfirmed(eq(emailSends.id, send.id), error);
+    else await fail(send.id, error);
     return { status: "failed", error, unsure };
   }
 
@@ -271,10 +275,20 @@ async function fail(sendId: string, reason: string) {
     .where(eq(emailSends.id, sendId));
 }
 
+/** Keeps an email that may have gone as sent, with the reason for the doubt beside it. False if it was not waiting. */
+async function holdUnconfirmed(which: SQL | undefined, reason: string): Promise<boolean> {
+  const rows = await db
+    .update(emailSends)
+    .set({ status: "sent", sentAt: sql`coalesce(${emailSends.claimedAt}, now())`, failureReason: reason })
+    .where(and(which, eq(emailSends.status, "queued")))
+    .returning({ id: emailSends.id });
+  return rows.length > 0;
+}
+
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-/** Puts the email on the contact's timeline and moves their "last contacted" date. */
-async function logSent(tx: Tx, send: typeof emailSends.$inferSelect, sentAt: Date) {
+/** Puts the email on the contact's timeline and moves their "last contacted" date, never back. */
+export async function logSent(tx: Tx, send: typeof emailSends.$inferSelect, sentAt: Date) {
   const contactId = send.contactId as string;
   await tx
     .insert(activities)
@@ -294,13 +308,13 @@ async function logSent(tx: Tx, send: typeof emailSends.$inferSelect, sentAt: Dat
     .onConflictDoNothing();
   const [contact] = await tx
     .update(contacts)
-    .set({ lastContactedAt: sentAt })
+    .set({ lastContactedAt: sql`greatest(${contacts.lastContactedAt}, ${sentAt.toISOString()}::timestamptz)` })
     .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, send.workspaceId)))
     .returning({ organizationId: contacts.organizationId });
   if (contact?.organizationId) {
     await tx
       .update(organizations)
-      .set({ lastContactedAt: sentAt })
+      .set({ lastContactedAt: sql`greatest(${organizations.lastContactedAt}, ${sentAt.toISOString()}::timestamptz)` })
       .where(eq(organizations.id, contact.organizationId));
   }
 }
@@ -324,7 +338,7 @@ export async function previewMarketingEmail(args: {
 }): Promise<string> {
   const footer = await marketingFooter(args.workspaceId, "preview");
   const body = mergeHtml(sanitizeOutgoing(args.bodyHtml), args.merge);
-  return wrapHtml({ preview: args.previewText, body: body + footer.html, pixel: null });
+  return wrapHtml({ preview: mergeSubject(args.previewText ?? "", args.merge), body: body + footer.html, pixel: null });
 }
 
 /** Who sent this and how to stop it. UK law asks for both on marketing email. */

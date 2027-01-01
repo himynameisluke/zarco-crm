@@ -11,6 +11,7 @@ import { requireUser } from "@/lib/auth";
 import { parseBusinessDateTime } from "@/lib/dates/business";
 import { db } from "@/lib/db";
 import { emailCampaigns, emailSends } from "@/lib/db/schema";
+import { mergeSubject } from "@/lib/email/merge";
 import { sendEmail } from "@/lib/email/outbound";
 import { sanitizeOutgoing } from "@/lib/email/sanitize";
 import { getMailboxTransport } from "@/lib/email/transports/mailbox";
@@ -218,6 +219,7 @@ export async function sendTest(id: string, asContactId: string | null): Promise<
 
   const person = isUuid(asContactId) ? await getAudiencePerson(workspace.id, asContactId) : null;
   const senderName = await campaignSenderName(campaign);
+  const merge = mergeDataFor(person ?? { firstName: null, lastName: null, title: null, company: null }, senderName);
   const outcome = await sendEmail(
     {
       workspaceId: workspace.id,
@@ -225,7 +227,7 @@ export async function sendTest(id: string, asContactId: string | null): Promise<
       toEmail: user.email,
       subject: `[Test] ${campaign.subject}`,
       bodyHtml: campaign.bodyHtml,
-      merge: mergeDataFor(person ?? { firstName: null, lastName: null, title: null, company: null }, senderName),
+      merge,
       trackOpens: false,
       trackClicks: false,
       sentBy: workspace.userId,
@@ -235,10 +237,11 @@ export async function sendTest(id: string, asContactId: string | null): Promise<
       test: true,
       from: viaMailbox ? undefined : { email: campaign.fromEmail, name: campaign.fromName },
       replyTo: campaign.replyTo,
-      previewText: campaign.previewText,
+      previewText: mergeSubject(campaign.previewText ?? "", merge),
     },
   );
   if (outcome.status === "sent") return { message: `Test sent to ${user.email}` };
+  if (outcome.status === "failed" && outcome.unsure) return { error: `Nobody knows whether the test went. Look in the inbox of ${user.email}.` };
   return { error: outcome.status === "skipped" ? "The test was not sent. Try again." : outcome.error };
 }
 

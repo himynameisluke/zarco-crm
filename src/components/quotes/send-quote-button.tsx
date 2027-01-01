@@ -52,8 +52,8 @@ function NoMailbox({ close }: { close: () => void }) {
       <DialogHeader>
         <DialogTitle>Connect your mailbox to send this</DialogTitle>
         <DialogDescription>
-          Quotes go out from your own address, so that replies come back to you. Connect it once, in
-          Settings, Connections.
+          Quotes go out from your own address, so that replies come back to you. Connect it in Settings, Connections, or
+          reconnect it there if Microsoft has signed it out.
         </DialogDescription>
       </DialogHeader>
       <p className="text-ink-3">
