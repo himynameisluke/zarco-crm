@@ -65,7 +65,8 @@ async function record(
       ...subject,
       workspaceId: workspace.id,
       type: entry.type ?? "note",
-      source: "manual" as const,
+      // Written by the CRM: a record of what was done, not a note to edit.
+      source: "system" as const,
       subject: entry.subject.slice(0, 200),
       body: entry.body,
       metadata: { contractId: contract.id },
@@ -291,7 +292,7 @@ export async function createRenewalDeal(
     await tx.insert(activities).values({
       workspaceId: workspace.id,
       type: "note",
-      source: "manual",
+      source: "system",
       subjectType: "deal",
       subjectId: deal.id,
       subject: `Renewal of ${contract.name}`.slice(0, 200),

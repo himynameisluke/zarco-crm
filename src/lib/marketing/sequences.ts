@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
@@ -20,7 +20,7 @@ import { STALE_ERROR, unchangedSince } from "@/lib/forms";
 import { sendCountColumns } from "./campaigns";
 import type { SendCounts } from "./figures";
 import { afterWorkingDays } from "./hours";
-import { sequenceProblem } from "./steps";
+import { NEW_ADDRESS, sequenceProblem } from "./steps";
 
 export type Sequence = typeof sequences.$inferSelect;
 export type SequenceStep = typeof sequenceSteps.$inferSelect;
@@ -380,6 +380,33 @@ export async function stopEnrollment(workspaceId: string, enrollmentId: string):
   return rows.length > 0;
 }
 
+/**
+ * Stops whatever a contact is going through because their address is another
+ * one now, until a person says to carry on. Returns the sequences by name.
+ */
+export async function stopForNewAddress(tx: Tx, workspaceId: string, contactId: string): Promise<string[]> {
+  const stopped = tx.$with("stopped").as(
+    tx
+      .update(sequenceEnrollments)
+      .set({ status: "stopped", stoppedReason: NEW_ADDRESS, nextRunAt: null, finishedAt: new Date() })
+      .where(
+        and(
+          eq(sequenceEnrollments.workspaceId, workspaceId),
+          eq(sequenceEnrollments.contactId, contactId),
+          eq(sequenceEnrollments.status, "active"),
+        ),
+      )
+      .returning({ sequenceId: sequenceEnrollments.sequenceId }),
+  );
+  const rows = await tx
+    .with(stopped)
+    .select({ name: sequences.name })
+    .from(stopped)
+    .innerJoin(sequences, eq(sequences.id, stopped.sequenceId))
+    .orderBy(asc(sequences.name));
+  return rows.map((r) => r.name);
+}
+
 /** Carries on from the same step: after a stop by hand, or when a person has looked into what went wrong. */
 export async function resumeEnrollment(workspaceId: string, enrollmentId: string): Promise<boolean> {
   return db
@@ -391,7 +418,7 @@ export async function resumeEnrollment(workspaceId: string, enrollmentId: string
           and(
             eq(sequenceEnrollments.id, enrollmentId),
             eq(sequenceEnrollments.workspaceId, workspaceId),
-            sql`(${sequenceEnrollments.status} = 'failed' or ${sequenceEnrollments.stoppedReason} = 'stopped')`,
+            or(eq(sequenceEnrollments.status, "failed"), inArray(sequenceEnrollments.stoppedReason, ["stopped", NEW_ADDRESS])),
           ),
         )
         .returning({ id: sequenceEnrollments.id, nextStep: sequenceEnrollments.nextStep });

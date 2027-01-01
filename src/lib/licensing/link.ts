@@ -22,7 +22,7 @@ export async function afterLink(tx: Tx, account: Account, organizationId: string
     .values({
       workspaceId: account.workspaceId,
       type: "note",
-      source: userId ? "manual" : "system",
+      source: "system",
       subjectType: "organization",
       subjectId: organizationId,
       subject: `Linked to ${account.name} in the licensing portal`,

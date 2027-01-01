@@ -6,12 +6,16 @@ import { db } from "@/lib/db";
 import { tasks } from "@/lib/db/schema";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
+import { markOutside, OUTSIDE_TEXT_NOTE } from "../outside-text";
 import { entityInWorkspace, memberReferenceError } from "../scope";
 import { OPEN_TASK_STATUSES, TASK_PRIORITIES, TASK_STATUSES } from "@/lib/projects/labels";
 import { setTaskDone } from "@/lib/tasks/writes";
 import { UPDATE_TASK_INPUT, planTaskUpdate } from "./task-update";
 
 const SUBJECT_TYPES = ["contact", "organization", "deal", "project"] as const;
+
+/** A task made from an email starts with the email's words. */
+const TASK_TEXT = ["title", "description"] as const;
 
 export function registerTaskTools(server: McpServer) {
   server.registerTool(
@@ -113,7 +117,7 @@ export function registerTaskTools(server: McpServer) {
         .select()
         .from(tasks)
         .where(and(eq(tasks.id, id), eq(tasks.workspaceId, workspaceId)));
-      return textResult({ updated });
+      return textResult({ note: OUTSIDE_TEXT_NOTE, updated: markOutside(updated, TASK_TEXT) });
     },
   );
 
@@ -176,7 +180,7 @@ export function registerTaskTools(server: McpServer) {
         });
       }
 
-      return textResult({ updated });
+      return textResult({ note: OUTSIDE_TEXT_NOTE, updated: markOutside(updated, TASK_TEXT) });
     },
   );
 
@@ -244,7 +248,11 @@ export function registerTaskTools(server: McpServer) {
         .orderBy(asc(tasks.dueAt), desc(tasks.createdAt))
         .limit(limit);
 
-      return textResult({ count: rows.length, tasks: rows });
+      return textResult({
+        note: OUTSIDE_TEXT_NOTE,
+        count: rows.length,
+        tasks: rows.map((task) => markOutside(task, TASK_TEXT)),
+      });
     },
   );
 }

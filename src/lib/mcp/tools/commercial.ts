@@ -20,15 +20,14 @@ import {
 import { OPEN_TASK_STATUSES } from "@/lib/projects/labels";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
 import { requireMcpWorkspace, textResult } from "../context";
+import { dateInput } from "../inputs";
 import { attentionReasons } from "../licence-attention";
 import { formatMoney } from "../money";
-import { fromOutside, OUTSIDE_TEXT_NOTE } from "../outside-text";
+import { fromOutside, markOutside, OUTSIDE_TEXT_NOTE } from "../outside-text";
 import { withOwnerName } from "./owner-name";
 
 const INVOICE_STATUSES = ["draft", "issued", "partially_paid", "paid", "overdue", "void"] as const;
 const UNPAID = ["issued", "partially_paid", "overdue"] as const;
-
-const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");
 
 const INVOICE_MONEY_NOTE =
   "Money is returned as formatted strings for quoting to a person, and in *Pence fields as whole pence for arithmetic only.";
@@ -53,14 +52,14 @@ const invoiceColumns = {
 
 type InvoiceRow = Pick<
   typeof invoices.$inferSelect,
-  "status" | "currency" | "dueDate" | "totalPence" | "paidPence"
+  "status" | "currency" | "dueDate" | "totalPence" | "paidPence" | "customerName"
 >;
 
 function describeInvoice<T extends InvoiceRow>(invoice: T, today: string) {
   const isOpen = (UNPAID as readonly string[]).includes(invoice.status);
   const owedPence = isOpen ? Math.max(0, invoice.totalPence - invoice.paidPence) : 0;
   return {
-    ...invoice,
+    ...markOutside(invoice, ["customerName"]),
     status: isOpen && invoice.dueDate < today ? ("overdue" as const) : invoice.status,
     total: formatMoney(invoice.totalPence, invoice.currency, { exact: true }),
     owed: formatMoney(owedPence, invoice.currency, { exact: true }),
@@ -111,6 +110,12 @@ async function openAlerts(workspaceId: string, accountIds: string[]) {
     .orderBy(desc(licenceAlerts.raisedAt))
     .limit(200);
 }
+
+/** What the portal wrote about a licence account. It takes some of it from the customer. */
+const PORTAL_TEXT = ["name", "statusReason", "products", "subscriptions"] as const;
+
+const describeAlert = ({ accountId: _, ...alert }: Awaited<ReturnType<typeof openAlerts>>[number]) =>
+  markOutside(alert, ["title", "detail"]);
 
 /** The products, plans and dates of a licence account, without the portal's own ids. */
 function describeLicence(account: typeof licenceAccounts.$inferSelect) {
@@ -266,8 +271,8 @@ export function registerCommercialTools(server: McpServer) {
         note: OUTSIDE_TEXT_NOTE,
         organization: withOwnerName(company),
         licences: licences.map((account) => ({
-          ...describeLicence(account),
-          alerts: alerts.filter((a) => a.accountId === account.id).map(({ accountId: _, ...alert }) => alert),
+          ...markOutside(describeLicence(account), PORTAL_TEXT),
+          alerts: alerts.filter((a) => a.accountId === account.id).map(describeAlert),
         })),
         invoices: {
           owedByCurrency: owed,
@@ -298,9 +303,9 @@ export function registerCommercialTools(server: McpServer) {
       inputSchema: {
         status: z.enum([...INVOICE_STATUSES, "unpaid"]).optional(),
         organizationId: z.string().uuid().optional(),
-        issuedFrom: DATE.optional(),
-        issuedTo: DATE.optional(),
-        dueBefore: DATE.optional(),
+        issuedFrom: dateInput.optional(),
+        issuedTo: dateInput.optional(),
+        dueBefore: dateInput.optional(),
         limit: z.number().int().min(1).max(200).default(50),
       },
       annotations: { readOnlyHint: true, idempotentHint: true },
@@ -328,6 +333,7 @@ export function registerCommercialTools(server: McpServer) {
         whatIsOwed(where, today),
       ]);
       return textResult({
+        note: OUTSIDE_TEXT_NOTE,
         count: rows.length,
         total,
         owedByCurrency: owed,
@@ -361,14 +367,15 @@ export function registerCommercialTools(server: McpServer) {
       const shown = found.slice(0, limit);
       const alerts = await openAlerts(workspaceId, shown.map((a) => a.account.id));
       return textResult({
+        note: OUTSIDE_TEXT_NOTE,
         count: shown.length,
         total: found.length,
         accountsChecked: accounts.length,
         accounts: shown.map(({ account, reasons }) => ({
           organizationId: account.organizationId,
-          reasons,
-          ...describeLicence(account),
-          alerts: alerts.filter((a) => a.accountId === account.id).map(({ accountId: _, ...alert }) => alert),
+          // A reason can quote the portal.
+          ...markOutside({ reasons, ...describeLicence(account) }, ["reasons", ...PORTAL_TEXT]),
+          alerts: alerts.filter((a) => a.accountId === account.id).map(describeAlert),
         })),
       });
     },

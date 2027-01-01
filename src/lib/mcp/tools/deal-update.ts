@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { dateInput } from "../inputs";
+
 export const STAGE_VALUES = [
   "lead",
   "qualified",
@@ -18,11 +20,7 @@ export const UPDATE_DEAL_FIELDS = {
   type: z.enum(TYPE_VALUES).optional(),
   valuePence: z.number().int().min(0).max(1_000_000_000_00).optional(),
   currency: z.string().trim().length(3).optional(),
-  closeDate: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-    .nullable()
-    .optional(),
+  closeDate: dateInput.nullable().optional(),
   organizationId: z.string().uuid().nullable().optional(),
   primaryContactId: z.string().uuid().nullable().optional(),
 };

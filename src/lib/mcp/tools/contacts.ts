@@ -4,8 +4,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { db } from "@/lib/db";
 import { activities, contacts, organizations } from "@/lib/db/schema";
+import { stopForNewAddress } from "@/lib/marketing/sequences";
+import { getWorkspaceSettings } from "@/lib/workspace/settings";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
+import { markActivity, OUTSIDE_TEXT_NOTE } from "../outside-text";
 import { givenFields, NOTHING_TO_CHANGE, ownerIdInput, webAddress } from "../inputs";
 import { entityInWorkspace, memberReferenceError } from "../scope";
 
@@ -139,8 +142,9 @@ export function registerContactTools(server: McpServer) {
         .limit(20);
 
       return textResult({
+        note: OUTSIDE_TEXT_NOTE,
         contact,
-        recent_activities: recentActivities,
+        recent_activities: recentActivities.map(markActivity),
       });
     },
   );
@@ -211,7 +215,7 @@ export function registerContactTools(server: McpServer) {
     "update_contact",
     {
       description:
-        "Update an existing contact. Pass only the fields you want to change, and null to clear one. Passing none is an error. Returns the updated contact. Logs an audit activity.",
+        "Update an existing contact. Pass only the fields you want to change, and null to clear one. Passing none is an error. Returns the updated contact. Logs an audit activity. If assistants may not send email here, changing the address also stops the email sequences they are in, until a person carries them on: stoppedSequences names them.",
       inputSchema: {
         id: z.string().uuid(),
         firstName: z.string().trim().min(1).max(120).optional(),
@@ -246,11 +250,21 @@ export function registerContactTools(server: McpServer) {
       const changedFields = Object.keys(changes);
       if (changedFields.length === 0) return textResult(NOTHING_TO_CHANGE);
 
-      const [updated] = await db
-        .update(contacts)
-        .set({ ...changes, updatedAt: new Date() })
-        .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId)))
-        .returning();
+      const mine = and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId));
+      const { assistantMaySend } = await getWorkspaceSettings(workspaceId);
+      const { updated, stoppedSequences } = await db.transaction(async (tx) => {
+        const [before] = await tx.select({ email: contacts.email }).from(contacts).where(mine).for("update");
+        const [updated] = await tx
+          .update(contacts)
+          .set({ ...changes, updatedAt: new Date() })
+          .where(mine)
+          .returning();
+        // Otherwise an assistant that may not send could still choose who the next step goes to.
+        const isNewAddress = updated && (before.email ?? "").toLowerCase() !== (updated.email ?? "").toLowerCase();
+        const stoppedSequences =
+          isNewAddress && !assistantMaySend ? await stopForNewAddress(tx, workspaceId, id) : [];
+        return { updated, stoppedSequences };
+      });
 
       if (!updated) {
         return textResult({ error: "not_found", id });
@@ -262,11 +276,25 @@ export function registerContactTools(server: McpServer) {
         subjectType: "contact",
         subjectId: id,
         subject: `Updated contact ${fullName(updated)}`,
-        body: `Changed: ${changedFields.join(", ")}`,
+        body: [
+          `Changed: ${changedFields.join(", ")}`,
+          stoppedSequences.length > 0 ? `Stopped, because the address is new: ${stoppedSequences.join(", ")}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
         userId,
       });
 
-      return textResult({ updated });
+      return textResult({
+        updated,
+        ...(stoppedSequences.length > 0
+          ? {
+              stoppedSequences,
+              message:
+                "Their address changed, so these email sequences stopped for them. Tell the user: somebody has to check the address and press Carry on in each one.",
+            }
+          : {}),
+      });
     },
   );
 
