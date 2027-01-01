@@ -63,6 +63,18 @@ describe.skipIf(!testDatabase)("renewing, against a real database", () => {
     expect(await runRenewals(ws.id)).toEqual({ renewed: 0, lapsed: 0, endingSoon: 0 });
   });
 
+  it("starts the quarter at midnight in the UK, which in summer is 11pm the day before in UTC", async () => {
+    const renewedAt = async (createdAt: string) => {
+      const { id } = await contract();
+      await db.insert(t.auditLog).values({
+        workspaceId: ws.id, via: "web", action: "contract.renewed", entityType: "contract", entityId: id, summary: "Renewed", createdAt: new Date(createdAt),
+      });
+    };
+    await renewedAt("2026-06-30T22:59:00Z");
+    await renewedAt("2026-06-30T23:01:00Z");
+    expect((await getRecurringRevenue(ws.id, "2026-07-10")).renewedThisQuarter).toBe(1);
+  });
+
   it("starts a new term for one that has already ended", async () => {
     const before = await contract({ endDate: day(-5) });
     expect((await getRecurringRevenue(ws.id)).arrPence).toBe(0);
