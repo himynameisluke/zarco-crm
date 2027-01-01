@@ -10,7 +10,7 @@ import { isWorkspaceMember } from "@/lib/workspace/members";
 import { contactSchema } from "./contacts-form";
 import { getCustomFields, mergeCustom, parseCustomFields } from "./custom-fields";
 import { contactName } from "./names";
-import { toDomain, workDomain } from "./organizations-names";
+import { ownDomain, workDomain } from "./organizations-names";
 import { refreshScores } from "./score-refresh";
 import type { Viewer } from "./views";
 
@@ -149,7 +149,7 @@ export async function quickCompany(viewer: Viewer, name: string, email?: string)
     .values({
       workspaceId: viewer.id,
       name: name.trim().slice(0, 200),
-      domain: email ? workDomain(email) : toDomain(name),
+      domain: email ? workDomain(email) : ownDomain(name),
       ownerId: viewer.userId,
     })
     .returning({ id: organizations.id, label: organizations.name });

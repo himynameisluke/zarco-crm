@@ -4,8 +4,10 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { requireUser } from "@/lib/auth";
+import { db } from "@/lib/db";
 import type { ImportOutcome, ImportRow } from "@/lib/crm/import";
-import { findExisting, importChunk, type ImportSettings } from "@/lib/crm/import-run";
+import type { ImportLookup, ImportSettings, KnownRecords } from "@/lib/crm/import-plan";
+import { importChunk, loadKnown } from "@/lib/crm/import-run";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { isWorkspaceMember } from "@/lib/workspace/members";
 
@@ -23,11 +25,20 @@ const settingsSchema = z.object({
   createCompanies: z.boolean(),
 });
 
-/** Which of these rows are in the CRM already, by row number. */
-export async function checkImportRows(entity: Listed, rows: ImportRow[]): Promise<number[]> {
+const keys = z.array(z.string().max(400)).max(5000);
+const lookupSchema = z.object({ emails: keys, people: keys, companies: keys, domains: keys });
+
+/** What telling records apart needs, whatever the file has in it. */
+const ALWAYS = ["id", "at", "name", "domain", "firstName", "lastName", "email", "organizationId", "ownerId", "tags", "custom"];
+
+/** The records some rows could be, for the preview, with only the fields that the file has. */
+export async function lookUpForImport(entity: Listed, lookup: ImportLookup, fields: string[]): Promise<KnownRecords> {
   await requireUser();
   const workspace = await requireCurrentWorkspace();
-  return findExisting(workspace, entitySchema.parse(entity), rowsSchema.parse(rows));
+  const wanted = new Set([...ALWAYS, ...z.array(z.string().max(100)).max(200).parse(fields)]);
+  const known = await loadKnown(db, workspace, entitySchema.parse(entity), lookupSchema.parse(lookup));
+  const trim = <T extends object>(record: T) => Object.fromEntries(Object.entries(record).filter(([key]) => wanted.has(key))) as T;
+  return { companies: known.companies.map(trim), contacts: known.contacts.map(trim) };
 }
 
 /** Imports one chunk. Sending the same chunk of the same import twice adds nothing twice. */

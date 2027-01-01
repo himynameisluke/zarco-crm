@@ -8,7 +8,7 @@ import { FormError } from "@/components/kit/form";
 import { Section } from "@/components/kit/page";
 import { StatStrip } from "@/components/kit/stat-strip";
 import { chunkRows, type ImportOutcome, type ImportRow } from "@/lib/crm/import";
-import type { ImportSettings } from "@/lib/crm/import-run";
+import type { ImportSettings } from "@/lib/crm/import-plan";
 import { counted } from "@/lib/crm/views";
 import { toCsv } from "@/lib/csv";
 

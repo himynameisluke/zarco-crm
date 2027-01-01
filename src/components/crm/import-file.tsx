@@ -6,7 +6,7 @@ import Papa from "papaparse";
 
 import { Field, FormError } from "@/components/kit/form";
 import { Section } from "@/components/kit/page";
-import { decodeFile, looksLikeHeadings } from "@/lib/crm/import";
+import { decodeFile, looksLikeHeadings, withoutSeparatorLine } from "@/lib/crm/import";
 import { cn } from "@/lib/utils";
 
 import type { Listed } from "./actions";
@@ -24,7 +24,8 @@ export function ImportFile({ entity, onRead }: { entity: Listed; onRead: (sheet:
   const [over, setOver] = useState(false);
 
   function read(text: string) {
-    const { data } = Papa.parse<string[]>(text.replace(/^\uFEFF/, ""), { skipEmptyLines: "greedy" });
+    const { text: rowsOnly, separator } = withoutSeparatorLine(text);
+    const { data } = Papa.parse<string[]>(rowsOnly, { skipEmptyLines: "greedy", delimiter: separator });
     if (data.length === 0) return setError("There is nothing in it.");
     const named = looksLikeHeadings(data[0]);
     const rows = named ? data.slice(1) : data;
