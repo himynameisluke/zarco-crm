@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ChevronRight, type LucideIcon } from "lucide-react";
 
 import { LinkTabs, type LinkTab } from "@/components/kit/link-tabs";
+import { cn } from "@/lib/utils";
 
 export type Crumb = { label: string; href?: string; icon?: LucideIcon };
 export type TopbarTab = LinkTab;
@@ -24,7 +25,8 @@ export function Topbar({ crumbs, tabs, actions }: TopbarProps) {
   return (
     <header className="shrink-0 border-b border-line bg-canvas">
       <div className="flex min-h-15 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 sm:px-6">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        {/* On a phone a record's name keeps some room, and its buttons go below it when they do not fit. */}
+        <div className={cn("flex min-w-0 flex-1 items-center gap-1.5", parents.length > 0 && "max-sm:min-w-44")}>
           {parents.length > 0 ? (
             <nav aria-label="Breadcrumb" className="contents">
               {parents.map((c) => (
@@ -51,7 +53,7 @@ export function Topbar({ crumbs, tabs, actions }: TopbarProps) {
             {title?.label}
           </h1>
         </div>
-        {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+        {actions ? <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
       </div>
       {tabs ? (
         <div className="px-4 sm:px-6">
