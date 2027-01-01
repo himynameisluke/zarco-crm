@@ -4,6 +4,7 @@ import { and, eq, ne, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { contacts, organizations } from "@/lib/db/schema";
 import { formErrors, type FormState, formValues, joinErrors, STALE_ERROR, unchangedSince } from "@/lib/forms";
+import { attachContacts } from "@/lib/email/threads";
 import { entityInWorkspace } from "@/lib/mcp/scope";
 import { isWorkspaceMember } from "@/lib/workspace/members";
 
@@ -71,6 +72,7 @@ export async function saveNewContact(viewer: Viewer, formData: FormData): Promis
     .insert(contacts)
     .values({ ...values, ownerId, custom: mergeCustom({}, form.custom), workspaceId: viewer.id })
     .returning({ id: contacts.id });
+  if (values.email) await attachContacts(viewer.id, [row.id]);
   await refreshScores([row.id]);
   return row;
 }
@@ -81,7 +83,8 @@ export async function saveContact(viewer: Viewer, id: string, formData: FormData
   if (!before) return { problem: { error: "This contact has been deleted or merged. Your changes were not saved." } };
   const form = await readContactForm(viewer, formData, before.custom);
   if ("problem" in form) return form;
-  if (form.values.email !== before.email?.toLowerCase()) {
+  const newAddress = form.values.email && form.values.email !== before.email?.toLowerCase();
+  if (newAddress) {
     const twin = await unseenTwin(viewer, form.values.email, formData, id);
     if (twin) return twin;
   }
@@ -91,6 +94,7 @@ export async function saveContact(viewer: Viewer, id: string, formData: FormData
     .where(and(mine, unchangedSince(contacts.updatedAt, String(formData.get("version")))))
     .returning({ id: contacts.id });
   if (!row) return { problem: { error: STALE_ERROR } };
+  if (newAddress) await attachContacts(viewer.id, [id]);
   await refreshScores([id]);
   return row;
 }

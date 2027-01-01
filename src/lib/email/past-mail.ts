@@ -10,7 +10,7 @@ import { MailboxUnavailable } from "@/lib/microsoft/tokens";
 
 import { cleanAddress } from "./addresses";
 import { ingest } from "./ingest";
-import { attachContact, loadUs } from "./threads";
+import { attachContacts, loadUs } from "./threads";
 
 // The sync only keeps mail with people it knows, so when somebody new is added
 // their earlier mail has to be looked for.
@@ -52,7 +52,7 @@ export async function findPastMail(
       problem = error.message;
     }
   }
-  await attachContact(workspaceId, contactId);
+  await attachContacts(workspaceId, [contactId]);
   return found === 0 && problem ? { error: problem } : { found };
 }
 

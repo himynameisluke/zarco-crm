@@ -5,6 +5,7 @@ import { and, eq, or, sql } from "drizzle-orm";
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { contacts, organizations } from "@/lib/db/schema";
+import { attachContacts } from "@/lib/email/threads";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
 
 import type { Tx } from "./contacts-delete";
@@ -70,7 +71,10 @@ export async function importChunk(
     return planned;
   });
   if (entity === "contacts") {
-    await refreshScores([...new Set(plans.flatMap((p) => p.insert?.id ?? p.update?.id ?? (p.result === "added" ? (p.match?.id ?? []) : [])))]);
+    const saved = [...new Set(plans.flatMap((p) => p.insert?.id ?? p.update?.id ?? (p.result === "added" ? (p.match?.id ?? []) : [])))];
+    const sameAddress = new Set(plans.flatMap((p) => (p.update && !("email" in p.update.changes) ? p.update.id : [])));
+    await attachContacts(viewer.id, saved.filter((id) => !sameAddress.has(id)));
+    await refreshScores(saved);
   }
   return plans.map(outcomeOf);
 }

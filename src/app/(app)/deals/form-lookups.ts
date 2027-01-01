@@ -7,6 +7,7 @@ import { contactName } from "@/lib/crm/names";
 import type { EntityOption } from "@/lib/crm/search";
 import { db } from "@/lib/db";
 import { contacts, organizations } from "@/lib/db/schema";
+import { attachContacts } from "@/lib/email/threads";
 import { isUuid } from "@/lib/ids";
 import { entityInWorkspace } from "@/lib/mcp/scope";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
@@ -46,6 +47,7 @@ export async function addContact(text: string, organizationId: string | null): P
     .insert(contacts)
     .values({ workspaceId: workspace.id, organizationId, ownerId: user.id, lifecycleStage: "opportunity", ...values })
     .returning({ id: contacts.id });
+  if (isEmail) await attachContacts(workspace.id, [row.id]);
   return { option: { id: row.id, label: clean } };
 }
 
