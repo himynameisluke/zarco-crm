@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { Page } from "@/components/kit/page";
+import { ColleaguesSend } from "@/components/marketing/sequences/colleagues-send";
 import { StepForm } from "@/components/marketing/sequences/step-form";
 import { Topbar } from "@/components/nav/topbar";
 import { db } from "@/lib/db";
@@ -35,6 +36,7 @@ export default async function NewStepPage({ params, searchParams }: Props) {
         ]}
       />
       <Page width="narrow">
+        <ColleaguesSend workspace={workspace} sequenceId={sequence.id} position={position} />
         <StepForm
           sequenceId={sequence.id}
           position={position}

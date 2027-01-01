@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
@@ -16,11 +16,12 @@ import {
 } from "@/lib/db/schema";
 import { readyToSend } from "@/lib/email/outbound";
 import { STALE_ERROR, unchangedSince } from "@/lib/forms";
+import { notify } from "@/lib/notifications/notify";
 
 import { sendCountColumns } from "./campaigns";
-import type { SendCounts } from "./figures";
+import { people, type SendCounts } from "./figures";
 import { afterWorkingDays } from "./hours";
-import { NEW_ADDRESS, sequenceProblem } from "./steps";
+import { NEW_ADDRESS, saysSomethingElse, sequenceProblem } from "./steps";
 
 export type Sequence = typeof sequences.$inferSelect;
 export type SequenceStep = typeof sequenceSteps.$inferSelect;
@@ -112,6 +113,45 @@ async function shiftAfter(tx: Tx, sequenceId: string, position: number, by: 1 | 
     .where(and(enrolledIn(sequenceId), gt(emailSends.sequenceStep, position)));
 }
 
+/**
+ * For whom a step still has to go out, by the person it goes out from: whose
+ * mailbox it is, or who added them if it goes through Resend.
+ */
+export function sendersOfStep(reader: Pick<typeof db, "select">, sequenceId: string, position: number) {
+  const sender = sql<string | null>`coalesce(${mailboxes.userId}, ${sequenceEnrollments.enrolledBy})`;
+  return reader
+    .select({ userId: sender, people: count() })
+    .from(sequenceEnrollments)
+    .leftJoin(mailboxes, eq(mailboxes.id, sequenceEnrollments.mailboxId))
+    .where(
+      and(
+        eq(sequenceEnrollments.sequenceId, sequenceId),
+        eq(sequenceEnrollments.status, "active"),
+        lte(sequenceEnrollments.nextStep, position),
+      ),
+    )
+    .groupBy(sender)
+    .orderBy(desc(count()));
+}
+
+/** Tells the others an email will go out from that its words are not what they agreed to when they added people. */
+async function tellSenders(tx: Tx, sequence: Sequence, step: { id: string; position: number }, actorId: string) {
+  for (const { userId, people: n } of await sendersOfStep(tx, sequence.id, step.position)) {
+    await notify(
+      {
+        workspaceId: sequence.workspaceId,
+        userIds: [userId],
+        exceptUserId: actorId,
+        kind: "other",
+        title: `An email that goes out from you has changed`,
+        body: `Step ${step.position + 1} of ${sequence.name}, for ${people(n)} you added. Read it before it goes.`,
+        href: `/sequences/${sequence.id}/steps/${step.id}`,
+      },
+      tx,
+    );
+  }
+}
+
 export type StepFields = Pick<SequenceStep, "kind" | "delayDays" | "subject" | "bodyHtml" | "taskTitle">;
 
 /**
@@ -124,6 +164,7 @@ export async function addStep(
   sequenceId: string,
   position: number,
   fields: StepFields,
+  actorId: string,
 ): Promise<{ error?: string }> {
   const result = await withSequence(workspaceId, sequenceId, async (tx, steps, sequence) => {
     const at = Math.min(Math.max(position, 0), steps.length);
@@ -134,7 +175,11 @@ export async function addStep(
       .update(sequenceEnrollments)
       .set({ nextStep: sql`${sequenceEnrollments.nextStep} + 1` })
       .where(and(eq(sequenceEnrollments.sequenceId, sequenceId), gt(sequenceEnrollments.nextStep, at)));
-    await tx.insert(sequenceSteps).values({ workspaceId, sequenceId, position: at, ...fields });
+    const [step] = await tx
+      .insert(sequenceSteps)
+      .values({ workspaceId, sequenceId, position: at, ...fields })
+      .returning({ id: sequenceSteps.id, position: sequenceSteps.position });
+    if (fields.kind === "email") await tellSenders(tx, sequence, step, actorId);
     return {};
   });
   return result ?? { error: "That sequence is not there any more" };
@@ -147,10 +192,12 @@ export async function updateStep(
   stepId: string,
   fields: Omit<StepFields, "kind">,
   version: string | undefined,
+  actorId: string,
 ): Promise<{ error?: string }> {
   const gone = { error: "That step is not there any more" };
   const result = await withSequence(workspaceId, sequenceId, async (tx, steps, sequence) => {
-    if (!steps.some((s) => s.id === stepId)) return gone;
+    const before = steps.find((s) => s.id === stepId);
+    if (!before) return gone;
     const changed = steps.map((s) => (s.id === stepId ? { ...s, ...fields } : s));
     const problem = sequence.status === "draft" ? null : sequenceProblem(changed);
     if (problem) return { error: problem };
@@ -159,7 +206,9 @@ export async function updateStep(
       .set({ ...fields, updatedAt: new Date() })
       .where(and(eq(sequenceSteps.id, stepId), unchangedSince(sequenceSteps.updatedAt, version)))
       .returning({ id: sequenceSteps.id });
-    return rows.length > 0 ? {} : { error: STALE_ERROR };
+    if (rows.length === 0) return { error: STALE_ERROR };
+    if (saysSomethingElse(before, fields)) await tellSenders(tx, sequence, before, actorId);
+    return {};
   });
   return result ?? gone;
 }

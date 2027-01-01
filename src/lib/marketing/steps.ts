@@ -41,6 +41,12 @@ export function whenDue(delayDays: number, index: number): string {
   return `${plural(delayDays, "working day")} after ${since}`;
 }
 
+type Words = { subject: string | null; bodyHtml: string | null };
+
+/** Whether an email's words changed, and not only how long it waits. */
+export const saysSomethingElse = (before: Words, after: Words) =>
+  before.subject !== after.subject || before.bodyHtml !== after.bodyHtml;
+
 /** Stored as the reason when an assistant changed somebody's address. */
 export const NEW_ADDRESS = "new_address";
 
