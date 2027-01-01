@@ -20,7 +20,7 @@ export async function mailboxWait(mailboxId: string, now: Date = new Date()): Pr
   const [use] = await db
     .select({
       today: sql<number>`count(*)::int`,
-      sinceLastMs: sql<number | null>`(extract(epoch from now() - max(${emailSends.sentAt})) * 1000)::float8`,
+      sinceLastMs: sql<number | null>`(extract(epoch from ${now.toISOString()}::timestamptz - max(${emailSends.sentAt})) * 1000)::float8`,
     })
     .from(emailSends)
     .where(

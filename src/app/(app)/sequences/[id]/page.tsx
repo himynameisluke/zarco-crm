@@ -263,8 +263,9 @@ async function People({
                             <>
                               <Pill tone={s.tone}>{s.label}</Pill>
                               <p className="mt-0.5 max-w-80 text-[13px] text-ink-3">
-                                {e.status === "replied" ? null : stoppedBecause(e.stoppedReason)}
-                                {e.finishedAt ? ` ${formatDateTime(e.finishedAt)}` : null}
+                                {[e.status !== "replied" && stoppedBecause(e.stoppedReason), e.finishedAt && formatDateTime(e.finishedAt)]
+                                  .filter(Boolean)
+                                  .join(" · ")}
                               </p>
                             </>
                           )}
