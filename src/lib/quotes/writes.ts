@@ -3,13 +3,13 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 
 import { audit } from "@/lib/audit";
 import { businessDateString } from "@/lib/dates/business";
+import { addDays } from "@/lib/dates/days";
 import { db } from "@/lib/db";
 import { activities, quoteLineItems, quotes } from "@/lib/db/schema";
 import { formatDateShort, formatMoneyExact } from "@/lib/format";
 import { formVersion, STALE_ERROR } from "@/lib/forms";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
 
-import { addDays } from "./dates";
 import { evidenceWithTerms, termsOf } from "./document";
 import { linesProblem, type QuoteLine, type QuoteValues } from "./input";
 import { nextQuoteNumber } from "./number";

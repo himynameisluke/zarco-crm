@@ -2,6 +2,9 @@ import "server-only";
 
 import { and, asc, eq, inArray } from "drizzle-orm";
 
+import { audit } from "@/lib/audit";
+import { deleteSubjectRows } from "@/lib/crm/subjects";
+import { businessDateString, parseBusinessDateTime } from "@/lib/dates/business";
 import { db } from "@/lib/db";
 import {
   activities,
@@ -14,1054 +17,832 @@ import {
   projectTemplates,
   projects,
   tasks,
+  workspaces,
 } from "@/lib/db/schema";
+import { formVersion, STALE_ERROR } from "@/lib/forms";
+import { entityInWorkspace } from "@/lib/mcp/scope";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
+
+import { planMove } from "./board";
+import { DEFAULT_PROJECT_PHASES, PROJECT_RISK_SEVERITY_LABELS, PROJECT_STATUS_LABELS } from "./labels";
 import { expandTemplate, type TemplateItemInput } from "./template";
-import { moveProject, columnForProject, COMPLETE_COLUMN, UNPHASED_COLUMN } from "./board";
 import { SEED_TEMPLATES } from "./templates-seed";
-import type { ProjectHealthLabelValue, ProjectStatusValue } from "./labels";
 
-// =============================================================================
-// Shared write logic — consumed by BOTH the web server actions
-// (src/app/(app)/projects/actions*.ts) and the MCP tools
-// (src/lib/mcp/tools/projects.ts) so a mutation means the same thing no
-// matter which surface made it. Callers are responsible for auth,
-// requireCurrentWorkspace/requireMcpWorkspace, zod validation, and
-// entityInWorkspace checks on every user-supplied FK — everything here
-// assumes its workspaceId-scoped ids are already trustworthy.
-//
-// `source` threads through to every activity write so the UI can tell a
-// manual edit from an MCP-originated one (zap icon / magenta tint), exactly
-// like auditMcpWrite does for the rest of the CRM.
-// =============================================================================
+// Every change to a project, for the pages and the assistant alike. A change and
+// its timeline entry are saved together or not at all. Callers check who is
+// asking; this checks that everything named is in the workspace, and that a
+// phase or milestone belongs to the project it is used on.
 
-export type WriteSource = "manual" | "mcp" | "system";
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Project = typeof projects.$inferSelect;
+type Task = typeof tasks.$inferSelect;
+type Milestone = typeof projectMilestones.$inferSelect;
+type Risk = typeof projectRisks.$inferSelect;
 
-function activitySubjectId(projectId: string) {
-  return projectId;
+/** Entries made from the pages count as the system's, so nobody can delete them as if they were notes. */
+export type Actor = { workspaceId: string; userId: string; source?: "mcp" };
+
+/** Something the person can put right. The message is for them to read. */
+export class ProjectError extends Error {
+  constructor(
+    message: string,
+    readonly field?: string,
+  ) {
+    super(message);
+  }
 }
 
-// -----------------------------------------------------------------------
-// Project create (wizard) — one transaction: project + template expansion
-// (phases/milestones/tasks) + "created" activity.
-// -----------------------------------------------------------------------
-
-export type CreateProjectInput = {
-  workspaceId: string;
-  userId: string;
-  name: string;
-  organizationId: string | null;
-  dealId: string | null;
-  ownerId: string | null;
-  status: ProjectStatusValue;
-  health: ProjectHealthLabelValue;
-  projectType: string | null;
-  description: string | null;
-  successCriteria: string | null;
-  startDate: string | null;
-  endDate: string | null;
-  notes: string | null;
-  /** When set, expandTemplate() seeds phases/milestones/tasks. Must belong to workspaceId — caller validates via entityInWorkspace. */
-  templateId: string | null;
-  source?: WriteSource;
+/** What can be empty may be left out: a new record has none, and an old one keeps what it has. */
+type Values<T> = { [K in keyof T as null extends T[K] ? never : K]: T[K] } & {
+  [K in keyof T as null extends T[K] ? K : never]?: T[K];
 };
 
+type Gone = { error: "not_found" };
+const GONE: Gone = { error: "not_found" };
+
+type LogEntry = {
+  type: (typeof activities.$inferInsert)["type"];
+  /** Tells these apart from notes people write, which have none. */
+  kind: string;
+  subject: string;
+  body?: string | null;
+  from?: string | null;
+  to?: string | null;
+};
+
+async function log(tx: Tx, actor: Actor, projectId: string, entries: LogEntry[]) {
+  if (entries.length === 0) return;
+  await tx.insert(activities).values(
+    entries.map(({ type, subject, body, ...metadata }) => ({
+      workspaceId: actor.workspaceId,
+      type,
+      source: actor.source ?? ("system" as const),
+      subjectType: "project" as const,
+      subjectId: projectId,
+      subject,
+      body,
+      metadata,
+      createdBy: actor.userId,
+    })),
+  );
+}
+
+async function auditDelete(
+  tx: Tx,
+  actor: Actor,
+  entityType: string,
+  row: { id: string } & Record<string, unknown>,
+  name: string,
+) {
+  await audit(
+    {
+      workspaceId: actor.workspaceId,
+      actorId: actor.userId,
+      via: actor.source ?? "web",
+      action: `${entityType}.delete`,
+      entityType,
+      entityId: row.id,
+      summary: `Deleted ${entityType.replace("_", " ")} ${name}`,
+      before: row,
+    },
+    tx,
+  );
+}
+
+const inWorkspace = (table: typeof projects | typeof projectTemplates, workspaceId: string, id: string) =>
+  and(eq(table.id, id), eq(table.workspaceId, workspaceId));
+
+/** Holds the project for the rest of the transaction, so that two changes to it take turns. */
+async function lockProject(tx: Tx, workspaceId: string, id: string): Promise<Project | undefined> {
+  const [project] = await tx.select().from(projects).where(inWorkspace(projects, workspaceId, id)).for("update");
+  return project;
+}
+
+async function requireProject(tx: Tx, workspaceId: string, id: string): Promise<Project> {
+  const project = await lockProject(tx, workspaceId, id);
+  if (!project) throw new ProjectError("This project has been deleted.");
+  return project;
+}
+
+function checkVersion(row: { updatedAt: Date }, version: string | undefined) {
+  if (version && version !== formVersion(row.updatedAt)) throw new ProjectError(STALE_ERROR);
+}
+
+function checkDates(startDate: string | null | undefined, endDate: string | null | undefined) {
+  if (startDate && endDate && endDate < startDate) {
+    throw new ProjectError("The target end is before the start", "endDate");
+  }
+}
+
+/** Checks that what a form or the assistant points at is in this workspace. */
+async function checkLinks(
+  workspaceId: string,
+  links: {
+    organizationId?: string | null;
+    dealId?: string | null;
+    templateId?: string | null;
+    ownerId?: string | null;
+    assignedTo?: string | null;
+  },
+) {
+  const records = [
+    ["organization", "organizationId", "company"],
+    ["deal", "dealId", "deal"],
+    ["template", "templateId", "template"],
+  ] as const;
+  for (const [type, field, noun] of records) {
+    const id = links[field];
+    if (id && !(await entityInWorkspace(type, id, workspaceId))) {
+      throw new ProjectError(`That ${noun} has been deleted. Choose another.`, field);
+    }
+  }
+  const people = (["ownerId", "assignedTo"] as const).filter((field) => links[field]);
+  if (people.length === 0) return;
+  const members = await getWorkspaceMembers(workspaceId);
+  for (const field of people) {
+    if (!members.some((m) => m.id === links[field])) {
+      throw new ProjectError("That person is no longer in this workspace. Choose someone else.", field);
+    }
+  }
+}
+
+/** Checks that a phase and a milestone belong to this project, not to another one. */
+async function checkPlace(
+  tx: Tx,
+  projectId: string,
+  place: { phaseId?: string | null; milestoneId?: string | null },
+  phaseField: string,
+) {
+  if (place.phaseId) {
+    const [phase] = await tx
+      .select({ id: projectPhases.id })
+      .from(projectPhases)
+      .where(and(eq(projectPhases.id, place.phaseId), eq(projectPhases.projectId, projectId)));
+    if (!phase) throw new ProjectError("That phase is not one of this project's. Choose another.", phaseField);
+  }
+  if (place.milestoneId) {
+    const [milestone] = await tx
+      .select({ id: projectMilestones.id })
+      .from(projectMilestones)
+      .where(and(eq(projectMilestones.id, place.milestoneId), eq(projectMilestones.projectId, projectId)));
+    if (!milestone) {
+      throw new ProjectError("That milestone is not one of this project's. Choose another.", "milestoneId");
+    }
+  }
+}
+
+// --- Projects --------------------------------------------------------------
+
+type ProjectValues = Values<
+  Pick<
+    Project,
+    | "name"
+    | "organizationId"
+    | "dealId"
+    | "ownerId"
+    | "status"
+    | "health"
+    | "description"
+    | "successCriteria"
+    | "startDate"
+    | "endDate"
+    | "projectType"
+    | "notes"
+  >
+>;
+
+/** With a template, the project starts with the template's phases, milestones and tasks. */
 export async function createProjectCore(
-  input: CreateProjectInput,
+  input: Actor & ProjectValues & { templateId?: string | null },
 ): Promise<{ id: string }> {
-  const source = input.source ?? "manual";
+  const { workspaceId, userId, source, ...values } = input;
+  const actor = { workspaceId, userId, source };
+  checkDates(values.startDate, values.endDate);
+  await checkLinks(workspaceId, values);
 
   return db.transaction(async (tx) => {
     const [project] = await tx
       .insert(projects)
-      .values({
-        workspaceId: input.workspaceId,
-        name: input.name,
-        organizationId: input.organizationId,
-        dealId: input.dealId,
-        ownerId: input.ownerId,
-        status: input.status,
-        health: input.health,
-        projectType: input.projectType,
-        description: input.description,
-        successCriteria: input.successCriteria,
-        startDate: input.startDate,
-        endDate: input.endDate,
-        notes: input.notes,
-        templateId: input.templateId,
-      })
-      .returning({ id: projects.id });
-
-    let templateName: string | null = null;
-
-    if (input.templateId) {
-      const [template] = await tx
-        .select({ id: projectTemplates.id, name: projectTemplates.name })
-        .from(projectTemplates)
-        .where(
-          and(
-            eq(projectTemplates.id, input.templateId),
-            eq(projectTemplates.workspaceId, input.workspaceId),
-          ),
-        )
-        .limit(1);
-
-      if (template) {
-        templateName = template.name;
-
-        const items = await tx
-          .select({
-            kind: projectTemplateItems.kind,
-            name: projectTemplateItems.name,
-            description: projectTemplateItems.description,
-            phaseName: projectTemplateItems.phaseName,
-            offsetDays: projectTemplateItems.offsetDays,
-            sortOrder: projectTemplateItems.sortOrder,
-          })
-          .from(projectTemplateItems)
-          .where(eq(projectTemplateItems.templateId, template.id));
-
-        const expanded = expandTemplate(template, items as TemplateItemInput[], {
-          startDate: input.startDate ? new Date(input.startDate) : new Date(),
-        });
-
-        const phaseNameToId = new Map<string, string>();
-        if (expanded.phases.length > 0) {
-          const insertedPhases = await tx
-            .insert(projectPhases)
-            .values(
-              expanded.phases.map((p) => ({
-                workspaceId: input.workspaceId,
-                projectId: project.id,
-                name: p.name,
-                sortOrder: p.sortOrder,
-              })),
-            )
-            .returning({ id: projectPhases.id, name: projectPhases.name });
-          for (const p of insertedPhases) phaseNameToId.set(p.name, p.id);
-        }
-
-        if (expanded.milestones.length > 0) {
-          await tx.insert(projectMilestones).values(
-            expanded.milestones.map((m) => ({
-              workspaceId: input.workspaceId,
-              projectId: project.id,
-              phaseId: m.phaseName ? phaseNameToId.get(m.phaseName) ?? null : null,
-              name: m.name,
-              description: m.description,
-              dueDate: m.dueDate ? m.dueDate.toISOString().slice(0, 10) : null,
-              sortOrder: m.sortOrder,
-            })),
-          );
-        }
-
-        if (expanded.tasks.length > 0) {
-          await tx.insert(tasks).values(
-            expanded.tasks.map((t) => ({
-              workspaceId: input.workspaceId,
-              title: t.title,
-              description: t.description,
-              subjectType: "project" as const,
-              subjectId: project.id,
-              projectPhaseId: t.phaseName ? phaseNameToId.get(t.phaseName) ?? null : null,
-              dueAt: t.dueAt,
-              sortOrder: t.sortOrder,
-              createdBy: input.userId,
-            })),
-          );
-        }
-
-        // Land the project on the first template phase rather than leaving
-        // it Unphased when a template just seeded a whole sequence for it.
-        const firstPhaseName = expanded.phases[0]?.name;
-        const firstPhaseId = firstPhaseName ? phaseNameToId.get(firstPhaseName) : undefined;
-        if (firstPhaseId) {
-          await tx
-            .update(projects)
-            .set({ currentPhaseId: firstPhaseId })
-            .where(eq(projects.id, project.id));
-        }
-      }
-    }
-
-    await tx.insert(activities).values({
-      workspaceId: input.workspaceId,
-      type: "note",
-      source,
-      subjectType: "project",
-      subjectId: project.id,
-      subject: "Project created",
-      body: templateName ? `Created from template: ${templateName}` : undefined,
-      createdBy: input.userId,
-    });
-
+      .values({ ...values, workspaceId, completedAt: values.status === "completed" ? new Date() : null })
+      .returning();
+    const template = values.templateId ? await fillFromTemplate(tx, actor, project, values.templateId) : null;
+    await log(tx, actor, project.id, [
+      {
+        type: "note",
+        kind: "created",
+        subject: "Project created",
+        body: template ? `From the template ${template}` : null,
+      },
+    ]);
     return { id: project.id };
   });
 }
 
-// -----------------------------------------------------------------------
-// Project update — status/health/phase/dates/owner/description/
-// successCriteria/progressManual (+ organizationId/projectType/dealId).
-// Only keys present on `patch` are touched (PATCH semantics, same as
-// update_deal). Activities: status change, phase change (status_change with
-// metadata {kind:'phase', from, to}), owner change — health/dates/progress
-// overrides/description are silent per spec.
-// -----------------------------------------------------------------------
+/** Adds a template's phases, milestones and tasks to a new project. Returns the template's name. */
+async function fillFromTemplate(tx: Tx, actor: Actor, project: Project, templateId: string): Promise<string> {
+  const { workspaceId } = actor;
+  const [template] = await tx
+    .select({ name: projectTemplates.name })
+    .from(projectTemplates)
+    .where(inWorkspace(projectTemplates, workspaceId, templateId));
+  if (!template) throw new ProjectError("That template has been deleted. Choose another.", "templateId");
 
-export type UpdateProjectPatch = {
-  name?: string;
-  status?: ProjectStatusValue;
-  health?: ProjectHealthLabelValue;
-  currentPhaseId?: string | null;
-  startDate?: string | null;
-  endDate?: string | null;
-  ownerId?: string | null;
-  description?: string | null;
-  successCriteria?: string | null;
-  progressManual?: number | null;
-  organizationId?: string | null;
-  projectType?: string | null;
-  dealId?: string | null;
-  templateId?: string | null;
-  notes?: string | null;
-};
-
-export type UpdateProjectResult =
-  | { updated: typeof projects.$inferSelect }
-  | { error: "not_found" };
-
-export async function updateProjectCore(args: {
-  workspaceId: string;
-  userId: string;
-  id: string;
-  patch: UpdateProjectPatch;
-  source?: WriteSource;
-}): Promise<UpdateProjectResult> {
-  const { workspaceId, userId, id, patch } = args;
-  const source = args.source ?? "manual";
-
-  const [before] = await db
+  const items: TemplateItemInput[] = await tx
     .select()
-    .from(projects)
-    .where(and(eq(projects.id, id), eq(projects.workspaceId, workspaceId)))
-    .limit(1);
-  if (!before) return { error: "not_found" };
-
-  const setValues: Record<string, unknown> = { updatedAt: new Date() };
-  const plainKeys = [
-    "name",
-    "health",
-    "currentPhaseId",
-    "startDate",
-    "endDate",
-    "ownerId",
-    "description",
-    "successCriteria",
-    "progressManual",
-    "organizationId",
-    "projectType",
-    "dealId",
-    "templateId",
-    "notes",
-  ] as const;
-  for (const key of plainKeys) {
-    if (patch[key] !== undefined) setValues[key] = patch[key];
-  }
-
-  const statusChanged = patch.status !== undefined && patch.status !== before.status;
-  if (statusChanged) {
-    setValues.status = patch.status;
-    if (patch.status === "completed") {
-      setValues.completedAt = new Date();
-    } else if (before.status === "completed") {
-      setValues.completedAt = null;
-    }
-  }
-
-  const phaseChanged =
-    patch.currentPhaseId !== undefined && patch.currentPhaseId !== before.currentPhaseId;
-  const ownerChanged = patch.ownerId !== undefined && patch.ownerId !== before.ownerId;
-
-  const [updated] = await db
-    .update(projects)
-    .set(setValues)
-    .where(and(eq(projects.id, id), eq(projects.workspaceId, workspaceId)))
-    .returning();
-
-  if (statusChanged) {
-    await db.insert(activities).values({
-      workspaceId,
-      type: "status_change",
-      source,
-      subjectType: "project",
-      subjectId: activitySubjectId(id),
-      subject: `${before.status} → ${patch.status}`,
-      body: `Project "${before.name}" moved from ${before.status} to ${patch.status}`,
-      metadata: { kind: "status", from: before.status, to: patch.status },
-      createdBy: userId,
-    });
-  }
-
-  if (phaseChanged) {
-    const phaseIds = [before.currentPhaseId, patch.currentPhaseId ?? null].filter(
-      (v): v is string => Boolean(v),
+    .from(projectTemplateItems)
+    .where(
+      and(eq(projectTemplateItems.templateId, templateId), eq(projectTemplateItems.workspaceId, workspaceId)),
     );
-    const phaseRows = phaseIds.length
-      ? await db
-          .select({ id: projectPhases.id, name: projectPhases.name })
-          .from(projectPhases)
-          .where(inArray(projectPhases.id, phaseIds))
-      : [];
-    const nameOf = (pid: string | null | undefined) =>
-      pid ? phaseRows.find((p) => p.id === pid)?.name ?? "Unknown phase" : "Unphased";
-    const fromName = nameOf(before.currentPhaseId);
-    const toName = nameOf(patch.currentPhaseId);
-    await db.insert(activities).values({
-      workspaceId,
-      type: "status_change",
-      source,
-      subjectType: "project",
-      subjectId: activitySubjectId(id),
-      subject: `${fromName} → ${toName}`,
-      body: `Project "${before.name}" phase changed from ${fromName} to ${toName}`,
-      metadata: { kind: "phase", from: before.currentPhaseId, to: patch.currentPhaseId },
-      createdBy: userId,
-    });
-  }
+  const plan = expandTemplate(items, project.startDate ?? businessDateString());
 
-  if (ownerChanged) {
-    await db.insert(activities).values({
-      workspaceId,
-      type: "note",
-      source,
-      subjectType: "project",
-      subjectId: activitySubjectId(id),
-      subject: "Owner changed",
-      metadata: { kind: "owner", from: before.ownerId, to: patch.ownerId },
-      createdBy: userId,
-    });
-  }
+  const phases = await addPhases(tx, project, plan.phases);
+  const phaseId = (name: string | null) => phases.find((p) => p.name === name)?.id ?? null;
 
-  return { updated };
+  if (plan.milestones.length > 0) {
+    await tx.insert(projectMilestones).values(
+      plan.milestones.map((m) => ({
+        workspaceId,
+        projectId: project.id,
+        phaseId: phaseId(m.phaseName),
+        name: m.name,
+        description: m.description,
+        dueDate: m.due,
+        sortOrder: m.sortOrder,
+      })),
+    );
+  }
+  if (plan.tasks.length > 0) {
+    await tx.insert(tasks).values(
+      plan.tasks.map((t) => ({
+        workspaceId,
+        title: t.name,
+        description: t.description,
+        subjectType: "project" as const,
+        subjectId: project.id,
+        projectPhaseId: phaseId(t.phaseName),
+        dueAt: parseBusinessDateTime(t.due),
+        sortOrder: t.sortOrder,
+        createdBy: actor.userId,
+      })),
+    );
+  }
+  if (phases.length > 0) {
+    await tx.update(projects).set({ currentPhaseId: phases[0].id }).where(eq(projects.id, project.id));
+  }
+  return template.name;
 }
 
-// -----------------------------------------------------------------------
-// Board move — applies board.ts's moveProject() plan inside a transaction:
-// creates the target phase row if the project doesn't have one matching the
-// column name yet, sets currentPhaseId, applies any status transition
-// crossing the Complete boundary, writes one status_change activity.
-// -----------------------------------------------------------------------
+/** Adds phases to a project that has none, and returns them in order. */
+async function addPhases(tx: Tx, project: Project, phases: { name: string; sortOrder: number }[]) {
+  if (phases.length === 0) return [];
+  const rows = await tx
+    .insert(projectPhases)
+    .values(phases.map((phase) => ({ ...phase, workspaceId: project.workspaceId, projectId: project.id })))
+    .returning();
+  return rows.sort((a, b) => a.sortOrder - b.sortOrder);
+}
 
-export type MoveProjectResult =
-  | { updated: typeof projects.$inferSelect }
-  | { error: "not_found" };
+export type ProjectPatch = Partial<ProjectValues> & {
+  currentPhaseId?: string | null;
+  /** 0 to 100, in place of the figure worked out from the tasks. Null goes back to that. */
+  progressManual?: number | null;
+};
 
-export async function moveProjectOnBoardCore(args: {
-  workspaceId: string;
-  userId: string;
-  projectId: string;
-  targetColumn: string;
-  source?: WriteSource;
-}): Promise<MoveProjectResult> {
-  const { workspaceId, userId, projectId, targetColumn } = args;
-  const source = args.source ?? "manual";
-
-  const [project] = await db
-    .select()
-    .from(projects)
-    .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
-    .limit(1);
-  if (!project) return { error: "not_found" };
-
-  const phaseRows = await db
-    .select({ id: projectPhases.id, name: projectPhases.name, sortOrder: projectPhases.sortOrder })
-    .from(projectPhases)
-    .where(and(eq(projectPhases.workspaceId, workspaceId), eq(projectPhases.projectId, projectId)))
-    .orderBy(asc(projectPhases.sortOrder));
-
-  const plan = moveProject(project, targetColumn, phaseRows);
-
+/** Changes only what `patch` mentions. */
+export async function updateProjectCore(
+  args: Actor & { id: string; patch: ProjectPatch; version?: string },
+): Promise<{ updated: Project } | Gone> {
+  const { id, patch, version, ...actor } = args;
+  await checkLinks(actor.workspaceId, patch);
   return db.transaction(async (tx) => {
-    let currentPhaseId = plan.currentPhaseId;
-    let newPhaseName: string | null = null;
+    const before = await lockProject(tx, actor.workspaceId, id);
+    if (!before) return GONE;
+    checkVersion(before, version);
+    const after = { ...before, ...definedOnly(patch) };
+    checkDates(after.startDate, after.endDate);
+    await checkPlace(tx, id, { phaseId: patch.currentPhaseId }, "currentPhaseId");
+    return { updated: await applyPatch(tx, actor, before, patch) };
+  });
+}
 
-    if (plan.appendPhase) {
-      const [inserted] = await tx
-        .insert(projectPhases)
-        .values({
-          workspaceId,
-          projectId,
-          name: plan.appendPhase.name,
-          sortOrder: plan.appendPhase.sortOrder,
-        })
-        .returning({ id: projectPhases.id, name: projectPhases.name });
-      currentPhaseId = inserted.id;
-      newPhaseName = inserted.name;
-    }
+const definedOnly = <T extends object>(patch: T): Partial<T> =>
+  Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) as Partial<T>;
 
-    const setValues: Record<string, unknown> = { currentPhaseId, updatedAt: new Date() };
-    if (plan.statusChange) {
-      setValues.status = plan.statusChange.status;
-      setValues.completedAt = plan.statusChange.completedAt;
-    }
+/** Saves the change, and notes a new status, phase or owner on the timeline. */
+async function applyPatch(tx: Tx, actor: Actor, before: Project, patch: ProjectPatch): Promise<Project> {
+  const newStatus = patch.status !== undefined && patch.status !== before.status ? patch.status : null;
+  const [updated] = await tx
+    .update(projects)
+    .set({
+      ...patch,
+      ...(newStatus ? { completedAt: newStatus === "completed" ? new Date() : null } : {}),
+      updatedAt: new Date(),
+    })
+    .where(eq(projects.id, before.id))
+    .returning();
 
-    const [updated] = await tx
-      .update(projects)
-      .set(setValues)
-      .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
-      .returning();
-
-    const toName =
-      newPhaseName ??
-      phaseRows.find((p) => p.id === currentPhaseId)?.name ??
-      (targetColumn === "__complete" ? "Complete" : targetColumn === "__unphased" ? "Unphased" : targetColumn);
-
-    // Derive the pre-move column the same way the board itself does
-    // (status === 'completed' wins over whatever currentPhaseId happens to
-    // still hold) — a project marked complete off-board keeps its old
-    // currentPhaseId, so reading that raw id here would mislabel an
-    // un-complete move as "came from <stale phase>" instead of "Complete".
-    const phaseIdToName = new Map(phaseRows.map((p) => [p.id, p.name]));
-    const fromColumn = columnForProject(project, phaseIdToName);
-    const fromName =
-      fromColumn === COMPLETE_COLUMN ? "Complete" : fromColumn === UNPHASED_COLUMN ? "Unphased" : fromColumn;
-
-    await tx.insert(activities).values({
-      workspaceId,
+  const entries: LogEntry[] = [];
+  if (newStatus) {
+    entries.push({
       type: "status_change",
-      source,
-      subjectType: "project",
-      subjectId: activitySubjectId(projectId),
-      subject: `${fromName} → ${toName}`,
-      body: `Project "${project.name}" moved on the board from ${fromName} to ${toName}`,
-      metadata: { kind: "phase", from: fromColumn, to: currentPhaseId },
-      createdBy: userId,
+      kind: "status",
+      subject: `Status changed from ${PROJECT_STATUS_LABELS[before.status]} to ${PROJECT_STATUS_LABELS[newStatus]}`,
+      from: before.status,
+      to: newStatus,
     });
+  }
+  if (updated.currentPhaseId !== before.currentPhaseId) {
+    const phases = await tx.select().from(projectPhases).where(eq(projectPhases.projectId, before.id));
+    const nameOf = (id: string | null) => phases.find((p) => p.id === id)?.name ?? "no phase";
+    entries.push({
+      type: "status_change",
+      kind: "phase",
+      subject: `Phase changed from ${nameOf(before.currentPhaseId)} to ${nameOf(updated.currentPhaseId)}`,
+      from: before.currentPhaseId,
+      to: updated.currentPhaseId,
+    });
+  }
+  if (updated.ownerId !== before.ownerId) {
+    const members = await getWorkspaceMembers(actor.workspaceId);
+    const nameOf = (id: string | null) =>
+      id ? (members.find((m) => m.id === id)?.name ?? "someone who has left") : "nobody";
+    entries.push({
+      type: "note",
+      kind: "owner",
+      subject: `Owner changed from ${nameOf(before.ownerId)} to ${nameOf(updated.ownerId)}`,
+      from: before.ownerId,
+      to: updated.ownerId,
+    });
+  }
+  await log(tx, actor, before.id, entries);
+  return updated;
+}
 
+/** Puts a project in a column of the board: one of its phases, no phase, or completed. */
+export async function moveProjectOnBoardCore(
+  args: Actor & { projectId: string; targetColumn: string },
+): Promise<{ updated: Project } | Gone> {
+  const { projectId, targetColumn, ...actor } = args;
+  return db.transaction(async (tx) => {
+    const project = await lockProject(tx, actor.workspaceId, projectId);
+    if (!project) return GONE;
+    let phases = await tx
+      .select({ id: projectPhases.id, name: projectPhases.name })
+      .from(projectPhases)
+      .where(eq(projectPhases.projectId, projectId))
+      .orderBy(asc(projectPhases.sortOrder));
+    const [settings] = await tx
+      .select({ defaultPhases: projectSettings.defaultPhases })
+      .from(projectSettings)
+      .where(eq(projectSettings.workspaceId, actor.workspaceId));
+    const defaults = settings?.defaultPhases ?? [...DEFAULT_PROJECT_PHASES];
+
+    const plan = planMove({ status: project.status, phases: phases.map((p) => p.name) }, targetColumn, defaults);
+    if (!plan) throw new ProjectError(`This project has no phase called ${targetColumn}.`);
+    if (plan.adoptDefaults) {
+      phases = await addPhases(tx, project, defaults.map((name, sortOrder) => ({ name, sortOrder })));
+    }
+    const currentPhaseId = plan.phase && phases.find((p) => p.name === plan.phase)?.id;
+    return { updated: await applyPatch(tx, actor, project, { status: plan.status ?? undefined, currentPhaseId }) };
+  });
+}
+
+/** Deletes a project with its tasks and timeline, which no foreign key would take with it. */
+export async function deleteProjectCore(args: Actor & { id: string }): Promise<void> {
+  const { id, ...actor } = args;
+  await db.transaction(async (tx) => {
+    const project = await lockProject(tx, actor.workspaceId, id);
+    if (!project) return;
+    await deleteSubjectRows(tx, actor.workspaceId, { type: "project", id });
+    await tx.delete(projects).where(eq(projects.id, id));
+    await auditDelete(tx, actor, "project", project, project.name);
+  });
+}
+
+// --- Tasks -----------------------------------------------------------------
+
+type TaskValues = Values<
+  Pick<Task, "title" | "description" | "dueAt" | "priority" | "assignedTo" | "projectPhaseId" | "milestoneId">
+>;
+
+export async function createProjectTaskCore(
+  input: Actor & TaskValues & { projectId: string },
+): Promise<{ id: string }> {
+  const { workspaceId, userId, source, projectId, ...values } = input;
+  await checkLinks(workspaceId, values);
+  return db.transaction(async (tx) => {
+    await requireProject(tx, workspaceId, projectId);
+    await checkPlace(
+      tx,
+      projectId,
+      { phaseId: values.projectPhaseId, milestoneId: values.milestoneId },
+      "projectPhaseId",
+    );
+    const [task] = await tx
+      .insert(tasks)
+      .values({ ...values, workspaceId, subjectType: "project", subjectId: projectId, createdBy: userId })
+      .returning({ id: tasks.id });
+    await log(tx, { workspaceId, userId, source }, projectId, [
+      { type: "note", kind: "task_added", subject: `Task added: ${values.title}` },
+    ]);
+    return task;
+  });
+}
+
+const projectTasks = (actor: Actor, projectId: string, ids: string[]) =>
+  and(
+    eq(tasks.workspaceId, actor.workspaceId),
+    eq(tasks.subjectType, "project"),
+    eq(tasks.subjectId, projectId),
+    inArray(tasks.id, ids),
+  );
+
+/** `dueDay` is YYYY-MM-DD. A task that was due at a certain time keeps it when the day stays the same. */
+export async function updateProjectTaskCore(
+  args: Actor & {
+    projectId: string;
+    id: string;
+    patch: Omit<TaskValues, "dueAt"> & { dueDay?: string | null };
+    version?: string;
+  },
+): Promise<{ updated: Task } | Gone> {
+  const { projectId, id, patch, version, ...actor } = args;
+  await checkLinks(actor.workspaceId, patch);
+  return db.transaction(async (tx) => {
+    const mine = projectTasks(actor, projectId, [id]);
+    const [before] = await tx.select().from(tasks).where(mine).for("update");
+    if (!before) return GONE;
+    checkVersion(before, version);
+    await checkPlace(
+      tx,
+      projectId,
+      { phaseId: patch.projectPhaseId, milestoneId: patch.milestoneId },
+      "projectPhaseId",
+    );
+    const { dueDay, ...values } = patch;
+    const sameDay = before.dueAt && dueDay === businessDateString(before.dueAt);
+    const dueAt = dueDay === undefined || sameDay ? undefined : parseBusinessDateTime(dueDay);
+    const [updated] = await tx
+      .update(tasks)
+      .set({ ...values, dueAt, updatedAt: new Date() })
+      .where(mine)
+      .returning();
     return { updated };
   });
 }
 
-// -----------------------------------------------------------------------
-// Tasks (project-scoped) — create/update/status-change/complete/bulk/reorder.
-// -----------------------------------------------------------------------
-
-export type CreateProjectTaskInput = {
-  workspaceId: string;
-  userId: string;
-  projectId: string;
-  title: string;
-  description: string | null;
-  dueAt: Date | null;
-  priority: "low" | "normal" | "high" | "urgent";
-  assignedTo: string | null;
-  projectPhaseId: string | null;
-  milestoneId: string | null;
-  source?: WriteSource;
-};
-
-export async function createProjectTaskCore(
-  input: CreateProjectTaskInput,
-): Promise<{ id: string }> {
-  const source = input.source ?? "manual";
-
-  const [inserted] = await db
-    .insert(tasks)
-    .values({
-      workspaceId: input.workspaceId,
-      title: input.title,
-      description: input.description,
-      status: "todo",
-      priority: input.priority,
-      subjectType: "project",
-      subjectId: input.projectId,
-      dueAt: input.dueAt,
-      assignedTo: input.assignedTo,
-      projectPhaseId: input.projectPhaseId,
-      milestoneId: input.milestoneId,
-      createdBy: input.userId,
-    })
-    .returning({ id: tasks.id });
-
-  await db.insert(activities).values({
-    workspaceId: input.workspaceId,
-    type: "note",
-    source,
-    subjectType: "project",
-    subjectId: activitySubjectId(input.projectId),
-    subject: `Task created: ${input.title}`,
-    createdBy: input.userId,
-  });
-
-  return { id: inserted.id };
-}
-
-export type UpdateProjectTaskPatch = {
-  title?: string;
-  description?: string | null;
-  dueAt?: Date | null;
-  priority?: "low" | "normal" | "high" | "urgent";
-  assignedTo?: string | null;
-  projectPhaseId?: string | null;
-  milestoneId?: string | null;
-  sortOrder?: number;
-};
-
-export async function updateProjectTaskCore(args: {
-  workspaceId: string;
-  id: string;
-  patch: UpdateProjectTaskPatch;
-}): Promise<{ updated: typeof tasks.$inferSelect } | { error: "not_found" }> {
-  const setValues: Record<string, unknown> = { updatedAt: new Date() };
-  for (const key of [
-    "title",
-    "description",
-    "dueAt",
-    "priority",
-    "assignedTo",
-    "projectPhaseId",
-    "milestoneId",
-    "sortOrder",
-  ] as const) {
-    if (args.patch[key] !== undefined) setValues[key] = args.patch[key];
-  }
-
-  const [updated] = await db
-    .update(tasks)
-    .set(setValues)
-    .where(and(eq(tasks.id, args.id), eq(tasks.workspaceId, args.workspaceId)))
-    .returning();
-  if (!updated) return { error: "not_found" };
-  return { updated };
-}
-
-const TASK_STATUS_VALUES = ["todo", "in_progress", "done", "blocked", "cancelled"] as const;
-type ProjectTaskStatus = (typeof TASK_STATUS_VALUES)[number];
-
 /**
- * Sets a task's status. Writes a `task_completed` activity only when
- * transitioning INTO 'done' (matches the pre-existing MCP complete_task
- * behaviour) — other status moves (todo/in_progress/blocked/cancelled) are
- * silent per spec, which only calls out "task created/completed" as
- * activity-worthy.
+ * Sets the status, the person, or both, on one task or many. Each task that
+ * becomes done goes on the timeline, however it was marked.
  */
-export async function setProjectTaskStatusCore(args: {
-  workspaceId: string;
-  userId: string;
-  id: string;
-  status: ProjectTaskStatus;
-  source?: WriteSource;
-}): Promise<{ updated: typeof tasks.$inferSelect } | { error: "not_found" }> {
-  const source = args.source ?? "manual";
-
-  const setValues: Record<string, unknown> = { status: args.status, updatedAt: new Date() };
-  if (args.status === "done") {
-    setValues.completedAt = new Date();
-  } else {
-    setValues.completedAt = null;
-  }
-
-  const [updated] = await db
-    .update(tasks)
-    .set(setValues)
-    .where(and(eq(tasks.id, args.id), eq(tasks.workspaceId, args.workspaceId)))
-    .returning();
-  if (!updated) return { error: "not_found" };
-
-  if (args.status === "done" && updated.subjectType === "project" && updated.subjectId) {
-    await db.insert(activities).values({
-      workspaceId: args.workspaceId,
-      type: "task_completed",
-      source,
-      subjectType: "project",
-      subjectId: updated.subjectId,
-      subject: `Completed: ${updated.title}`,
-      createdBy: args.userId,
-    });
-  }
-
-  return { updated };
-}
-
-export async function completeProjectTaskCore(args: {
-  workspaceId: string;
-  userId: string;
-  id: string;
-  source?: WriteSource;
-}) {
-  return setProjectTaskStatusCore({ ...args, status: "done" });
-}
-
-export async function bulkUpdateProjectTasksCore(args: {
-  workspaceId: string;
-  ids: string[];
-  status?: ProjectTaskStatus;
-  assignedTo?: string | null;
-}): Promise<{ updatedCount: number }> {
-  if (args.ids.length === 0) return { updatedCount: 0 };
-
-  const setValues: Record<string, unknown> = { updatedAt: new Date() };
-  if (args.status !== undefined) {
-    setValues.status = args.status;
-    setValues.completedAt = args.status === "done" ? new Date() : null;
-  }
-  if (args.assignedTo !== undefined) setValues.assignedTo = args.assignedTo;
-
-  const updated = await db
-    .update(tasks)
-    .set(setValues)
-    .where(and(eq(tasks.workspaceId, args.workspaceId), inArray(tasks.id, args.ids)))
-    .returning({ id: tasks.id });
-
-  return { updatedCount: updated.length };
-}
-
-/** Applies the given ids' order as their new sortOrder (0-indexed). */
-export async function reorderProjectTasksCore(args: {
-  workspaceId: string;
-  orderedIds: string[];
-}): Promise<void> {
-  await Promise.all(
-    args.orderedIds.map((id, index) =>
-      db
+export async function setProjectTasksCore(
+  args: Actor & { projectId: string; ids: string[]; status?: Task["status"]; assignedTo?: string | null },
+): Promise<{ count: number }> {
+  const { projectId, ids, status, assignedTo, ...actor } = args;
+  if (ids.length === 0) return { count: 0 };
+  await checkLinks(actor.workspaceId, { assignedTo });
+  return db.transaction(async (tx) => {
+    const rows = await tx.select().from(tasks).where(projectTasks(actor, projectId, ids)).for("update");
+    const now = new Date();
+    if (assignedTo !== undefined) {
+      await tx
         .update(tasks)
-        .set({ sortOrder: index, updatedAt: new Date() })
-        .where(and(eq(tasks.id, id), eq(tasks.workspaceId, args.workspaceId))),
-    ),
-  );
+        .set({ assignedTo, updatedAt: now })
+        .where(projectTasks(actor, projectId, ids));
+    }
+    const changing = status ? rows.filter((t) => t.status !== status) : [];
+    if (status && changing.length > 0) {
+      await tx
+        .update(tasks)
+        .set({ status, completedAt: status === "done" ? now : null, updatedAt: now })
+        .where(projectTasks(actor, projectId, changing.map((t) => t.id)));
+    }
+    if (status === "done") {
+      await log(
+        tx,
+        actor,
+        projectId,
+        changing.map((t) => ({ type: "task_completed", kind: "task_done", subject: `Task done: ${t.title}` })),
+      );
+    }
+    return { count: rows.length };
+  });
 }
 
-export async function deleteProjectTaskCore(args: {
-  workspaceId: string;
-  id: string;
-}): Promise<void> {
-  await db.delete(tasks).where(and(eq(tasks.id, args.id), eq(tasks.workspaceId, args.workspaceId)));
+export async function deleteProjectTaskCore(args: Actor & { projectId: string; id: string }): Promise<void> {
+  const { projectId, id, ...actor } = args;
+  await db.transaction(async (tx) => {
+    const [task] = await tx.delete(tasks).where(projectTasks(actor, projectId, [id])).returning();
+    if (task) await auditDelete(tx, actor, "task", task, task.title);
+  });
 }
 
-// -----------------------------------------------------------------------
-// Milestones — create/update/complete/delete. Only "completed" is
-// activity-worthy per spec (creation is silent).
-// -----------------------------------------------------------------------
+// --- Milestones ------------------------------------------------------------
 
-export type CreateMilestoneInput = {
-  workspaceId: string;
-  projectId: string;
-  phaseId: string | null;
-  name: string;
-  description: string | null;
-  dueDate: string | null;
-  ownerId: string | null;
-  sortOrder: number;
-};
+type MilestoneValues = Values<
+  Pick<Milestone, "name" | "description" | "dueDate" | "phaseId" | "ownerId">
+>;
+
+const oneMilestone = (actor: Actor, id: string) =>
+  and(eq(projectMilestones.id, id), eq(projectMilestones.workspaceId, actor.workspaceId));
 
 export async function createMilestoneCore(
-  input: CreateMilestoneInput,
+  input: Actor & MilestoneValues & { projectId: string },
 ): Promise<{ id: string }> {
-  const [inserted] = await db
-    .insert(projectMilestones)
-    .values({
-      workspaceId: input.workspaceId,
-      projectId: input.projectId,
-      phaseId: input.phaseId,
-      name: input.name,
-      description: input.description,
-      dueDate: input.dueDate,
-      ownerId: input.ownerId,
-      sortOrder: input.sortOrder,
-    })
-    .returning({ id: projectMilestones.id });
-  return { id: inserted.id };
-}
-
-export type UpdateMilestonePatch = {
-  name?: string;
-  description?: string | null;
-  dueDate?: string | null;
-  phaseId?: string | null;
-  ownerId?: string | null;
-  sortOrder?: number;
-};
-
-export async function updateMilestoneCore(args: {
-  workspaceId: string;
-  id: string;
-  patch: UpdateMilestonePatch;
-}): Promise<{ updated: typeof projectMilestones.$inferSelect } | { error: "not_found" }> {
-  const setValues: Record<string, unknown> = { updatedAt: new Date() };
-  for (const key of ["name", "description", "dueDate", "phaseId", "ownerId", "sortOrder"] as const) {
-    if (args.patch[key] !== undefined) setValues[key] = args.patch[key];
-  }
-  const [updated] = await db
-    .update(projectMilestones)
-    .set(setValues)
-    .where(and(eq(projectMilestones.id, args.id), eq(projectMilestones.workspaceId, args.workspaceId)))
-    .returning();
-  if (!updated) return { error: "not_found" };
-  return { updated };
-}
-
-export async function completeMilestoneCore(args: {
-  workspaceId: string;
-  userId: string;
-  id: string;
-  source?: WriteSource;
-}): Promise<{ updated: typeof projectMilestones.$inferSelect } | { error: "not_found" }> {
-  const source = args.source ?? "manual";
-  const [updated] = await db
-    .update(projectMilestones)
-    .set({ completedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(projectMilestones.id, args.id), eq(projectMilestones.workspaceId, args.workspaceId)))
-    .returning();
-  if (!updated) return { error: "not_found" };
-
-  await db.insert(activities).values({
-    workspaceId: args.workspaceId,
-    type: "milestone_completed",
-    source,
-    subjectType: "project",
-    subjectId: updated.projectId,
-    subject: `Milestone completed: ${updated.name}`,
-    createdBy: args.userId,
+  const { workspaceId, projectId, name, description, dueDate, phaseId, ownerId } = input;
+  await checkLinks(workspaceId, { ownerId });
+  return db.transaction(async (tx) => {
+    await requireProject(tx, workspaceId, projectId);
+    await checkPlace(tx, projectId, { phaseId }, "phaseId");
+    const [milestone] = await tx
+      .insert(projectMilestones)
+      .values({ workspaceId, projectId, name, description, dueDate, phaseId, ownerId })
+      .returning({ id: projectMilestones.id });
+    return milestone;
   });
-
-  return { updated };
 }
 
-export async function deleteMilestoneCore(args: {
-  workspaceId: string;
-  id: string;
-}): Promise<void> {
-  await db
-    .delete(projectMilestones)
-    .where(and(eq(projectMilestones.id, args.id), eq(projectMilestones.workspaceId, args.workspaceId)));
-}
-
-// -----------------------------------------------------------------------
-// Risks & blockers — raise/edit/resolve/delete. raise + resolve write
-// activities (risk_raised / risk_resolved); plain edits are silent.
-// -----------------------------------------------------------------------
-
-export type RaiseRiskInput = {
-  workspaceId: string;
-  userId: string;
-  projectId: string;
-  kind: "risk" | "blocker";
-  title: string;
-  description: string | null;
-  severity: "low" | "medium" | "high" | "critical";
-  likelihood: "low" | "medium" | "high" | null;
-  ownerId: string | null;
-  mitigation: string | null;
-  source?: WriteSource;
-};
-
-export async function raiseRiskCore(input: RaiseRiskInput): Promise<{ id: string }> {
-  const source = input.source ?? "manual";
-
-  const [inserted] = await db
-    .insert(projectRisks)
-    .values({
-      workspaceId: input.workspaceId,
-      projectId: input.projectId,
-      kind: input.kind,
-      title: input.title,
-      description: input.description,
-      severity: input.severity,
-      likelihood: input.kind === "blocker" ? null : input.likelihood,
-      ownerId: input.ownerId,
-      mitigation: input.mitigation,
-      status: "open",
-    })
-    .returning({ id: projectRisks.id });
-
-  await db.insert(activities).values({
-    workspaceId: input.workspaceId,
-    type: "risk_raised",
-    source,
-    subjectType: "project",
-    subjectId: input.projectId,
-    subject: `${input.kind === "blocker" ? "Blocker" : "Risk"} raised: ${input.title}`,
-    body: `Severity: ${input.severity}`,
-    createdBy: input.userId,
+export async function updateMilestoneCore(
+  args: Actor & { id: string; patch: MilestoneValues; version?: string },
+): Promise<{ updated: Milestone } | Gone> {
+  const { id, patch, version, ...actor } = args;
+  await checkLinks(actor.workspaceId, { ownerId: patch.ownerId });
+  return db.transaction(async (tx) => {
+    const [before] = await tx.select().from(projectMilestones).where(oneMilestone(actor, id)).for("update");
+    if (!before) return GONE;
+    checkVersion(before, version);
+    await checkPlace(tx, before.projectId, { phaseId: patch.phaseId }, "phaseId");
+    const [updated] = await tx
+      .update(projectMilestones)
+      .set({ ...patch, updatedAt: new Date() })
+      .where(eq(projectMilestones.id, id))
+      .returning();
+    return { updated };
   });
-
-  return { id: inserted.id };
 }
 
-export type UpdateRiskPatch = {
-  title?: string;
-  description?: string | null;
-  severity?: "low" | "medium" | "high" | "critical";
-  likelihood?: "low" | "medium" | "high" | null;
-  ownerId?: string | null;
-  mitigation?: string | null;
-  status?: "open" | "monitoring" | "resolved";
-};
+export const completeMilestoneCore = (args: Actor & { id: string }) => setMilestoneDone(args, true);
+export const reopenMilestoneCore = (args: Actor & { id: string }) => setMilestoneDone(args, false);
 
-export async function updateRiskCore(args: {
-  workspaceId: string;
-  id: string;
-  patch: UpdateRiskPatch;
-}): Promise<{ updated: typeof projectRisks.$inferSelect } | { error: "not_found" }> {
-  const setValues: Record<string, unknown> = { updatedAt: new Date() };
-  for (const key of [
-    "title",
-    "description",
-    "severity",
-    "likelihood",
-    "ownerId",
-    "mitigation",
-    "status",
-  ] as const) {
-    if (args.patch[key] !== undefined) setValues[key] = args.patch[key];
-  }
-  const [updated] = await db
-    .update(projectRisks)
-    .set(setValues)
-    .where(and(eq(projectRisks.id, args.id), eq(projectRisks.workspaceId, args.workspaceId)))
-    .returning();
-  if (!updated) return { error: "not_found" };
-  return { updated };
-}
-
-export async function resolveRiskCore(args: {
-  workspaceId: string;
-  userId: string;
-  id: string;
-  resolution: string | null;
-  source?: WriteSource;
-}): Promise<{ updated: typeof projectRisks.$inferSelect } | { error: "not_found" }> {
-  const source = args.source ?? "manual";
-  const [updated] = await db
-    .update(projectRisks)
-    .set({
-      status: "resolved",
-      resolution: args.resolution,
-      resolvedAt: new Date(),
-      updatedAt: new Date(),
-    })
-    .where(and(eq(projectRisks.id, args.id), eq(projectRisks.workspaceId, args.workspaceId)))
-    .returning();
-  if (!updated) return { error: "not_found" };
-
-  await db.insert(activities).values({
-    workspaceId: args.workspaceId,
-    type: "risk_resolved",
-    source,
-    subjectType: "project",
-    subjectId: updated.projectId,
-    subject: `${updated.kind === "blocker" ? "Blocker" : "Risk"} resolved: ${updated.title}`,
-    body: args.resolution ?? undefined,
-    createdBy: args.userId,
+async function setMilestoneDone(
+  { id, ...actor }: Actor & { id: string },
+  done: boolean,
+): Promise<{ updated: Milestone } | Gone> {
+  return db.transaction(async (tx) => {
+    const [before] = await tx.select().from(projectMilestones).where(oneMilestone(actor, id)).for("update");
+    if (!before) return GONE;
+    // Somebody else got there first. Once on the timeline is enough.
+    if (Boolean(before.completedAt) === done) return { updated: before };
+    const [updated] = await tx
+      .update(projectMilestones)
+      .set({ completedAt: done ? new Date() : null, updatedAt: new Date() })
+      .where(eq(projectMilestones.id, id))
+      .returning();
+    await log(tx, actor, before.projectId, [
+      done
+        ? { type: "milestone_completed", kind: "milestone_done", subject: `Milestone reached: ${before.name}` }
+        : { type: "status_change", kind: "milestone_reopened", subject: `Milestone reopened: ${before.name}` },
+    ]);
+    return { updated };
   });
-
-  return { updated };
 }
 
-export async function deleteRiskCore(args: { workspaceId: string; id: string }): Promise<void> {
-  await db
-    .delete(projectRisks)
-    .where(and(eq(projectRisks.id, args.id), eq(projectRisks.workspaceId, args.workspaceId)));
-}
-
-// -----------------------------------------------------------------------
-// Links — add/remove. "Link added" is activity-worthy per spec; removal
-// isn't called out, kept silent.
-// -----------------------------------------------------------------------
-
-export async function addLinkCore(input: {
-  workspaceId: string;
-  userId: string;
-  projectId: string;
-  title: string;
-  url: string;
-  kind: string | null;
-  source?: WriteSource;
-}): Promise<{ id: string }> {
-  const source = input.source ?? "manual";
-
-  const [inserted] = await db
-    .insert(projectLinks)
-    .values({
-      workspaceId: input.workspaceId,
-      projectId: input.projectId,
-      title: input.title,
-      url: input.url,
-      kind: input.kind,
-      createdBy: input.userId,
-    })
-    .returning({ id: projectLinks.id });
-
-  await db.insert(activities).values({
-    workspaceId: input.workspaceId,
-    type: "note",
-    source,
-    subjectType: "project",
-    subjectId: input.projectId,
-    subject: `Link added: ${input.title}`,
-    body: input.url,
-    createdBy: input.userId,
+export async function deleteMilestoneCore({ id, ...actor }: Actor & { id: string }): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [milestone] = await tx.delete(projectMilestones).where(oneMilestone(actor, id)).returning();
+    if (milestone) await auditDelete(tx, actor, "project_milestone", milestone, milestone.name);
   });
-
-  return { id: inserted.id };
 }
 
-export async function removeLinkCore(args: { workspaceId: string; id: string }): Promise<void> {
-  await db
-    .delete(projectLinks)
-    .where(and(eq(projectLinks.id, args.id), eq(projectLinks.workspaceId, args.workspaceId)));
+// --- Risks and blockers ----------------------------------------------------
+
+type RiskValues = Values<
+  Pick<Risk, "kind" | "title" | "description" | "severity" | "likelihood" | "ownerId" | "mitigation">
+>;
+
+const oneRisk = (actor: Actor, id: string) =>
+  and(eq(projectRisks.id, id), eq(projectRisks.workspaceId, actor.workspaceId));
+
+const riskNoun = (kind: Risk["kind"]) => (kind === "blocker" ? "Blocker" : "Risk");
+
+/** A blocker has already happened, so it has no likelihood. */
+const riskValues = (values: RiskValues): RiskValues => ({
+  kind: values.kind,
+  title: values.title,
+  description: values.description,
+  severity: values.severity,
+  likelihood: values.kind === "blocker" ? null : values.likelihood,
+  ownerId: values.ownerId,
+  mitigation: values.mitigation,
+});
+
+export async function raiseRiskCore(
+  input: Actor & RiskValues & { projectId: string },
+): Promise<{ id: string }> {
+  const { workspaceId, userId, source, projectId, kind, title, severity } = input;
+  await checkLinks(workspaceId, { ownerId: input.ownerId });
+  return db.transaction(async (tx) => {
+    await requireProject(tx, workspaceId, projectId);
+    const [risk] = await tx
+      .insert(projectRisks)
+      .values({ ...riskValues(input), workspaceId, projectId })
+      .returning({ id: projectRisks.id });
+    await log(tx, { workspaceId, userId, source }, projectId, [
+      {
+        type: "risk_raised",
+        kind: "risk_raised",
+        subject: `${riskNoun(kind)} raised: ${title}`,
+        body: `Severity: ${PROJECT_RISK_SEVERITY_LABELS[severity].toLowerCase()}`,
+      },
+    ]);
+    return risk;
+  });
 }
 
-// -----------------------------------------------------------------------
-// Templates + items — workspace-scoped CRUD, plus the lazy default-template
-// seed. Items are replaced wholesale on save (same pattern as quote line
-// items) rather than granular item-level CRUD.
-// -----------------------------------------------------------------------
+export async function updateRiskCore(
+  args: Actor & { id: string; patch: RiskValues; version?: string },
+): Promise<{ updated: Risk } | Gone> {
+  const { id, patch, version, ...actor } = args;
+  await checkLinks(actor.workspaceId, { ownerId: patch.ownerId });
+  return db.transaction(async (tx) => {
+    const [before] = await tx.select().from(projectRisks).where(oneRisk(actor, id)).for("update");
+    if (!before) return GONE;
+    checkVersion(before, version);
+    const [updated] = await tx
+      .update(projectRisks)
+      .set({ ...riskValues(patch), updatedAt: new Date() })
+      .where(eq(projectRisks.id, id))
+      .returning();
+    return { updated };
+  });
+}
 
-export async function createTemplateCore(input: {
-  workspaceId: string;
-  name: string;
-  description: string | null;
-  projectType: string | null;
-}): Promise<{ id: string }> {
-  const [inserted] = await db
+export const resolveRiskCore = ({ resolution, ...args }: Actor & { id: string; resolution: string | null }) =>
+  setRiskResolved(args, { resolution });
+export const reopenRiskCore = (args: Actor & { id: string }) => setRiskResolved(args, null);
+
+async function setRiskResolved(
+  { id, ...actor }: Actor & { id: string },
+  resolved: { resolution: string | null } | null,
+): Promise<{ updated: Risk } | Gone> {
+  return db.transaction(async (tx) => {
+    const [before] = await tx.select().from(projectRisks).where(oneRisk(actor, id)).for("update");
+    if (!before) return GONE;
+    if ((before.status === "resolved") === Boolean(resolved)) return { updated: before };
+    const [updated] = await tx
+      .update(projectRisks)
+      .set({
+        status: resolved ? "resolved" : "open",
+        resolution: resolved?.resolution ?? null,
+        resolvedAt: resolved ? new Date() : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(projectRisks.id, id))
+      .returning();
+    const noun = riskNoun(before.kind);
+    await log(tx, actor, before.projectId, [
+      resolved
+        ? {
+            type: "risk_resolved",
+            kind: "risk_resolved",
+            subject: `${noun} resolved: ${before.title}`,
+            body: resolved.resolution,
+          }
+        : { type: "risk_raised", kind: "risk_reopened", subject: `${noun} reopened: ${before.title}` },
+    ]);
+    return { updated };
+  });
+}
+
+export async function deleteRiskCore({ id, ...actor }: Actor & { id: string }): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [risk] = await tx.delete(projectRisks).where(oneRisk(actor, id)).returning();
+    if (risk) await auditDelete(tx, actor, "project_risk", risk, risk.title);
+  });
+}
+
+// --- Links -----------------------------------------------------------------
+
+export async function addLinkCore(
+  input: Actor & { projectId: string; title: string; url: string; kind?: string | null },
+): Promise<{ id: string }> {
+  const { workspaceId, userId, source, projectId, title, url, kind } = input;
+  return db.transaction(async (tx) => {
+    await requireProject(tx, workspaceId, projectId);
+    const [link] = await tx
+      .insert(projectLinks)
+      .values({ workspaceId, projectId, title, url, kind, createdBy: userId })
+      .returning({ id: projectLinks.id });
+    await log(tx, { workspaceId, userId, source }, projectId, [
+      { type: "note", kind: "link_added", subject: `Link added: ${title}`, body: url },
+    ]);
+    return link;
+  });
+}
+
+export async function deleteLinkCore({ id, ...actor }: Actor & { id: string }): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [link] = await tx
+      .delete(projectLinks)
+      .where(and(eq(projectLinks.id, id), eq(projectLinks.workspaceId, actor.workspaceId)))
+      .returning();
+    if (link) await auditDelete(tx, actor, "project_link", link, link.title);
+  });
+}
+
+// --- Templates and the usual phases ----------------------------------------
+
+type TemplateValues = { name: string; description?: string | null; projectType?: string | null };
+
+export async function createTemplateCore(input: Actor & TemplateValues): Promise<{ id: string }> {
+  const { workspaceId, name, description, projectType } = input;
+  const [template] = await db
     .insert(projectTemplates)
-    .values({
-      workspaceId: input.workspaceId,
-      name: input.name,
-      description: input.description,
-      projectType: input.projectType,
-    })
+    .values({ workspaceId, name, description, projectType })
     .returning({ id: projectTemplates.id });
-  return { id: inserted.id };
+  return template;
 }
 
-export async function updateTemplateCore(args: {
-  workspaceId: string;
-  id: string;
-  patch: { name?: string; description?: string | null; projectType?: string | null };
-}): Promise<{ updated: typeof projectTemplates.$inferSelect } | { error: "not_found" }> {
-  const setValues: Record<string, unknown> = { updatedAt: new Date() };
-  for (const key of ["name", "description", "projectType"] as const) {
-    if (args.patch[key] !== undefined) setValues[key] = args.patch[key];
-  }
-  const [updated] = await db
-    .update(projectTemplates)
-    .set(setValues)
-    .where(and(eq(projectTemplates.id, args.id), eq(projectTemplates.workspaceId, args.workspaceId)))
-    .returning();
-  if (!updated) return { error: "not_found" };
-  return { updated };
+async function lockTemplate(tx: Tx, actor: Actor, id: string, version: string | undefined) {
+  const [template] = await tx
+    .select()
+    .from(projectTemplates)
+    .where(inWorkspace(projectTemplates, actor.workspaceId, id))
+    .for("update");
+  if (template) checkVersion(template, version);
+  return template;
 }
 
-export async function deleteTemplateCore(args: { workspaceId: string; id: string }): Promise<void> {
-  // project_template_items cascade on template delete via the FK.
-  await db
-    .delete(projectTemplates)
-    .where(and(eq(projectTemplates.id, args.id), eq(projectTemplates.workspaceId, args.workspaceId)));
-}
-
-export type TemplateItemUpsert = {
-  kind: "phase" | "milestone" | "task";
-  name: string;
-  description: string | null;
-  phaseName: string | null;
-  offsetDays: number | null;
-  sortOrder: number;
-};
-
-/** Replaces a template's whole item list — the items editor saves the full set at once. */
-export async function replaceTemplateItemsCore(args: {
-  workspaceId: string;
-  templateId: string;
-  items: TemplateItemUpsert[];
-}): Promise<void> {
-  await db.transaction(async (tx) => {
-    await tx
-      .delete(projectTemplateItems)
-      .where(
-        and(
-          eq(projectTemplateItems.templateId, args.templateId),
-          eq(projectTemplateItems.workspaceId, args.workspaceId),
-        ),
-      );
-    if (args.items.length > 0) {
-      await tx.insert(projectTemplateItems).values(
-        args.items.map((item) => ({
-          workspaceId: args.workspaceId,
-          templateId: args.templateId,
-          kind: item.kind,
-          name: item.name,
-          description: item.description,
-          phaseName: item.phaseName,
-          offsetDays: item.offsetDays,
-          sortOrder: item.sortOrder,
-        })),
-      );
+/** Saves a template's details, and swaps everything in it for `items`, in the order given. */
+export async function saveTemplateCore(
+  args: Actor & {
+    id: string;
+    values: TemplateValues;
+    items: Omit<TemplateItemInput, "sortOrder">[];
+    version?: string;
+  },
+): Promise<{ id: string } | Gone> {
+  const { id, values, items, version, ...actor } = args;
+  return db.transaction(async (tx) => {
+    if (!(await lockTemplate(tx, actor, id, version))) return GONE;
+    await tx.update(projectTemplates).set({ ...values, updatedAt: new Date() }).where(eq(projectTemplates.id, id));
+    await tx.delete(projectTemplateItems).where(eq(projectTemplateItems.templateId, id));
+    if (items.length > 0) {
+      const { workspaceId } = actor;
+      await tx
+        .insert(projectTemplateItems)
+        .values(items.map((item, sortOrder) => ({ ...item, sortOrder, workspaceId, templateId: id })));
     }
+    return { id };
   });
 }
 
-/**
- * Lazily seeds the two built-in templates (templates-seed.ts) into a
- * workspace the first time it has none — NOT a prod data migration, every
- * workspace gets its own editable copy. No-op (returns 0) if the workspace
- * already has any templates.
- */
-export async function seedDefaultTemplatesCore(
-  workspaceId: string,
-): Promise<{ createdCount: number }> {
-  const [existing] = await db
-    .select({ id: projectTemplates.id })
-    .from(projectTemplates)
-    .where(eq(projectTemplates.workspaceId, workspaceId))
-    .limit(1);
-  if (existing) return { createdCount: 0 };
-
+/** Projects made from it keep everything they have. */
+export async function deleteTemplateCore({ id, ...actor }: Actor & { id: string }): Promise<void> {
   await db.transaction(async (tx) => {
-    for (const seed of SEED_TEMPLATES) {
+    const template = await lockTemplate(tx, actor, id, undefined);
+    if (!template) return;
+    const items = await tx.select().from(projectTemplateItems).where(eq(projectTemplateItems.templateId, id));
+    await tx.delete(projectTemplates).where(eq(projectTemplates.id, id));
+    await auditDelete(tx, actor, "project_template", { ...template, items }, template.name);
+  });
+}
+
+/** Gives a workspace with no templates its own copies of the built-in ones. */
+export async function seedDefaultTemplatesCore(workspaceId: string): Promise<{ createdCount: number }> {
+  return db.transaction(async (tx) => {
+    // Two people opening the page at once must not each add a set.
+    await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).for("update");
+    const [existing] = await tx
+      .select({ id: projectTemplates.id })
+      .from(projectTemplates)
+      .where(eq(projectTemplates.workspaceId, workspaceId))
+      .limit(1);
+    if (existing) return { createdCount: 0 };
+    for (const { items, name, description, projectType } of SEED_TEMPLATES) {
       const [template] = await tx
         .insert(projectTemplates)
-        .values({
-          workspaceId,
-          name: seed.name,
-          description: seed.description,
-          projectType: seed.projectType,
-        })
+        .values({ workspaceId, name, description, projectType })
         .returning({ id: projectTemplates.id });
-
-      await tx.insert(projectTemplateItems).values(
-        seed.items.map((item) => ({
-          workspaceId,
-          templateId: template.id,
-          kind: item.kind,
-          name: item.name,
-          description: item.description,
-          phaseName: item.phaseName,
-          offsetDays: item.offsetDays,
-          sortOrder: item.sortOrder,
-        })),
-      );
+      await tx
+        .insert(projectTemplateItems)
+        .values(items.map((item) => ({ ...item, workspaceId, templateId: template.id })));
     }
+    return { createdCount: SEED_TEMPLATES.length };
   });
-
-  return { createdCount: SEED_TEMPLATES.length };
 }
 
-// -----------------------------------------------------------------------
-// project_settings — one row per workspace, get-or-default (read) lives in
-// queries.ts; this is the write half.
-// -----------------------------------------------------------------------
-
-export async function updateProjectSettingsCore(args: {
-  workspaceId: string;
-  defaultPhases: string[];
-}): Promise<{ defaultPhases: string[] }> {
-  await db
-    .insert(projectSettings)
-    .values({ workspaceId: args.workspaceId, defaultPhases: args.defaultPhases })
-    .onConflictDoUpdate({
-      target: projectSettings.workspaceId,
-      set: { defaultPhases: args.defaultPhases, updatedAt: new Date() },
-    });
-  return { defaultPhases: args.defaultPhases };
+export async function updateDefaultPhasesCore(
+  args: Actor & { defaultPhases: string[]; version?: string },
+): Promise<void> {
+  const { workspaceId, defaultPhases, version } = args;
+  await db.transaction(async (tx) => {
+    const mine = eq(projectSettings.workspaceId, workspaceId);
+    const [before] = await tx.select().from(projectSettings).where(mine).for("update");
+    if (before) checkVersion(before, version);
+    await tx
+      .insert(projectSettings)
+      .values({ workspaceId, defaultPhases })
+      .onConflictDoUpdate({ target: projectSettings.workspaceId, set: { defaultPhases, updatedAt: new Date() } });
+  });
 }

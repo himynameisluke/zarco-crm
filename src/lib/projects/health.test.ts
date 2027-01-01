@@ -4,8 +4,8 @@ import { healthAdvisories, isHealthAdvisoryWorse } from "./health";
 const NOW = new Date("2026-07-29T12:00:00Z");
 const past = (days: number) =>
   new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000);
-const future = (days: number) =>
-  new Date(NOW.getTime() + days * 24 * 60 * 60 * 1000);
+const pastDay = (days: number) => past(days).toISOString().slice(0, 10);
+const futureDay = (days: number) => pastDay(-days);
 
 const baseProject = { health: "on_track" as const, status: "in_progress", endDate: null };
 
@@ -24,7 +24,7 @@ test("no advisories and on_track suggestion for a clean project", () => {
 test("overdue milestone (no completedAt) raises a warning", () => {
   const r = healthAdvisories({
     project: baseProject,
-    milestones: [{ name: "UAT sign-off", dueDate: past(3), completedAt: null }],
+    milestones: [{ name: "UAT sign-off", dueDate: pastDay(3), completedAt: null }],
     risks: [],
     tasks: [],
     now: NOW,
@@ -38,7 +38,7 @@ test("a completed milestone past its due date is NOT overdue", () => {
   const r = healthAdvisories({
     project: baseProject,
     milestones: [
-      { name: "UAT sign-off", dueDate: past(3), completedAt: past(1) },
+      { name: "UAT sign-off", dueDate: pastDay(3), completedAt: past(1) },
     ],
     risks: [],
     tasks: [],
@@ -47,28 +47,24 @@ test("a completed milestone past its due date is NOT overdue", () => {
   expect(r.advisories).toEqual([]);
 });
 
-test("a milestone due exactly 'today' (local-midnight boundary) is NOT overdue", () => {
-  // Callers must anchor date-only dueDate/endDate to local midnight before
-  // calling healthAdvisories (see the param docs on HealthMilestoneInput /
-  // HealthProjectInput) — constructing both `now` and `dueDate` the same
-  // way here locks the boundary regardless of which timezone tests run in:
-  // a milestone due today, compared against "now" at that same local
-  // midnight, must not be flagged overdue (strict `<`, not `<=`).
-  const todayLocalMidnight = new Date(`2026-07-29T00:00:00`);
-  const r = healthAdvisories({
-    project: baseProject,
-    milestones: [{ name: "Go-live", dueDate: todayLocalMidnight, completedAt: null }],
-    risks: [],
-    tasks: [],
-    now: todayLocalMidnight,
-  });
-  expect(r.advisories).toEqual([]);
+test("nothing is late on the day it is due, until midnight in the UK", () => {
+  const late = (now: Date) =>
+    healthAdvisories({
+      project: { ...baseProject, endDate: "2026-07-29" },
+      milestones: [{ name: "Go-live", dueDate: "2026-07-29", completedAt: null }],
+      risks: [],
+      tasks: [{ title: "Call", priority: "urgent", status: "todo", dueAt: new Date("2026-07-28T23:00:00Z") }],
+      now,
+    }).advisories.length;
+  // 23:59 and 00:01 British Summer Time.
+  expect(late(new Date("2026-07-29T22:59:00Z"))).toBe(0);
+  expect(late(new Date("2026-07-29T23:01:00Z"))).toBe(3);
 });
 
 test("a milestone due in the future is not overdue", () => {
   const r = healthAdvisories({
     project: baseProject,
-    milestones: [{ name: "Go-live", dueDate: future(5), completedAt: null }],
+    milestones: [{ name: "Go-live", dueDate: futureDay(5), completedAt: null }],
     risks: [],
     tasks: [],
     now: NOW,
@@ -202,7 +198,7 @@ test("blocked tasks ARE still eligible for the overdue check", () => {
 });
 
 test("past target end date raises critical, unless the project is completed", () => {
-  const overdueProject = { ...baseProject, endDate: past(2) };
+  const overdueProject = { ...baseProject, endDate: pastDay(2) };
   const r = healthAdvisories({
     project: overdueProject,
     milestones: [],
@@ -225,7 +221,7 @@ test("past target end date raises critical, unless the project is completed", ()
 
 test("a future end date is never an advisory", () => {
   const r = healthAdvisories({
-    project: { ...baseProject, endDate: future(30) },
+    project: { ...baseProject, endDate: futureDay(30) },
     milestones: [],
     risks: [],
     tasks: [],
@@ -237,7 +233,7 @@ test("a future end date is never an advisory", () => {
 test("suggestedHealth takes the worst signal across every category", () => {
   const r = healthAdvisories({
     project: baseProject,
-    milestones: [{ name: "M", dueDate: past(1), completedAt: null }], // warning
+    milestones: [{ name: "M", dueDate: pastDay(1), completedAt: null }], // warning
     risks: [{ kind: "blocker", title: "Down", severity: "critical", status: "open" }], // critical
     tasks: [],
     now: NOW,

@@ -4,6 +4,7 @@
 // can show an advisory chip when the suggestion disagrees with (i.e. is
 // worse than) the value someone actually set.
 
+import { isLate } from "./dates";
 import type { TaskPriorityValue, TaskStatusValue } from "./labels";
 
 export type ProjectHealthValue = "on_track" | "at_risk" | "off_track";
@@ -24,14 +25,8 @@ export type HealthAdvisory = {
 
 export type HealthMilestoneInput = {
   name: string;
-  /**
-   * Date-only value — callers MUST anchor it to LOCAL midnight
-   * (`new Date(`${dateStr}T00:00:00`)`, the same pattern table-view/
-   * timeline-view use) rather than parsing the raw "YYYY-MM-DD" string
-   * directly, which JS parses as UTC midnight and produces
-   * timezone-dependent early "overdue" false positives against `now`.
-   */
-  dueDate: Date | null;
+  /** A calendar date. Late from the day after. */
+  dueDate: string | null;
   completedAt: Date | null;
 };
 
@@ -52,8 +47,7 @@ export type HealthTaskInput = {
 export type HealthProjectInput = {
   health: ProjectHealthValue;
   status: string;
-  /** Date-only value — same local-midnight anchoring requirement as HealthMilestoneInput.dueDate above. */
-  endDate: Date | null;
+  endDate: string | null;
 };
 
 export type HealthAdvisoriesArgs = {
@@ -83,7 +77,7 @@ export function healthAdvisories({
   const advisories: HealthAdvisory[] = [];
 
   for (const m of milestones) {
-    if (m.dueDate && !m.completedAt && m.dueDate < now) {
+    if (!m.completedAt && isLate(m.dueDate, now)) {
       advisories.push({
         severity: "warning",
         label: `Milestone overdue: ${m.name}`,
@@ -101,14 +95,14 @@ export function healthAdvisories({
     } else if (r.severity === "high") {
       advisories.push({
         severity: "warning",
-        label: `High-severity ${r.kind}: ${r.title}`,
+        label: `Serious ${r.kind}: ${r.title}`,
       });
     }
   }
 
   for (const t of tasks) {
     if (t.status === "done" || t.status === "cancelled") continue;
-    if (!t.dueAt || t.dueAt >= now) continue;
+    if (!isLate(t.dueAt, now)) continue;
     if (t.priority === "urgent") {
       advisories.push({
         severity: "critical",
@@ -124,8 +118,7 @@ export function healthAdvisories({
 
   if (
     project.status !== "completed" &&
-    project.endDate &&
-    project.endDate < now
+    isLate(project.endDate, now)
   ) {
     advisories.push({
       severity: "critical",
