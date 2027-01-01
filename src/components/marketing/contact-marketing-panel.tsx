@@ -8,6 +8,7 @@ import { ConfirmButton } from "@/components/kit/confirm-button";
 import { Section } from "@/components/kit/page";
 import { Pill } from "@/components/kit/pill";
 import { contactName } from "@/lib/crm/names";
+import { carriedOverNote } from "@/lib/email/suppressions";
 import { formatDateTime } from "@/lib/format";
 import { getAudiencePerson } from "@/lib/marketing/audience";
 import { listsOf, sequencesOf } from "@/lib/marketing/contact-marketing";
@@ -30,6 +31,7 @@ export async function ContactMarketingPanel({ workspaceId, contactId }: { worksp
     listSequences(workspaceId, { query: "", status: "active", limit: 200, offset: 0 }),
   ]);
   if (!person) return null;
+  const carriedOver = person.reach === "opted_out" && person.email ? await carriedOverNote(workspaceId, person.email) : null;
   const inNow = new Set(runs.filter((r) => r.enrollment.status === "active").map((r) => r.enrollment.sequenceId));
   const canStart = running.rows.map((r) => r.sequence).filter((s) => !inNow.has(s.id));
 
@@ -115,7 +117,7 @@ export async function ContactMarketingPanel({ workspaceId, contactId }: { worksp
             <p className="text-ink-3">Add an email address to put them in campaigns and sequences.</p>
           ) : (
             <p className="text-ink-3">
-              No campaigns or sequences go to {person.email}.{" "}
+              No campaigns or sequences go to {person.email}. {carriedOver ? `${carriedOver}. ` : null}
               <Link href={withQuery("/campaigns/opt-outs", { q: person.email })} className="link">
                 See why
               </Link>

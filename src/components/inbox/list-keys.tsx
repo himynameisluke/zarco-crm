@@ -13,7 +13,7 @@ const current = () => {
 };
 
 /** J and K move through the list, E archives and R answers. The focus is the cursor, so Enter opens. */
-export function ListKeys() {
+export function ListKeys({ canArchive }: { canArchive: boolean }) {
   const router = useRouter();
 
   function move(step: number) {
@@ -27,7 +27,8 @@ export function ListKeys() {
   async function archive() {
     const at = current();
     const row = rows()[at];
-    if (!row?.dataset.thread) return;
+    // Only your own conversations have the button.
+    if (!row?.dataset.thread || !row.closest("li")?.querySelector("[data-archive]")) return;
     const done = await archiveWithUndo(row.dataset.thread, row.dataset.archived === undefined);
     // The row goes, and the one that takes its place has the focus next.
     if (done) setTimeout(() => rows()[Math.min(at, rows().length - 1)]?.focus(), 100);
@@ -45,7 +46,7 @@ export function ListKeys() {
       keys={[
         ["J", "K", "move"],
         ["Enter", "open"],
-        ["E", "archive"],
+        ...(canArchive ? [["E", "archive"]] : []),
         ["R", "reply"],
       ]}
     />

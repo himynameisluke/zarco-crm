@@ -28,7 +28,10 @@ const refresh = () => revalidatePath("/inbox", "layout");
 
 export async function archiveThread(threadId: string, archived: boolean): Promise<Result> {
   const workspace = await requireCurrentWorkspace();
-  if (!isUuid(threadId) || !(await setThreadArchived(workspace.id, threadId, archived))) return GONE;
+  const who = { workspaceId: workspace.id, userId: workspace.userId };
+  const outcome = isUuid(threadId) ? await setThreadArchived(who, threadId, archived) : "gone";
+  if (outcome === "gone") return GONE;
+  if (outcome === "not yours") return { error: "That is in a colleague's mailbox, so only they can archive it." };
   refresh();
   return {};
 }

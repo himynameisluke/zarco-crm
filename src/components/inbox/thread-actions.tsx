@@ -32,6 +32,7 @@ export function RowArchiveButton({ threadId, archived, who }: { threadId: string
   return (
     <button
       type="button"
+      data-archive
       disabled={pending}
       aria-label={`${label}: ${who}`}
       title={label}

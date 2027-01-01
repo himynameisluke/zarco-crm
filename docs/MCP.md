@@ -25,4 +25,4 @@ Settings, AI access lists everything that is connected and can disconnect it. An
 These tools need `confirm: true`. Without it they say what would happen, so the assistant can ask first.
 
 - **Deletes** keep the old record in the audit log, in the same transaction. An admin finds it in Settings, History.
-- **Sends** (`send_email`, `send_quote`) are refused until an admin allows them in Settings, AI access. Email leaves from the connected person's own mailbox, one copy to each person, and never to somebody who has opted out. There is a limit for each hour.
+- **Sends** (`send_email`, `send_quote`) are refused until an admin allows them in Settings, AI access. Email leaves from the connected person's own mailbox, one copy to each person. Never to somebody who has opted out or complained, or whose address bounced: the answer names them, and the others still get theirs. If Microsoft does not say whether an email went, the answer says so under `unconfirmed`. Do not send that one again before somebody has looked in Sent Items. There is a limit for each hour.

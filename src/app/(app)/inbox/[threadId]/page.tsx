@@ -86,7 +86,9 @@ export default async function ConversationPage({ params, searchParams }: Props) 
               <StepLink href={hrefOf(newer)} label="Newer conversation" icon={ChevronUp} />
               <StepLink href={hrefOf(older)} label="Older conversation" icon={ChevronDown} />
             </span>
-            <ArchiveButton threadId={threadId} archived={Boolean(thread.archivedAt)} nextHref={hrefOf(older) ?? listHref} />
+            {isMine ? (
+              <ArchiveButton threadId={threadId} archived={Boolean(thread.archivedAt)} nextHref={hrefOf(older) ?? listHref} />
+            ) : null}
             <TopReplyButton />
           </>
         }
@@ -117,7 +119,7 @@ export default async function ConversationPage({ params, searchParams }: Props) 
             <ReplyArea threadId={threadId} dealId={thread.dealId} />
             <ConversationKeys
               threadId={threadId}
-              archived={Boolean(thread.archivedAt)}
+              archived={isMine ? Boolean(thread.archivedAt) : null}
               listHref={listHref}
               newerHref={hrefOf(newer)}
               olderHref={hrefOf(older)}

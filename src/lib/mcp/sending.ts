@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { contacts, emailSends, mailboxes } from "@/lib/db/schema";
 import { escapeHtml } from "@/lib/email/merge";
 import { sendEmail } from "@/lib/email/outbound";
+import { findSuppressed, normaliseEmail, suppressedBecause } from "@/lib/email/suppressions";
 import { getMailboxTransport } from "@/lib/email/transports/mailbox";
 import { rateLimit } from "@/lib/rate-limit";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
@@ -62,11 +63,25 @@ function paragraphs(text: string): string {
     .join("");
 }
 
-export type Delivery = { from: string; sent: string[]; failed: { to: string; reason: string }[] };
+type NotSent = { to: string; reason: string };
+export type Delivery = {
+  from: string;
+  sent: string[];
+  failed: NotSent[];
+  /** Nobody knows whether these went. They must not be tried again before somebody has looked in Sent Items. */
+  unconfirmed?: NotSent[];
+};
+
+/** Why an assistant may not write to an address, or null. Nobody who opted out, complained or bounced, whoever asks for it. */
+export async function whyNotTo(workspaceId: string, email: string): Promise<string | null> {
+  const reason = (await findSuppressed(workspaceId, [email])).get(normaliseEmail(email));
+  return reason ? `${email} ${suppressedBecause(reason)}, so an assistant may not write to them` : null;
+}
 
 /**
  * Sends each person a copy of their own, so that nobody is shown anybody
- * else's address and each email goes on the right contact's timeline.
+ * else's address and each email goes on the right contact's timeline. Anybody
+ * who has opted out is left out, and named in the answer.
  */
 export async function sendForAssistant(
   person: Person,
@@ -91,6 +106,11 @@ export async function sendForAssistant(
 
   const delivery: Delivery = { from: box.email, sent: [], failed: [] };
   const sendOne = async (address: string) => {
+    const objection = await whyNotTo(person.workspaceId, address);
+    if (objection) {
+      delivery.failed.push({ to: address, reason: objection });
+      return;
+    }
     const result = await sendEmail(
       {
         workspaceId: person.workspaceId,
@@ -99,7 +119,7 @@ export async function sendForAssistant(
         contactId: contactFor(address) ?? null,
         subject: email.subject,
         bodyHtml: paragraphs(email.body) + (box.signatureHtml ?? ""),
-        merge: {},
+        merge: null,
         trackOpens: false,
         trackClicks: false,
         sentBy: person.userId,
@@ -109,6 +129,10 @@ export async function sendForAssistant(
     );
     if (result.status === "sent") {
       delivery.sent.push(address);
+      return;
+    }
+    if (result.status === "failed" && result.unsure) {
+      (delivery.unconfirmed ??= []).push({ to: address, reason: result.error });
       return;
     }
     // The assistant is told it did not go, so nothing may send it later.

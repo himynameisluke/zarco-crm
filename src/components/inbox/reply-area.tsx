@@ -157,7 +157,8 @@ export function ConversationKeys({
   olderHref,
 }: {
   threadId: string;
-  archived: boolean;
+  /** Null if it is not theirs to archive. */
+  archived: boolean | null;
   listHref: string;
   newerHref: string | null;
   olderHref: string | null;
@@ -172,6 +173,7 @@ export function ConversationKeys({
     f: () => answer("forward"),
     u: () => router.push(listHref),
     e: async () => {
+      if (archived === null) return;
       if (await archiveWithUndo(threadId, !archived)) router.push(olderHref ?? listHref);
     },
   });
@@ -182,7 +184,7 @@ export function ConversationKeys({
         ["R", "reply"],
         ["A", "reply all"],
         ["F", "forward"],
-        ["E", "archive"],
+        ...(archived === null ? [] : [["E", "archive"]]),
         ["U", "back to the list"],
       ]}
     />

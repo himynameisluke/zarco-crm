@@ -85,7 +85,9 @@ export default async function InboxPage({ searchParams }: Props) {
                     href={`/inbox/${t.id}${filterQuery(filters)}`}
                     mailboxOf={filters.who === "everyone" ? nameOf(t.mailboxUserId) : undefined}
                   />
-                  <RowArchiveButton threadId={t.id} archived={Boolean(t.archivedAt)} who={t.who} />
+                  {t.mailboxUserId === workspace.userId ? (
+                    <RowArchiveButton threadId={t.id} archived={Boolean(t.archivedAt)} who={t.who} />
+                  ) : null}
                 </li>
               ))}
             </ul>
@@ -97,7 +99,7 @@ export default async function InboxPage({ searchParams }: Props) {
               noun={total === 1 ? "conversation" : "conversations"}
             />
             <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-[12.5px] text-ink-4">
-              <ListKeys />
+              <ListKeys canArchive={threads.some((t) => t.mailboxUserId === workspace.userId)} />
               {mine?.lastSyncedAt ? <p>Your mailbox was last synced {formatAgo(mine.lastSyncedAt)}</p> : null}
             </div>
           </>
@@ -114,7 +116,7 @@ function MailboxNotice({ mine }: { mine: MailboxSummary | undefined }) {
     : mine.status === "needs_reconnect"
       ? "Microsoft has signed the CRM out of your mailbox, so new email is not coming in."
       : mine.status === "paused"
-        ? "Your mailbox is paused, so new email is not coming in."
+        ? "Your mailbox is paused, so new email is not coming in and sequences from it wait."
         : (mine.lastError ?? null);
   if (!message) return null;
   return (

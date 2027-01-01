@@ -3,6 +3,7 @@ import { and, eq, ne, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { contacts, organizations } from "@/lib/db/schema";
+import { carryOptOut } from "@/lib/email/suppressions";
 import { formErrors, type FormState, formValues, joinErrors, STALE_ERROR, unchangedSince } from "@/lib/forms";
 import { entityInWorkspace } from "@/lib/mcp/scope";
 import { isWorkspaceMember } from "@/lib/workspace/members";
@@ -85,11 +86,15 @@ export async function saveContact(viewer: Viewer, id: string, formData: FormData
     const twin = await unseenTwin(viewer, form.values.email, formData, id);
     if (twin) return twin;
   }
-  const [row] = await db
-    .update(contacts)
-    .set({ ...form.values, custom: mergeCustom(before.custom, form.custom), updatedAt: new Date() })
-    .where(and(mine, unchangedSince(contacts.updatedAt, String(formData.get("version")))))
-    .returning({ id: contacts.id });
+  const row = await db.transaction(async (tx) => {
+    const [saved] = await tx
+      .update(contacts)
+      .set({ ...form.values, custom: mergeCustom(before.custom, form.custom), updatedAt: new Date() })
+      .where(and(mine, unchangedSince(contacts.updatedAt, String(formData.get("version")))))
+      .returning({ id: contacts.id, email: contacts.email });
+    if (saved) await carryOptOut(viewer.id, before.email, saved.email, tx);
+    return saved && { id: saved.id };
+  });
   if (!row) return { problem: { error: STALE_ERROR } };
   await refreshScores([id]);
   return row;

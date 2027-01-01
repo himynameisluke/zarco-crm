@@ -4,6 +4,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { db } from "@/lib/db";
 import { activities, contacts, organizations } from "@/lib/db/schema";
+import { carryOptOut } from "@/lib/email/suppressions";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
 import { givenFields, NOTHING_TO_CHANGE, ownerIdInput, webAddress } from "../inputs";
@@ -211,7 +212,7 @@ export function registerContactTools(server: McpServer) {
     "update_contact",
     {
       description:
-        "Update an existing contact. Pass only the fields you want to change, and null to clear one. Passing none is an error. Returns the updated contact. Logs an audit activity.",
+        "Update an existing contact. Pass only the fields you want to change, and null to clear one. Passing none is an error. Somebody who has opted out of email stays opted out at a new address. Returns the updated contact. Logs an audit activity.",
       inputSchema: {
         id: z.string().uuid(),
         firstName: z.string().trim().min(1).max(120).optional(),
@@ -246,11 +247,13 @@ export function registerContactTools(server: McpServer) {
       const changedFields = Object.keys(changes);
       if (changedFields.length === 0) return textResult(NOTHING_TO_CHANGE);
 
-      const [updated] = await db
-        .update(contacts)
-        .set({ ...changes, updatedAt: new Date() })
-        .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId)))
-        .returning();
+      const updated = await db.transaction(async (tx) => {
+        const isThis = and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId));
+        const [before] = await tx.select({ email: contacts.email }).from(contacts).where(isThis).for("update");
+        const [after] = await tx.update(contacts).set({ ...changes, updatedAt: new Date() }).where(isThis).returning();
+        if (after) await carryOptOut(workspaceId, before?.email, after.email, tx);
+        return after;
+      });
 
       if (!updated) {
         return textResult({ error: "not_found", id });
