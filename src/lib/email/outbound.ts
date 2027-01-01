@@ -70,11 +70,15 @@ export async function createSend(send: NewSend): Promise<string> {
 
 export type DeliverOptions = {
   from?: EmailAddress;
+  /** More people in To, beside the one the send is for. */
+  alsoTo?: EmailAddress[];
   cc?: EmailAddress[];
   bcc?: EmailAddress[];
   replyTo?: string | null;
   previewText?: string | null;
   replyToProviderMessageId?: string | null;
+  forwardProviderMessageId?: string | null;
+  quotedHtml?: string | null;
   /** A marketing email sent to ourselves to see how it looks: there is no contact, and no opt-out to respect. */
   test?: boolean;
 };
@@ -164,7 +168,7 @@ export async function deliverSend(
     result = await transport.send(
       {
         from: options.from ?? transport.defaultFrom,
-        to: [{ email: send.toEmail, name: await contactName(send.contactId) }],
+        to: [{ email: send.toEmail, name: await contactName(send.contactId) }, ...(options.alsoTo ?? [])],
         cc: options.cc,
         bcc: options.bcc,
         replyTo: options.replyTo,
@@ -178,6 +182,8 @@ export async function deliverSend(
             }
           : undefined,
         replyToProviderMessageId: options.replyToProviderMessageId,
+        forwardProviderMessageId: options.forwardProviderMessageId,
+        quotedHtml: options.quotedHtml,
       },
       { idempotencyKey: send.id },
     );

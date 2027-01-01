@@ -1,169 +1,113 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq } from "drizzle-orm";
+import { redirect } from "next/navigation";
 import { z } from "zod";
 
+import { parseBusinessDateTime } from "@/lib/dates/business";
 import { db } from "@/lib/db";
-import { activities, inboxItems } from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { tasks } from "@/lib/db/schema";
+import { inlineImages } from "@/lib/email/attachments";
+import { getSubjectOfThread, removeThread, setThreadArchived, setThreadLinks, setThreadRead } from "@/lib/email/conversation";
+import { getMessage } from "@/lib/email/inbox";
+import { readableMessage } from "@/lib/email/message-view";
+import { formErrors, formValues, requiredText, textField, type FormState } from "@/lib/forms";
+import { isUuid } from "@/lib/ids";
 import { entityInWorkspace } from "@/lib/mcp/scope";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
 
-const SUBJECT_TYPES = ["contact", "organization", "deal", "project"] as const;
-const ACTIVITY_TYPES = [
-  "email",
-  "call",
-  "meeting",
-  "note",
-] as const;
+// What can be done to a conversation. None of it changes anything in Outlook.
 
-const processSchema = z.object({
-  itemId: z.string().uuid(),
-  subjectType: z.enum(SUBJECT_TYPES),
-  subjectId: z.string().uuid(),
-  activityType: z.enum(ACTIVITY_TYPES),
+type Result = { error?: string };
+
+const GONE = { error: "That conversation is no longer in the CRM." };
+
+/** The list, the conversation, and the number beside Inbox in the menu. */
+const refresh = () => revalidatePath("/inbox", "layout");
+
+export async function archiveThread(threadId: string, archived: boolean): Promise<Result> {
+  const workspace = await requireCurrentWorkspace();
+  if (!isUuid(threadId) || !(await setThreadArchived(workspace.id, threadId, archived))) return GONE;
+  refresh();
+  return {};
+}
+
+export async function markThread(threadId: string, read: boolean): Promise<Result> {
+  const workspace = await requireCurrentWorkspace();
+  if (!isUuid(threadId) || !(await setThreadRead(workspace.id, threadId, read))) return GONE;
+  refresh();
+  return {};
+}
+
+/** Changes one of the three records a conversation is filed under. Null takes it off. */
+export async function linkThread(
+  threadId: string,
+  kind: "contact" | "organization" | "deal",
+  id: string | null,
+): Promise<Result> {
+  const workspace = await requireCurrentWorkspace();
+  if (!isUuid(threadId)) return GONE;
+  if (!["contact", "organization", "deal"].includes(kind)) return { error: "Choose a contact, a company or a deal." };
+  if (id && !(await entityInWorkspace(kind, id, workspace.id))) return { error: "That record no longer exists." };
+  if (!(await setThreadLinks(workspace.id, threadId, kind, id))) return GONE;
+  refresh();
+  return {};
+}
+
+/** Takes a conversation out and goes back to the list it was opened from. */
+export async function removeFromCrm(threadId: string, listHref: string): Promise<Result> {
+  const workspace = await requireCurrentWorkspace();
+  const who = { workspaceId: workspace.id, userId: workspace.userId };
+  if (!isUuid(threadId) || !(await removeThread(who, threadId))) return GONE;
+  refresh();
+  redirect(listHref.startsWith("/inbox") ? listHref : "/inbox");
+}
+
+const taskSchema = z.object({
+  title: requiredText("Say what needs doing"),
+  description: textField(5000),
+  dueAt: textField(40),
+  assignedTo: textField(40),
 });
 
-export async function processInboxItem(_: unknown, formData: FormData) {
-  const user = await requireUser();
+/** Makes a task about whoever a conversation is with. */
+export async function taskFromThread(threadId: string, _: FormState, formData: FormData): Promise<FormState> {
   const workspace = await requireCurrentWorkspace();
-  const parsed = processSchema.safeParse({
-    itemId: formData.get("itemId"),
-    subjectType: formData.get("subjectType"),
-    subjectId: formData.get("subjectId"),
-    activityType: formData.get("activityType"),
-  });
-  if (!parsed.success) {
-    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  const parsed = taskSchema.safeParse(formValues(formData));
+  if (!parsed.success) return formErrors(parsed.error);
+  const { title, description, dueAt, assignedTo } = parsed.data;
+  const due = dueAt ? parseBusinessDateTime(dueAt) : null;
+  if (dueAt && !due) return { error: "Enter a real date", fieldErrors: { dueAt: "Enter a real date" } };
+  const members = await getWorkspaceMembers(workspace.id);
+  if (assignedTo && !members.some((m) => m.id === assignedTo)) {
+    return { error: "That person is not in this team", fieldErrors: { assignedTo: "Choose someone else" } };
   }
-
-  const [item] = await db
-    .select()
-    .from(inboxItems)
-    .where(
-      and(
-        eq(inboxItems.id, parsed.data.itemId),
-        eq(inboxItems.workspaceId, workspace.id),
-      ),
-    )
-    .limit(1);
-
-  if (!item) {
-    return { error: "Inbox item not found" };
-  }
-  if (item.status !== "pending") {
-    return { error: "Inbox item already triaged" };
-  }
-
-  // The triage target must belong to this workspace — subjectId is
-  // user-supplied and activities have no FK on it, so without this check a
-  // forged request could file an activity against another tenant's record.
-  const subjectOk = await entityInWorkspace(
-    parsed.data.subjectType,
-    parsed.data.subjectId,
-    workspace.id,
-  );
-  if (!subjectOk) {
-    return { error: "Record not found in this workspace" };
-  }
-
-  // One transaction — if the status update failed after the activity insert,
-  // the item stayed 'pending' and a retry would duplicate the activity.
-  await db.transaction(async (tx) => {
-    const [activity] = await tx
-      .insert(activities)
-      .values({
-        workspaceId: workspace.id,
-        type: parsed.data.activityType,
-        // Granola/MCP-sourced items keep their original source; manual triage from
-        // outlook/resend collapses to email_sync/system in the activity record.
-        source:
-          item.source === "granola"
-            ? "granola"
-            : item.source === "mcp"
-              ? "mcp"
-              : item.source === "outlook"
-                ? "email_sync"
-                : "system",
-        subjectType: parsed.data.subjectType,
-        subjectId: parsed.data.subjectId,
-        subject: item.title,
-        body: item.body,
-        metadata: item.metadata as Record<string, unknown>,
-        occurredAt: item.receivedAt,
-        createdBy: user.id,
-      })
-      .returning();
-
-    await tx
-      .update(inboxItems)
-      .set({
-        status: "processed",
-        processedAt: new Date(),
-        processedIntoActivityId: activity.id,
-      })
-      .where(
-        and(
-          eq(inboxItems.id, parsed.data.itemId),
-          eq(inboxItems.workspaceId, workspace.id),
-        ),
-      );
-  });
-
-  revalidatePath("/inbox");
-  revalidatePath("/activity");
-  revalidatePath("/");
-  return { success: true };
-}
-
-export async function dismissInboxItem(id: string) {
-  await requireUser();
-  const workspace = await requireCurrentWorkspace();
-  await db
-    .update(inboxItems)
-    .set({ status: "dismissed", processedAt: new Date() })
-    .where(
-      and(
-        eq(inboxItems.id, id),
-        eq(inboxItems.workspaceId, workspace.id),
-      ),
-    );
-  revalidatePath("/inbox");
-  revalidatePath("/");
-}
-
-export async function undismissInboxItem(id: string) {
-  await requireUser();
-  const workspace = await requireCurrentWorkspace();
-  await db
-    .update(inboxItems)
-    .set({ status: "pending", processedAt: null })
-    .where(
-      and(
-        eq(inboxItems.id, id),
-        eq(inboxItems.workspaceId, workspace.id),
-      ),
-    );
-  revalidatePath("/inbox");
-}
-
-/**
- * Demo helper — drops a sample Granola transcript into the inbox so you can
- * see the triage flow without wiring Granola first. Wired to the "Add sample"
- * button on /inbox.
- */
-export async function seedSampleInboxItem() {
-  await requireUser();
-  const workspace = await requireCurrentWorkspace();
-  await db.insert(inboxItems).values({
+  const subject = isUuid(threadId) ? await getSubjectOfThread(workspace.id, threadId) : null;
+  if (!subject) return GONE;
+  await db.insert(tasks).values({
     workspaceId: workspace.id,
-    type: "transcript",
-    source: "granola",
-    title: "Discovery call · Acme Foods (sample)",
-    body: "30-minute call. Key points:\n- They're evaluating 3 vendors for Q3 implementation\n- Budget approved up to £45k\n- Decision maker is Sarah Hwang (VP Ops), economic buyer is the CFO\n- Next step: send case studies + draft SOW by Friday\n\nFollow-up: schedule second call once procurement gets involved.",
-    metadata: { duration_minutes: 32, attendees: ["Sarah Hwang", "Luke"] },
+    title,
+    description: description ?? null,
+    dueAt: due,
+    subjectType: subject.ref?.type ?? null,
+    subjectId: subject.ref?.id ?? null,
+    createdBy: workspace.userId,
+    assignedTo: assignedTo || workspace.userId,
   });
-  revalidatePath("/inbox");
-  revalidatePath("/");
+  revalidatePath("/", "layout");
+  return null;
+}
+
+/** The same message with its pictures: those on the web, and those that came inside it. */
+export async function messageWithImages(
+  messageId: string,
+): Promise<{ body: string; quoted: string | null } | { error: string }> {
+  const workspace = await requireCurrentWorkspace();
+  const message = isUuid(messageId) ? await getMessage(workspace.id, messageId) : null;
+  if (!message) return { error: "That email is no longer in the CRM." };
+  // Without Microsoft there are still the pictures on the web.
+  const inline = /cid:/i.test(message.bodyHtml ?? "") ? await inlineImages(workspace.id, messageId).catch(() => undefined) : undefined;
+  const { body, quoted } = readableMessage(message, { images: true, inlineImages: inline });
+  return { body, quoted };
 }

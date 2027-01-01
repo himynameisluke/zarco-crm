@@ -81,5 +81,8 @@ describe("click tracking", () => {
     expect(looksAutomated("Mozilla/5.0 (Windows NT 10.0)", sent, new Date(sent.getTime() + 2000))).toBe(true);
     expect(looksAutomated("Barracuda Sentinel", sent, later)).toBe(true);
     expect(looksAutomated(null, sent, later)).toBe(true);
+    const outlook = "Mozilla/4.0 (compatible; ms-office; MSOffice 16)";
+    expect(looksAutomated(outlook, sent, later, "open")).toBe(false);
+    expect(looksAutomated(outlook, sent, later, "click")).toBe(true);
   });
 });

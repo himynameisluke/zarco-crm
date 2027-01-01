@@ -16,6 +16,13 @@ export type OutgoingEmail = {
    * replied to. For Resend that is its Message-ID header.
    */
   replyToProviderMessageId?: string | null;
+  /** Set to forward: the provider's id of the message to pass on, with its attachments. Mailboxes only. */
+  forwardProviderMessageId?: string | null;
+  /**
+   * The earlier message, to put under ours if the provider no longer has it to
+   * quote. Never tracked.
+   */
+  quotedHtml?: string | null;
 };
 
 export type SendResult =

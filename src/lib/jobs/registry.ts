@@ -1,6 +1,7 @@
 import "server-only";
 
 import { contactScoresJob } from "@/lib/crm/score-refresh";
+import { mailboxSyncJob } from "@/lib/email/sync";
 import { companyFactsJob } from "@/lib/enrichment";
 import { licensingSync } from "@/lib/licensing/job";
 import { campaignsJob } from "@/lib/marketing/campaigns-job";
@@ -16,6 +17,8 @@ export const JOBS: Job[] = [
   taskRemindersJob,
   licensingSync,
   renewalsJob,
+  // Before the sequences, so that somebody who has answered is not sent the next step.
+  mailboxSyncJob,
   sequencesJob,
   contactScoresJob,
   companyFactsJob,

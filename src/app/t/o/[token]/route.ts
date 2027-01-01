@@ -16,7 +16,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     await recordEmailEvent(send, {
       type: "open",
       userAgent,
-      isMachine: looksAutomated(userAgent, send.sentAt),
+      isMachine: looksAutomated(userAgent, send.sentAt, new Date(), "open"),
     });
   });
   return new Response(PIXEL, {

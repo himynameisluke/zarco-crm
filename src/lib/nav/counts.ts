@@ -10,7 +10,7 @@ import { getWorkspaceSettings } from "@/lib/workspace/settings";
  * The numbers beside the sidebar's links. Each one counts things that need
  * someone to act, so an empty sidebar means nothing is waiting:
  *
- *   inbox     conversations waiting on a reply from us, and items to triage
+ *   inbox     unread conversations in this person's own mailbox, and items to triage
  *   tasks     this person's open tasks that are due today or late
  *   renewals  contracts that have ended or end within the workspace's notice
  *             period, that somebody has to renew and nobody has started on
@@ -24,8 +24,8 @@ export async function getSidebarCounts(workspaceId: string, userId: string): Pro
   const { renewalNoticeDays } = await getWorkspaceSettings(workspaceId);
   const [row] = await db.execute<Record<keyof SidebarCounts, number>>(sql`
     select
-      (select count(*)::int from email_threads
-        where workspace_id = ${workspaceId} and is_unread and archived_at is null)
+      (select count(*)::int from email_threads t join mailboxes m on m.id = t.mailbox_id
+        where t.workspace_id = ${workspaceId} and m.user_id = ${userId} and t.is_unread and t.archived_at is null)
       + (select count(*)::int from inbox_items
         where workspace_id = ${workspaceId} and status = 'pending') as inbox,
       (select count(*)::int from tasks
