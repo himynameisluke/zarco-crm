@@ -36,10 +36,21 @@ function fill(template: string, data: MergeData, finish: (value: string) => stri
   });
 }
 
+const TAG = /<[^>]*>/g;
+const SPLIT_FIELD = /\{(?:<[^>]*>)*\{(?:<[^>]*>|[^{}<])*\}(?:<[^>]*>)*\}/g;
+
+/**
+ * Making half a field bold puts tags inside it: {{<b>first</b>_name}}. Moves
+ * them to just after the field, so that it is still filled in.
+ */
+function untangle(html: string): string {
+  return html.replace(SPLIT_FIELD, (whole) => whole.replace(TAG, "") + (whole.match(TAG) ?? []).join(""));
+}
+
 /** Fills merge fields in HTML. Values are escaped, so a name cannot add markup. */
 export function mergeHtml(html: string, data: MergeData): string {
   // The fallback sits in HTML already, so undo its escaping before redoing it.
-  return fill(html, data, (v) =>
+  return fill(untangle(html), data, (v) =>
     escapeHtml(
       v.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&amp;", "&"),
     ),
@@ -51,13 +62,25 @@ export function mergeSubject(subject: string, data: MergeData): string {
   return fill(subject, data, (v) => v).replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
-/** Field names used in the text that we do not know: a typo the author should fix. */
+/** Everything written in double braces, as it reads on the page. */
+function fieldsIn(text: string): Array<{ name: string; hasFallback: boolean }> {
+  return [...text.replace(TAG, "").matchAll(/\{\{([^{}]*)\}\}/g)].map(([, inner]) => {
+    const [name, ...fallback] = inner.split("|");
+    return { name: name.trim(), hasFallback: fallback.join("|").trim() !== "" };
+  });
+}
+
+/**
+ * Field names used in the text that we do not know: a typo the author should
+ * fix, because it would be sent as it is, braces and all.
+ */
 export function unknownMergeFields(...texts: string[]): string[] {
-  const unknown = new Set<string>();
-  for (const text of texts) {
-    for (const [, name] of text.matchAll(FIELD)) {
-      if (!MERGE_FIELDS.some((f) => f.key === normaliseKey(name))) unknown.add(name);
-    }
-  }
-  return [...unknown];
+  const names = texts.flatMap(fieldsIn).map((f) => f.name);
+  return [...new Set(names.filter((name) => !MERGE_FIELDS.some((f) => f.key === normaliseKey(name))))];
+}
+
+/** The fields that leave a gap when a contact has no value: used somewhere without a fallback. */
+export function fieldsWithoutFallback(...texts: string[]): MergeKey[] {
+  const keys = texts.flatMap(fieldsIn).filter((f) => !f.hasFallback).map((f) => normaliseKey(f.name));
+  return MERGE_FIELDS.map((f) => f.key).filter((key) => keys.includes(key));
 }

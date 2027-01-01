@@ -1,0 +1,523 @@
+import "server-only";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+
+import { audit } from "@/lib/audit";
+import { db } from "@/lib/db";
+import {
+  authUsers,
+  contacts,
+  emailSends,
+  mailboxes,
+  organizations,
+  sequenceEnrollments,
+  sequenceSteps,
+  sequences,
+  suppressions,
+} from "@/lib/db/schema";
+import { readyToSend } from "@/lib/email/outbound";
+import { STALE_ERROR, unchangedSince } from "@/lib/forms";
+
+import { sendCountColumns } from "./campaigns";
+import type { SendCounts } from "./figures";
+import { afterWorkingDays } from "./hours";
+import { sequenceProblem } from "./steps";
+
+export type Sequence = typeof sequences.$inferSelect;
+export type SequenceStep = typeof sequenceSteps.$inferSelect;
+export type Enrollment = typeof sequenceEnrollments.$inferSelect;
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+// Someone's place in a sequence is a number, `nextStep`, and so is the step an
+// email belongs to. Anything that changes the order of the steps therefore
+// moves those numbers with them, in the same transaction, under a lock on the
+// sequence. The job takes the same lock first, so it never sees half a change.
+//
+// Lock order, everywhere: the sequence, then the enrolment.
+
+export async function getSequence(workspaceId: string, id: string): Promise<Sequence | null> {
+  const [row] = await db
+    .select()
+    .from(sequences)
+    .where(and(eq(sequences.id, id), eq(sequences.workspaceId, workspaceId)))
+    .limit(1);
+  return row ?? null;
+}
+
+/** A page of sequences, each with its number of steps. */
+export async function listSequences(
+  workspaceId: string,
+  { query, status, limit, offset }: { query: string; status?: Sequence["status"]; limit: number; offset: number },
+) {
+  const where = and(
+    eq(sequences.workspaceId, workspaceId),
+    status ? eq(sequences.status, status) : undefined,
+    query
+      ? sql`concat_ws(' ', ${sequences.name}, ${sequences.description}) ilike ${`%${query.replace(/[\\%_]/g, "\\$&")}%`}`
+      : undefined,
+  );
+  const [rows, total] = await Promise.all([
+    db
+      .select({ sequence: sequences, steps: count(sequenceSteps.id) })
+      .from(sequences)
+      .leftJoin(sequenceSteps, eq(sequenceSteps.sequenceId, sequences.id))
+      .where(where)
+      .groupBy(sequences.id)
+      .orderBy(desc(sequences.updatedAt))
+      .limit(limit)
+      .offset(offset),
+    db.$count(sequences, where),
+  ]);
+  return { rows, total };
+}
+
+export function getSteps(reader: Pick<typeof db, "select">, sequenceId: string): Promise<SequenceStep[]> {
+  return reader
+    .select()
+    .from(sequenceSteps)
+    .where(eq(sequenceSteps.sequenceId, sequenceId))
+    .orderBy(asc(sequenceSteps.position), asc(sequenceSteps.createdAt));
+}
+
+/** Runs a change to the steps with nobody else, and no job, touching the sequence. Null if it is not there. */
+async function withSequence<T>(
+  workspaceId: string,
+  sequenceId: string,
+  change: (tx: Tx, steps: SequenceStep[], sequence: Sequence) => Promise<T>,
+): Promise<T | null> {
+  return db.transaction(async (tx) => {
+    const [sequence] = await tx
+      .select()
+      .from(sequences)
+      .where(and(eq(sequences.id, sequenceId), eq(sequences.workspaceId, workspaceId)))
+      .for("update");
+    if (!sequence) return null;
+    const result = await change(tx, await getSteps(tx, sequenceId), sequence);
+    await tx.update(sequences).set({ updatedAt: new Date() }).where(eq(sequences.id, sequenceId));
+    return result;
+  });
+}
+
+const enrolledIn = (sequenceId: string) =>
+  sql`${emailSends.enrollmentId} in (select ${sequenceEnrollments.id} from ${sequenceEnrollments} where ${sequenceEnrollments.sequenceId} = ${sequenceId})`;
+
+/** Moves everything numbered after a place up or down by one. */
+async function shiftAfter(tx: Tx, sequenceId: string, position: number, by: 1 | -1) {
+  await tx
+    .update(sequenceSteps)
+    .set({ position: sql`${sequenceSteps.position} + ${by}` })
+    .where(and(eq(sequenceSteps.sequenceId, sequenceId), gt(sequenceSteps.position, position)));
+  await tx
+    .update(emailSends)
+    .set({ sequenceStep: sql`${emailSends.sequenceStep} + ${by}` })
+    .where(and(enrolledIn(sequenceId), gt(emailSends.sequenceStep, position)));
+}
+
+export type StepFields = Pick<SequenceStep, "kind" | "delayDays" | "subject" | "bodyHtml" | "taskTitle">;
+
+/**
+ * Adds a step so that it becomes number `position`. People already past that
+ * place carry on from where they are. People about to get the step that was
+ * there get the new one first.
+ */
+export async function addStep(
+  workspaceId: string,
+  sequenceId: string,
+  position: number,
+  fields: StepFields,
+): Promise<{ error?: string }> {
+  const result = await withSequence(workspaceId, sequenceId, async (tx, steps, sequence) => {
+    const at = Math.min(Math.max(position, 0), steps.length);
+    const problem = sequence.status === "draft" ? null : sequenceProblem(steps.toSpliced(at, 0, fields as SequenceStep));
+    if (problem) return { error: problem };
+    await shiftAfter(tx, sequenceId, at - 1, 1);
+    await tx
+      .update(sequenceEnrollments)
+      .set({ nextStep: sql`${sequenceEnrollments.nextStep} + 1` })
+      .where(and(eq(sequenceEnrollments.sequenceId, sequenceId), gt(sequenceEnrollments.nextStep, at)));
+    await tx.insert(sequenceSteps).values({ workspaceId, sequenceId, position: at, ...fields });
+    return {};
+  });
+  return result ?? { error: "That sequence is not there any more" };
+}
+
+/** Changes what a step says or how long it waits. People waiting for it keep the date they have. */
+export async function updateStep(
+  workspaceId: string,
+  sequenceId: string,
+  stepId: string,
+  fields: Omit<StepFields, "kind">,
+  version: string | undefined,
+): Promise<{ error?: string }> {
+  const gone = { error: "That step is not there any more" };
+  const result = await withSequence(workspaceId, sequenceId, async (tx, steps, sequence) => {
+    if (!steps.some((s) => s.id === stepId)) return gone;
+    const changed = steps.map((s) => (s.id === stepId ? { ...s, ...fields } : s));
+    const problem = sequence.status === "draft" ? null : sequenceProblem(changed);
+    if (problem) return { error: problem };
+    const rows = await tx
+      .update(sequenceSteps)
+      .set({ ...fields, updatedAt: new Date() })
+      .where(and(eq(sequenceSteps.id, stepId), unchangedSince(sequenceSteps.updatedAt, version)))
+      .returning({ id: sequenceSteps.id });
+    return rows.length > 0 ? {} : { error: STALE_ERROR };
+  });
+  return result ?? gone;
+}
+
+/** Takes a step out. People waiting for it go on to the one after, on the same date. */
+export async function deleteStep(
+  workspaceId: string,
+  sequenceId: string,
+  stepId: string,
+  actorId: string,
+): Promise<{ error?: string }> {
+  const result = await withSequence(workspaceId, sequenceId, async (tx, steps, sequence) => {
+    const step = steps.find((s) => s.id === stepId);
+    if (!step) return {};
+    const problem = sequence.status === "draft" ? null : sequenceProblem(steps.filter((s) => s !== step));
+    if (problem) return { error: `The sequence is running and could not go on without it. ${problem}` };
+    const at = step.position;
+    const theirs = and(enrolledIn(sequenceId), eq(emailSends.sequenceStep, at));
+    await tx.delete(emailSends).where(and(theirs, readyToSend));
+    await tx.update(emailSends).set({ sequenceStep: null }).where(theirs);
+    await tx.delete(sequenceSteps).where(eq(sequenceSteps.id, stepId));
+    await shiftAfter(tx, sequenceId, at, -1);
+    await tx
+      .update(sequenceEnrollments)
+      .set({ nextStep: sql`${sequenceEnrollments.nextStep} - 1` })
+      .where(and(eq(sequenceEnrollments.sequenceId, sequenceId), gt(sequenceEnrollments.nextStep, at)));
+    // For some it was the last one left.
+    await tx
+      .update(sequenceEnrollments)
+      .set({ status: "completed", nextRunAt: null, finishedAt: new Date() })
+      .where(
+        and(
+          eq(sequenceEnrollments.sequenceId, sequenceId),
+          eq(sequenceEnrollments.status, "active"),
+          sql`${sequenceEnrollments.nextStep} >= ${steps.length - 1}`,
+        ),
+      );
+    await audit(
+      {
+        workspaceId, actorId, via: "web", action: "sequence.step.delete", entityType: "sequence", entityId: sequenceId,
+        summary: `Deleted step ${at + 1} of the sequence "${sequence.name}"`, before: step,
+      },
+      tx,
+    );
+    return {};
+  });
+  return result ?? {};
+}
+
+/**
+ * Swaps a step with its neighbour. Only while nobody is part-way through: there
+ * is no right answer for someone who has had the second step but not the first.
+ */
+export async function moveStep(
+  workspaceId: string,
+  sequenceId: string,
+  stepId: string,
+  by: 1 | -1,
+): Promise<{ error?: string }> {
+  const result = await withSequence(workspaceId, sequenceId, async (tx, steps, sequence) => {
+    const from = steps.findIndex((s) => s.id === stepId);
+    const to = from + by;
+    if (from < 0 || to < 0 || to >= steps.length) return {};
+    const active = await tx.$count(
+      sequenceEnrollments,
+      and(eq(sequenceEnrollments.sequenceId, sequenceId), eq(sequenceEnrollments.status, "active")),
+    );
+    if (active > 0) return { error: "People are part-way through, so the steps cannot change places." };
+    const swapped = steps.with(from, steps[to]).with(to, steps[from]);
+    const problem = sequence.status === "draft" ? null : sequenceProblem(swapped);
+    if (problem) return { error: problem };
+    await tx.update(sequenceSteps).set({ position: to }).where(eq(sequenceSteps.id, steps[from].id));
+    await tx.update(sequenceSteps).set({ position: from }).where(eq(sequenceSteps.id, steps[to].id));
+    await tx
+      .update(emailSends)
+      .set({ sequenceStep: sql`case ${emailSends.sequenceStep} when ${from}::int then ${to}::int else ${from}::int end` })
+      .where(and(enrolledIn(sequenceId), inArray(emailSends.sequenceStep, [from, to])));
+    return {};
+  });
+  return result ?? {};
+}
+
+export async function deleteSequence(workspaceId: string, sequence: Sequence, actorId: string): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await tx.delete(emailSends).where(and(enrolledIn(sequence.id), readyToSend));
+    const rows = await tx
+      .delete(sequences)
+      .where(and(eq(sequences.id, sequence.id), eq(sequences.workspaceId, workspaceId)))
+      .returning({ id: sequences.id });
+    if (rows.length === 0) return false;
+    await audit(
+      {
+        workspaceId, actorId, via: "web", action: "sequence.delete", entityType: "sequence", entityId: sequence.id,
+        summary: `Deleted the sequence "${sequence.name}"`, before: sequence,
+      },
+      tx,
+    );
+    return true;
+  });
+}
+
+// --- People ----------------------------------------------------------------
+
+export type EnrollResult = {
+  added: number;
+  /** Left out, and why. */
+  alreadyIn: number;
+  beenBefore: number;
+  noAddress: number;
+  optedOut: number;
+};
+
+/**
+ * Starts people on a sequence. Leaves out anyone who is in it, whose address
+ * cannot be emailed, or (unless `again`) who has been through it before: adding
+ * the same list twice should reach only the new people on it.
+ */
+export async function enrollContacts(args: {
+  workspaceId: string;
+  sequenceId: string;
+  contactIds: string[];
+  userId: string;
+  mailboxId: string | null;
+  again?: boolean;
+}): Promise<EnrollResult | { error: string }> {
+  const { workspaceId, sequenceId, userId, mailboxId, again } = args;
+  const ids = [...new Set(args.contactIds)];
+  return db.transaction(async (tx) => {
+    const [sequence] = await tx
+      .select()
+      .from(sequences)
+      .where(and(eq(sequences.id, sequenceId), eq(sequences.workspaceId, workspaceId)))
+      .for("share");
+    if (!sequence) return { error: "That sequence is not there any more" };
+    if (sequence.status === "draft") return { error: "Start the sequence first, then add people to it" };
+    const steps = await getSteps(tx, sequenceId);
+    if (steps.length === 0) return { error: "The sequence has no steps yet" };
+    const sendsEmail = steps.some((s) => s.kind === "email");
+
+    const address = sql<string | null>`nullif(lower(trim(${contacts.email})), '')`;
+    const [found, before] = await Promise.all([
+      ids.length === 0
+        ? []
+        : tx
+            .select({ id: contacts.id, address, suppressed: suppressions.reason })
+            .from(contacts)
+            .leftJoin(suppressions, and(eq(suppressions.workspaceId, contacts.workspaceId), eq(suppressions.email, address)))
+            .where(and(eq(contacts.workspaceId, workspaceId), inArray(contacts.id, ids)))
+            .orderBy(contacts.createdAt),
+      tx
+        .select({ contactId: sequenceEnrollments.contactId, status: sequenceEnrollments.status, address })
+        .from(sequenceEnrollments)
+        .innerJoin(contacts, eq(contacts.id, sequenceEnrollments.contactId))
+        .where(eq(sequenceEnrollments.sequenceId, sequenceId)),
+    ]);
+
+    // By address as well as by contact: two records for one person should not both be written to.
+    const keys = (row: { contactId: string; address: string | null }) => [row.contactId, row.address ?? row.contactId];
+    const active = new Set(before.filter((b) => b.status === "active").flatMap(keys));
+    const past = new Set(before.flatMap(keys));
+    const result: EnrollResult = { added: 0, alreadyIn: 0, beenBefore: 0, noAddress: 0, optedOut: 0 };
+    const chosen: string[] = [];
+    for (const person of found) {
+      const own = keys({ contactId: person.id, address: person.address });
+      if (own.some((k) => active.has(k))) result.alreadyIn += 1;
+      else if (!again && own.some((k) => past.has(k))) result.beenBefore += 1;
+      else if (sendsEmail && !person.address?.includes("@")) result.noAddress += 1;
+      else if (sendsEmail && person.suppressed) result.optedOut += 1;
+      else {
+        chosen.push(person.id);
+        own.forEach((k) => active.add(k));
+      }
+    }
+
+    const nextRunAt = afterWorkingDays(new Date(), steps[0].delayDays);
+    for (let i = 0; i < chosen.length; i += 500) {
+      const rows = await tx
+        .insert(sequenceEnrollments)
+        .values(
+          chosen.slice(i, i + 500).map((contactId) => ({
+            workspaceId, sequenceId, contactId, mailboxId, enrolledBy: userId, nextRunAt,
+          })),
+        )
+        // Somebody else added them a moment ago.
+        .onConflictDoNothing()
+        .returning({ id: sequenceEnrollments.id });
+      result.added += rows.length;
+    }
+    result.alreadyIn += chosen.length - result.added;
+    return result;
+  });
+}
+
+/** What happened, in words: "Added 12 people. Left out 3: 2 already in it, 1 opted out." */
+export function describeEnrollment(r: EnrollResult): string {
+  const left = [
+    r.alreadyIn && `${r.alreadyIn} already in it`,
+    r.beenBefore && `${r.beenBefore} who went through it before`,
+    r.noAddress && `${r.noAddress} with no email address`,
+    r.optedOut && `${r.optedOut} opted out or bounced`,
+  ].filter(Boolean);
+  const added = r.added === 0 ? "Nobody was added." : `Added ${r.added === 1 ? "1 person" : `${r.added} people`}.`;
+  return left.length > 0 ? `${added} Left out: ${left.join(", ")}.` : added;
+}
+
+export async function stopEnrollment(workspaceId: string, enrollmentId: string): Promise<boolean> {
+  const rows = await db
+    .update(sequenceEnrollments)
+    .set({ status: "stopped", stoppedReason: "stopped", nextRunAt: null, finishedAt: new Date() })
+    .where(
+      and(
+        eq(sequenceEnrollments.id, enrollmentId),
+        eq(sequenceEnrollments.workspaceId, workspaceId),
+        eq(sequenceEnrollments.status, "active"),
+      ),
+    )
+    .returning({ id: sequenceEnrollments.id });
+  return rows.length > 0;
+}
+
+/** Carries on from the same step: after a stop by hand, or when a person has looked into what went wrong. */
+export async function resumeEnrollment(workspaceId: string, enrollmentId: string): Promise<boolean> {
+  return db
+    .transaction(async (tx) => {
+      const [row] = await tx
+        .update(sequenceEnrollments)
+        .set({ status: "active", stoppedReason: null, finishedAt: null, nextRunAt: afterWorkingDays(new Date(), 0) })
+        .where(
+          and(
+            eq(sequenceEnrollments.id, enrollmentId),
+            eq(sequenceEnrollments.workspaceId, workspaceId),
+            sql`(${sequenceEnrollments.status} = 'failed' or ${sequenceEnrollments.stoppedReason} = 'stopped')`,
+          ),
+        )
+        .returning({ id: sequenceEnrollments.id, nextStep: sequenceEnrollments.nextStep });
+      if (!row) return false;
+      // The failed email is what tells the job not to send this step. Let go of it.
+      await tx
+        .update(emailSends)
+        .set({ sequenceStep: null })
+        .where(
+          and(
+            eq(emailSends.enrollmentId, row.id),
+            eq(emailSends.sequenceStep, row.nextStep),
+            eq(emailSends.status, "failed"),
+          ),
+        );
+      return true;
+    })
+    .catch((error: unknown) => {
+      // They have been added again meanwhile, and nobody is in a sequence twice.
+      if (isUniqueViolation(error)) return false;
+      throw error;
+    });
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  const code = (e: unknown) => (e && typeof e === "object" && "code" in e ? e.code : undefined);
+  return code(error) === "23505" || code((error as { cause?: unknown })?.cause) === "23505";
+}
+
+// --- Figures ---------------------------------------------------------------
+
+export type SequenceTotals = { total: number; active: number; replied: number; completed: number; stopped: number; failed: number };
+
+const ofStatus = (status: Enrollment["status"]) =>
+  sql<number>`(count(*) filter (where ${sequenceEnrollments.status} = ${status}))::int`;
+
+export async function sequenceTotals(workspaceId: string): Promise<Map<string, SequenceTotals>> {
+  const rows = await db
+    .select({
+      id: sequenceEnrollments.sequenceId,
+      total: count(),
+      active: ofStatus("active"),
+      replied: ofStatus("replied"),
+      completed: ofStatus("completed"),
+      stopped: ofStatus("stopped"),
+      failed: ofStatus("failed"),
+    })
+    .from(sequenceEnrollments)
+    .where(eq(sequenceEnrollments.workspaceId, workspaceId))
+    .groupBy(sequenceEnrollments.sequenceId);
+  return new Map(rows.map(({ id, ...totals }) => [id, totals]));
+}
+
+/** For each step: what became of its emails, and how many people are waiting for it. */
+export async function stepFigures(sequenceId: string) {
+  const [sent, waiting] = await Promise.all([
+    db
+      .select({ step: emailSends.sequenceStep, ...sendCountColumns })
+      .from(emailSends)
+      .innerJoin(sequenceEnrollments, eq(sequenceEnrollments.id, emailSends.enrollmentId))
+      .where(and(eq(sequenceEnrollments.sequenceId, sequenceId), isNotNull(emailSends.sequenceStep)))
+      .groupBy(emailSends.sequenceStep),
+    db
+      .select({ step: sequenceEnrollments.nextStep, people: count() })
+      .from(sequenceEnrollments)
+      .where(and(eq(sequenceEnrollments.sequenceId, sequenceId), eq(sequenceEnrollments.status, "active")))
+      .groupBy(sequenceEnrollments.nextStep),
+  ]);
+  return {
+    sends: new Map(sent.map(({ step, ...counts }) => [step as number, counts as SendCounts])),
+    waiting: new Map(waiting.map((w) => [w.step, w.people])),
+  };
+}
+
+export async function listEnrollments(
+  sequenceId: string,
+  { status, limit, offset }: { status?: Enrollment["status"]; limit: number; offset: number },
+) {
+  const where = and(
+    eq(sequenceEnrollments.sequenceId, sequenceId),
+    status ? eq(sequenceEnrollments.status, status) : undefined,
+  );
+  const [rows, total] = await Promise.all([
+    db
+      .select({
+        enrollment: sequenceEnrollments,
+        firstName: contacts.firstName,
+        lastName: contacts.lastName,
+        email: contacts.email,
+        company: organizations.name,
+        enrolledByEmail: authUsers.email,
+        mailboxEmail: mailboxes.email,
+      })
+      .from(sequenceEnrollments)
+      .innerJoin(contacts, eq(contacts.id, sequenceEnrollments.contactId))
+      .leftJoin(organizations, eq(organizations.id, contacts.organizationId))
+      .leftJoin(authUsers, eq(authUsers.id, sequenceEnrollments.enrolledBy))
+      .leftJoin(mailboxes, eq(mailboxes.id, sequenceEnrollments.mailboxId))
+      .where(where)
+      .orderBy(
+        sql`${sequenceEnrollments.status} = 'failed' desc`,
+        sql`${sequenceEnrollments.nextRunAt} asc nulls last`,
+        desc(sequenceEnrollments.createdAt),
+        sequenceEnrollments.id,
+      )
+      .limit(limit)
+      .offset(offset),
+    db.$count(sequenceEnrollments, where),
+  ]);
+  return { rows, total };
+}
+
+/** People whose emails cannot go because what they go through is not connected. */
+export async function countStranded(sequenceId: string, hasResend: boolean): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(sequenceEnrollments)
+    .leftJoin(mailboxes, eq(mailboxes.id, sequenceEnrollments.mailboxId))
+    .where(
+      and(
+        eq(sequenceEnrollments.sequenceId, sequenceId),
+        eq(sequenceEnrollments.status, "active"),
+        hasResend
+          ? and(isNotNull(sequenceEnrollments.mailboxId), sql`${mailboxes.status} <> 'active'`)
+          : sql`(${isNull(sequenceEnrollments.mailboxId)} or ${mailboxes.status} <> 'active')`,
+      ),
+    );
+  return row.n;
+}

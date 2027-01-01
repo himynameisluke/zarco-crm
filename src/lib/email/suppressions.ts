@@ -6,17 +6,21 @@ import { suppressions } from "@/lib/db/schema";
 
 export const normaliseEmail = (email: string) => email.trim().toLowerCase();
 
-type Reason = (typeof suppressions.$inferSelect)["reason"];
+export type SuppressionReason = (typeof suppressions.$inferSelect)["reason"];
+type Reason = SuppressionReason;
 
 /** Stops all marketing to an address. The first reason recorded is kept. */
-export async function suppress(args: {
-  workspaceId: string;
-  email: string;
-  reason: Reason;
-  detail?: string | null;
-  userId?: string | null;
-}) {
-  await db
+export async function suppress(
+  args: {
+    workspaceId: string;
+    email: string;
+    reason: Reason;
+    detail?: string | null;
+    userId?: string | null;
+  },
+  tx: Pick<typeof db, "insert"> = db,
+) {
+  await tx
     .insert(suppressions)
     .values({
       workspaceId: args.workspaceId,
@@ -45,4 +49,4 @@ export async function findSuppressed(
 /** SQL for "this address may be marketed to", for use inside a contact query. */
 export const notSuppressedSql = (workspaceId: string, emailColumn: unknown) =>
   sql`not exists (select 1 from ${suppressions} s where s.workspace_id = ${workspaceId}
-    and s.email = lower(${emailColumn}))`;
+    and s.email = lower(trim(${emailColumn})))`;
