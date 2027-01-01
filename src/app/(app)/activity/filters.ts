@@ -93,7 +93,8 @@ export function dayHeading(day: string, now = new Date()): string {
     .replace(",", "");
 }
 
+// Made once: making one takes far longer than using it, and the export asks for thousands of times.
+const clock = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit" });
+
 /** The time of day in the UK, "14:05". */
-export function clockTime(at: Date): string {
-  return new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit" }).format(at);
-}
+export const clockTime = (at: Date): string => clock.format(at);
