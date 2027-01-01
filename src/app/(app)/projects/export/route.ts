@@ -1,75 +1,54 @@
-import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
 
-import { getCurrentWorkspace } from "@/lib/workspace/current";
-import { listProjects } from "@/lib/projects/queries";
-import { toCsv } from "@/lib/csv";
-import { formatDateShort } from "@/lib/format";
+import { csvResponse } from "@/lib/csv";
 import { businessDateString } from "@/lib/dates/business";
+import { PROJECT_HEALTH_LABELS, PROJECT_STATUS_LABELS } from "@/lib/projects/labels";
+import { readProjectFilters, readProjectSort } from "@/lib/projects/list-params";
+import { listProjects } from "@/lib/projects/queries";
+import { getCurrentWorkspace } from "@/lib/workspace/current";
 
-export const dynamic = "force-dynamic";
+const MAX_ROWS = 50_000;
 
-/**
- * CSV export of the workspace's projects. Route handlers don't inherit the
- * (app) layout's auth gate, so auth + workspace scoping are enforced here
- * (contacts export precedent). Applies the same q/filter params as the
- * /projects table, unpaginated (no limit).
- */
-export async function GET(request: Request) {
+/** The list of projects as a spreadsheet, with the filters and order of the page it was asked for from. */
+export async function GET(request: NextRequest) {
   const workspace = await getCurrentWorkspace();
-  if (!workspace) {
-    return new NextResponse("Unauthorized", { status: 401 });
-  }
-
-  const { searchParams } = new URL(request.url);
-
+  if (!workspace) return new Response("Sign in to see this.", { status: 401 });
+  const params = Object.fromEntries(request.nextUrl.searchParams);
   const { rows } = await listProjects({
     workspaceId: workspace.id,
-    q: searchParams.get("q") ?? undefined,
-    ownerId: searchParams.get("ownerId") ?? undefined,
-    organizationId: searchParams.get("organizationId") ?? undefined,
-    status: searchParams.get("status") ?? undefined,
-    health: searchParams.get("health") ?? undefined,
-    projectType: searchParams.get("projectType") ?? undefined,
-    pageSize: 10000,
+    ...readProjectFilters(params),
+    sort: readProjectSort(params.sort),
+    pageSize: MAX_ROWS,
   });
-
-  const csv = toCsv(
+  return csvResponse(
+    `projects-${businessDateString()}.csv`,
     [
       "Name",
-      "Organization",
+      "Company",
       "Owner",
       "Phase",
       "Status",
       "Health",
-      "Progress",
+      "Progress (%)",
       "Start",
       "Target end",
       "Open tasks",
-      "Blockers",
-      "Last activity",
+      "Open blockers",
+      "Latest activity",
     ],
     rows.map((p) => [
       p.name,
       p.organizationName,
       p.ownerName,
       p.currentPhaseName,
-      p.status,
-      p.health,
+      PROJECT_STATUS_LABELS[p.status],
+      PROJECT_HEALTH_LABELS[p.health],
       p.progress,
       p.startDate,
       p.endDate,
       p.openTaskCount,
       p.blockerCount,
-      p.lastActivityAt ? formatDateShort(p.lastActivityAt) : null,
+      p.lastActivityAt ? businessDateString(p.lastActivityAt) : null,
     ]),
   );
-
-  return new NextResponse(csv, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="projects-${businessDateString()}.csv"`,
-      "Cache-Control": "no-store",
-    },
-  });
 }

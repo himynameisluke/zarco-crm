@@ -1,198 +1,92 @@
-import { expect, test } from "vitest";
-import {
-  boardColumns,
-  columnForProject,
-  moveProject,
-  UNPHASED_COLUMN,
-  COMPLETE_COLUMN,
-} from "./board";
+import { describe, expect, it } from "vitest";
 
-const NOW = new Date("2026-07-29T12:00:00Z");
-const DEFAULT_PHASES = ["Discovery", "Build", "Go-Live"];
+import { boardColumns, canMoveTo, columnForProject, COMPLETE_COLUMN, planMove, UNPHASED_COLUMN } from "./board";
 
-test("boardColumns puts Unphased first and Complete last", () => {
-  const cols = boardColumns(DEFAULT_PHASES);
-  expect(cols.map((c) => c.key)).toEqual([
-    UNPHASED_COLUMN,
-    "Discovery",
-    "Build",
-    "Go-Live",
-    COMPLETE_COLUMN,
-  ]);
-});
+const DEFAULTS = ["Discovery", "Build", "Hypercare"];
 
-test("boardColumns handles an empty default phase list", () => {
-  const cols = boardColumns([]);
-  expect(cols.map((c) => c.key)).toEqual([UNPHASED_COLUMN, COMPLETE_COLUMN]);
-});
+describe("boardColumns", () => {
+  const names = (...projects: string[][]) =>
+    boardColumns(DEFAULTS, projects)
+      .map((c) => c.label)
+      .slice(1, -1);
 
-test("boardColumns unions in an extra phase name not in defaultPhases, after the defaults and before Complete", () => {
-  const cols = boardColumns(DEFAULT_PHASES, ["Agent configuration"]);
-  expect(cols.map((c) => c.key)).toEqual([
-    UNPHASED_COLUMN,
-    "Discovery",
-    "Build",
-    "Go-Live",
-    "Agent configuration",
-    COMPLETE_COLUMN,
-  ]);
-});
+  it("is the usual phases when there are no projects, or one goes by them", () => {
+    expect(names()).toEqual(DEFAULTS);
+    expect(names([])).toEqual(DEFAULTS);
+  });
 
-test("boardColumns: a project in a non-default phase gets a rendered column (regression — used to render in no column at all)", () => {
-  const cols = boardColumns(DEFAULT_PHASES, ["Agent configuration"]);
-  const phaseIdToName = new Map([["ph-x", "Agent configuration"]]);
-  const column = columnForProject({ currentPhaseId: "ph-x", status: "in_progress" }, phaseIdToName);
-  expect(cols.some((c) => c.key === column)).toBe(true);
-});
+  it("leaves out phases that no project has", () => {
+    expect(names(["Discovery", "Build"])).toEqual(["Discovery", "Build"]);
+  });
 
-test("boardColumns dedupes extras and ignores ones that duplicate a default phase name", () => {
-  const cols = boardColumns(DEFAULT_PHASES, ["Extra", "Extra", "Discovery"]);
-  expect(cols.map((c) => c.key)).toEqual([
-    UNPHASED_COLUMN,
-    "Discovery",
-    "Build",
-    "Go-Live",
-    "Extra",
-    COMPLETE_COLUMN,
-  ]);
-});
+  it("puts a project's own phases where they come in that project", () => {
+    expect(names([], ["Kick-off", "Build", "Training", "Hypercare", "Review"])).toEqual([
+      "Kick-off",
+      "Discovery",
+      "Build",
+      "Training",
+      "Hypercare",
+      "Review",
+    ]);
+  });
 
-test("boardColumns orders multiple extras deterministically (alphabetical) regardless of input order", () => {
-  const a = boardColumns(DEFAULT_PHASES, ["Zeta phase", "Agent configuration"]);
-  const b = boardColumns(DEFAULT_PHASES, ["Agent configuration", "Zeta phase"]);
-  expect(a.map((c) => c.key)).toEqual(b.map((c) => c.key));
-  expect(a.map((c) => c.key)).toEqual([
-    UNPHASED_COLUMN,
-    "Discovery",
-    "Build",
-    "Go-Live",
-    "Agent configuration",
-    "Zeta phase",
-    COMPLETE_COLUMN,
-  ]);
-});
+  it("has one column for a name that is listed twice", () => {
+    expect(boardColumns(["Build", "Build"], [["Build"], ["Build", "Build"]])).toHaveLength(3);
+  });
 
-test("boardColumns keeps Complete last even with extras present", () => {
-  const cols = boardColumns(DEFAULT_PHASES, ["Agent configuration", "Zeta phase"]);
-  expect(cols[cols.length - 1].key).toBe(COMPLETE_COLUMN);
-});
-
-test("boardColumns with no extras keeps Unphased behavior unchanged", () => {
-  const cols = boardColumns(DEFAULT_PHASES, []);
-  expect(cols.map((c) => c.key)).toEqual([
-    UNPHASED_COLUMN,
-    "Discovery",
-    "Build",
-    "Go-Live",
-    COMPLETE_COLUMN,
-  ]);
-});
-
-test("columnForProject: completed status always lands in Complete regardless of phase", () => {
-  const map = new Map([["p1", "Build"]]);
-  expect(
-    columnForProject({ currentPhaseId: "p1", status: "completed" }, map),
-  ).toBe(COMPLETE_COLUMN);
-});
-
-test("columnForProject: no currentPhaseId lands in Unphased", () => {
-  const map = new Map<string, string>();
-  expect(
-    columnForProject({ currentPhaseId: null, status: "in_progress" }, map),
-  ).toBe(UNPHASED_COLUMN);
-});
-
-test("columnForProject: currentPhaseId resolves through the id->name map", () => {
-  const map = new Map([["phase-1", "Build"]]);
-  expect(
-    columnForProject({ currentPhaseId: "phase-1", status: "in_progress" }, map),
-  ).toBe("Build");
-});
-
-test("columnForProject: a stale/unknown phase id falls back to Unphased", () => {
-  const map = new Map<string, string>();
-  expect(
-    columnForProject({ currentPhaseId: "deleted-phase", status: "in_progress" }, map),
-  ).toBe(UNPHASED_COLUMN);
-});
-
-test("moveProject to an existing phase sets currentPhaseId, no appendPhase", () => {
-  const phases = [
-    { id: "ph-1", name: "Discovery", sortOrder: 0 },
-    { id: "ph-2", name: "Build", sortOrder: 1 },
-  ];
-  const plan = moveProject({ status: "in_progress" }, "Build", phases, NOW);
-  expect(plan).toEqual({
-    currentPhaseId: "ph-2",
-    appendPhase: null,
-    statusChange: null,
+  it("has one column for a name in two spellings, and calls it what the workspace does", () => {
+    expect(names(["DISCOVERY", "build "], ["Build", "Sign-off"], ["sign-off"])).toEqual(["Discovery", "Build", "Sign-off"]);
   });
 });
 
-test("moveProject to a phase the project doesn't have appends it", () => {
-  const phases = [{ id: "ph-1", name: "Discovery", sortOrder: 0 }];
-  const plan = moveProject({ status: "in_progress" }, "Go-Live", phases, NOW);
-  expect(plan.currentPhaseId).toBeNull();
-  expect(plan.appendPhase).toEqual({ name: "Go-Live", sortOrder: 1 });
-  expect(plan.statusChange).toBeNull();
+describe("columnForProject", () => {
+  it("goes by the phase, unless the project is finished", () => {
+    expect(columnForProject({ currentPhaseName: "Build", status: "in_progress" })).toBe("build");
+    expect(columnForProject({ currentPhaseName: "Build", status: "completed" })).toBe(COMPLETE_COLUMN);
+    expect(columnForProject({ currentPhaseName: null, status: "on_hold" })).toBe(UNPHASED_COLUMN);
+  });
 });
 
-test("appendPhase sortOrder continues from however many phases already exist", () => {
-  const phases = [
-    { id: "ph-1", name: "Discovery", sortOrder: 0 },
-    { id: "ph-2", name: "Build", sortOrder: 1 },
-    { id: "ph-3", name: "Testing", sortOrder: 2 },
-  ];
-  const plan = moveProject({ status: "in_progress" }, "Go-Live", phases, NOW);
-  expect(plan.appendPhase).toEqual({ name: "Go-Live", sortOrder: 3 });
-});
+describe("planMove", () => {
+  const project = { status: "in_progress", phases: ["Build", "Handover"] };
 
-test("moveProject to Unphased clears currentPhaseId", () => {
-  const phases = [{ id: "ph-1", name: "Discovery", sortOrder: 0 }];
-  const plan = moveProject(
-    { status: "in_progress" },
-    UNPHASED_COLUMN,
-    phases,
-    NOW,
-  );
-  expect(plan.currentPhaseId).toBeNull();
-  expect(plan.appendPhase).toBeNull();
-  expect(plan.statusChange).toBeNull();
-});
+  it("refuses a phase the project does not have", () => {
+    expect(planMove(project, "Hypercare", DEFAULTS)).toBeNull();
+    expect(canMoveTo("Handover", project.phases, DEFAULTS)).toBe(true);
+  });
 
-test("moveProject to Complete stamps status + completedAt using the injected clock", () => {
-  const plan = moveProject({ status: "in_progress" }, COMPLETE_COLUMN, [], NOW);
-  expect(plan.statusChange).toEqual({ status: "completed", completedAt: NOW });
-  expect(plan.currentPhaseId).toBeNull();
-});
+  it("gives a project without phases the workspace's", () => {
+    expect(planMove({ status: "in_progress", phases: [] }, "Build", DEFAULTS)).toEqual({
+      phase: "Build",
+      adoptDefaults: true,
+      status: null,
+    });
+    expect(planMove({ status: "in_progress", phases: [] }, "Handover", DEFAULTS)).toBeNull();
+  });
 
-test("moving an already-completed project to Complete again is a no-op status change", () => {
-  const plan = moveProject({ status: "completed" }, COMPLETE_COLUMN, [], NOW);
-  expect(plan.statusChange).toBeNull();
-});
+  it("finds the phase whatever its spelling, and keeps the project's own", () => {
+    expect(planMove({ status: "in_progress", phases: ["solution design"] }, "Solution Design", DEFAULTS)?.phase).toBe(
+      "solution design",
+    );
+  });
 
-test("moving a completed project back to a phase un-completes it and clears completedAt", () => {
-  const phases = [{ id: "ph-1", name: "Discovery", sortOrder: 0 }];
-  const plan = moveProject({ status: "completed" }, "Discovery", phases, NOW);
-  expect(plan.statusChange).toEqual({ status: "in_progress", completedAt: null });
-  expect(plan.currentPhaseId).toBe("ph-1");
-});
+  it("starts a project that had not been started", () => {
+    expect(planMove({ ...project, status: "not_started" }, "Build", DEFAULTS)?.status).toBe("in_progress");
+  });
 
-test("moving a completed project to Unphased also un-completes it", () => {
-  const plan = moveProject(
-    { status: "completed" },
-    UNPHASED_COLUMN,
-    [],
-    NOW,
-  );
-  expect(plan.statusChange).toEqual({ status: "in_progress", completedAt: null });
-});
+  it("leaves one that is on hold on hold", () => {
+    expect(planMove({ ...project, status: "on_hold" }, "Build", DEFAULTS)?.status).toBeNull();
+  });
 
-test("moving a non-completed project between two real phases never touches status", () => {
-  const phases = [
-    { id: "ph-1", name: "Discovery", sortOrder: 0 },
-    { id: "ph-2", name: "Build", sortOrder: 1 },
-  ];
-  const plan = moveProject({ status: "on_hold" }, "Build", phases, NOW);
-  expect(plan.statusChange).toBeNull();
+  it("keeps the phase of a finished project, so that reopening can go back to it", () => {
+    expect(planMove(project, COMPLETE_COLUMN, DEFAULTS)?.phase).toBeUndefined();
+    expect(planMove(project, UNPHASED_COLUMN, DEFAULTS)?.phase).toBeNull();
+  });
+
+  it("finishes and reopens", () => {
+    expect(planMove(project, COMPLETE_COLUMN, DEFAULTS)?.status).toBe("completed");
+    expect(planMove({ ...project, status: "completed" }, COMPLETE_COLUMN, DEFAULTS)?.status).toBeNull();
+    expect(planMove({ ...project, status: "completed" }, "Build", DEFAULTS)?.status).toBe("in_progress");
+    expect(planMove({ ...project, status: "completed" }, UNPHASED_COLUMN, DEFAULTS)?.status).toBe("in_progress");
+  });
 });

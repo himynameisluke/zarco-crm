@@ -1,26 +1,20 @@
-// Overview stat computation — pure core, no db import. Consumes prefetched
-// rows (the io-shell in queries.ts does the actual SELECTs) and produces
-// the header metric cards on /projects.
+// The figures along the top of the projects page. No database here: queries.ts
+// fetches the rows.
+
+import { businessDateString, daysUntil } from "@/lib/dates/business";
 
 import type { TaskStatusValue } from "./labels";
 
 export type MetricsProjectInput = {
   status: string;
   health: "on_track" | "at_risk" | "off_track";
-  /** Effective progress (see progress.ts) — null when there's nothing countable yet. */
+  /** See progress.ts. Null when there is nothing to count yet. */
   progress: number | null;
   completedAt: Date | null;
 };
 
-export type MetricsTaskInput = {
-  status: TaskStatusValue;
-  dueAt: Date | null;
-};
-
-export type MetricsRiskInput = {
-  kind: "risk" | "blocker";
-  status: "open" | "monitoring" | "resolved";
-};
+export type MetricsTaskInput = { status: TaskStatusValue; dueAt: Date | null };
+export type MetricsRiskInput = { kind: "risk" | "blocker"; status: "open" | "monitoring" | "resolved" };
 
 export type ProjectMetrics = {
   active: number;
@@ -28,11 +22,10 @@ export type ProjectMetrics = {
   blocked: number;
   overdueTasks: number;
   dueThisWeek: number;
+  /** Across projects that are not finished. */
   avgProgress: number | null;
   completedThisMonth: number;
 };
-
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 export function computeProjectMetrics(
   projects: MetricsProjectInput[],
@@ -40,56 +33,29 @@ export function computeProjectMetrics(
   risks: MetricsRiskInput[],
   now: Date,
 ): ProjectMetrics {
-  const active = projects.filter((p) => p.status === "in_progress").length;
+  const unfinished = projects.filter((p) => p.status !== "completed");
 
-  // "At risk" for the header card buckets both degraded health states —
-  // off_track is worse than at_risk, not a separate thing, and there's no
-  // dedicated "off track" card.
-  const atRisk = projects.filter(
-    (p) => p.health === "at_risk" || p.health === "off_track",
-  ).length;
-
-  const blocked = risks.filter(
-    (r) => r.kind === "blocker" && r.status !== "resolved",
-  ).length;
-
-  const sevenDaysAhead = new Date(now.getTime() + 7 * MS_PER_DAY);
   let overdueTasks = 0;
   let dueThisWeek = 0;
-  for (const t of tasks) {
-    if (t.status === "done" || t.status === "cancelled") continue;
-    if (!t.dueAt) continue;
-    if (t.dueAt < now) {
-      overdueTasks++;
-    } else if (t.dueAt <= sevenDaysAhead) {
-      dueThisWeek++;
-    }
+  for (const task of tasks) {
+    if (task.status === "done" || task.status === "cancelled" || !task.dueAt) continue;
+    const days = daysUntil(task.dueAt, now);
+    if (days < 0) overdueTasks++;
+    else if (days <= 7) dueThisWeek++;
   }
 
-  const progressValues = projects
-    .map((p) => p.progress)
-    .filter((v): v is number => v != null);
-  const avgProgress =
-    progressValues.length === 0
-      ? null
-      : Math.round(
-          progressValues.reduce((sum, v) => sum + v, 0) / progressValues.length,
-        );
-
-  const completedThisMonth = projects.filter(
-    (p) =>
-      p.completedAt &&
-      p.completedAt.getFullYear() === now.getFullYear() &&
-      p.completedAt.getMonth() === now.getMonth(),
-  ).length;
+  const progress = unfinished.map((p) => p.progress).filter((v) => v !== null);
+  const month = businessDateString(now).slice(0, 7);
 
   return {
-    active,
-    atRisk,
-    blocked,
+    active: projects.filter((p) => p.status === "in_progress").length,
+    atRisk: unfinished.filter((p) => p.health !== "on_track").length,
+    blocked: risks.filter((r) => r.kind === "blocker" && r.status !== "resolved").length,
     overdueTasks,
     dueThisWeek,
-    avgProgress,
-    completedThisMonth,
+    avgProgress: progress.length ? Math.round(progress.reduce((sum, v) => sum + v, 0) / progress.length) : null,
+    completedThisMonth: projects.filter(
+      (p) => p.completedAt && businessDateString(p.completedAt).slice(0, 7) === month,
+    ).length,
   };
 }

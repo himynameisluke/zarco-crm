@@ -9,10 +9,13 @@ import {
   contracts,
   deals,
   organizations,
-  quoteLineItems,
   quotes,
   tasks,
 } from "@/lib/db/schema";
+import { contactName } from "@/lib/crm/names";
+import { getQuote } from "@/lib/quotes/queries";
+import { quoteLink } from "@/lib/quotes/send";
+import { deleteQuote, markQuoteSent } from "@/lib/quotes/writes";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
 import { entityInWorkspace } from "../scope";
@@ -256,7 +259,7 @@ export function registerHighStakesTools(server: McpServer) {
   server.registerTool(
     "delete_quote",
     {
-      description: `Permanently delete a quote and its line items. ${CONFIRM_REQUIRED_NOTE} Deleting a sent/accepted quote also kills its public /q/[token] page and PDF. The deal keeps its timeline history. Unblocks delete_deal / delete_organization when they refuse with has_quotes.`,
+      description: `Permanently delete a quote and its line items. ${CONFIRM_REQUIRED_NOTE} Deleting a sent quote also kills its public /q/[token] page and PDF. An accepted quote cannot be deleted. The deal keeps its timeline history. Unblocks delete_deal / delete_organization when they refuse with has_quotes.`,
       inputSchema: {
         id: z.string().uuid(),
         confirm: z.boolean(),
@@ -271,50 +274,12 @@ export function registerHighStakesTools(server: McpServer) {
           message: "Refusing destructive delete without explicit confirm=true",
         });
       }
-      const [target] = await db
-        .select({
-          quoteNumber: quotes.quoteNumber,
-          status: quotes.status,
-          dealId: quotes.dealId,
-          totalPence: quotes.totalPence,
-          currency: quotes.currency,
-        })
-        .from(quotes)
-        .where(and(eq(quotes.id, id), eq(quotes.workspaceId, workspaceId)))
-        .limit(1);
-      if (!target) {
-        return textResult({ error: "not_found", id });
+      const result = await deleteQuote({ workspaceId, userId, via: "mcp" }, id);
+      if ("error" in result) {
+        return textResult({ error: "not_deleted", id, message: result.error });
       }
-      // Line items cascade via FK, but delete explicitly so the pair commits
-      // or rolls back together regardless of FK config drift.
-      await db.transaction(async (tx) => {
-        await tx
-          .delete(quoteLineItems)
-          .where(
-            and(
-              eq(quoteLineItems.quoteId, id),
-              eq(quoteLineItems.workspaceId, workspaceId),
-            ),
-          );
-        await tx
-          .delete(quotes)
-          .where(and(eq(quotes.id, id), eq(quotes.workspaceId, workspaceId)));
-      });
-      // The deal outlives its quote — record the deletion on its timeline.
-      await auditMcpWrite({
-        workspaceId,
-        type: "note",
-        subjectType: "deal",
-        subjectId: target.dealId,
-        subject: `Deleted quote ${target.quoteNumber}`,
-        body: `Was ${target.status} · total ${(target.totalPence / 100).toFixed(2)} ${target.currency}`,
-        userId,
-        metadata: { quoteId: id, quoteNumber: target.quoteNumber },
-      });
-      return textResult({
-        deleted: { id, quoteNumber: target.quoteNumber, status: target.status },
-        by: userId,
-      });
+      const { quoteNumber, status } = result.quote;
+      return textResult({ deleted: { id, quoteNumber, status }, by: userId });
     },
   );
 
@@ -442,7 +407,7 @@ export function registerHighStakesTools(server: McpServer) {
   server.registerTool(
     "send_quote",
     {
-      description: `Send a quote to its recipient and transition status to 'sent'. ${SEND_REQUIRED_NOTE}`,
+      description: `Mark a draft quote as sent, which makes its public link work, and return the link. It does not email anybody. ${SEND_REQUIRED_NOTE}`,
       inputSchema: {
         quoteId: z.string().uuid(),
         confirm: z.boolean(),
@@ -459,57 +424,21 @@ export function registerHighStakesTools(server: McpServer) {
         });
       }
 
-      const [quote] = await db
-        .select({
-          id: quotes.id,
-          quoteNumber: quotes.quoteNumber,
-          status: quotes.status,
-          totalPence: quotes.totalPence,
-          currency: quotes.currency,
-          dealId: quotes.dealId,
-        })
-        .from(quotes)
-        .where(and(eq(quotes.id, quoteId), eq(quotes.workspaceId, workspaceId)))
-        .limit(1);
-
-      if (!quote) {
-        return textResult({ error: "not_found", id: quoteId });
+      const found = await getQuote(workspaceId, quoteId);
+      if (!found) return textResult({ error: "not_found", id: quoteId });
+      const contact = found.contact?.id ? found.contact : null;
+      const result = await markQuoteSent({ workspaceId, userId, via: "mcp" }, quoteId, {
+        name: contact ? contactName(contact) : null,
+        email: contact?.email ?? null,
+      });
+      if ("error" in result) {
+        return textResult({ error: "invalid_state", message: result.error });
       }
-      if (quote.status !== "draft") {
-        return textResult({
-          error: "invalid_state",
-          message: `Quote is already ${quote.status}; can only send drafts`,
-        });
-      }
-
-      await db
-        .update(quotes)
-        .set({ status: "sent", sentAt: new Date(), updatedAt: new Date() })
-        .where(and(eq(quotes.id, quoteId), eq(quotes.workspaceId, workspaceId)));
-
-      if (quote.dealId) {
-        await auditMcpWrite({
-          workspaceId,
-          type: "quote_sent",
-          subjectType: "deal",
-          subjectId: quote.dealId,
-          subject: `Sent quote ${quote.quoteNumber}`,
-          body: `Total ${quote.totalPence / 100} ${quote.currency} — stub: status transitioned but no email actually delivered (Resend not wired)`,
-          userId,
-          metadata: {
-            quoteId,
-            quoteNumber: quote.quoteNumber,
-            totalPence: quote.totalPence,
-            stubbed: true,
-          },
-        });
-      }
-
       return textResult({
-        stubbed: true,
         message:
-          "Quote marked as sent. Real email delivery ships once Resend is wired — for now copy the public link from /quotes/[id] and paste into Outlook.",
-        quote: { id: quoteId, quoteNumber: quote.quoteNumber },
+          "The quote is marked as sent and its link works. Nobody has been emailed: give the user the link to send, or ask them to use Send by email on the quote's page.",
+        link: quoteLink(result.quote.publicToken),
+        quote: { id: quoteId, quoteNumber: result.quote.quoteNumber },
       });
     },
   );

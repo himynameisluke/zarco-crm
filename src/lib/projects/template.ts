@@ -1,10 +1,8 @@
-// Template expansion — pure core, no db import. Turns a template's flat
-// item list (project_template_items) into the concrete phases/milestones/
-// tasks a new project starts with. Dates resolve from the project's start
-// date + each item's offsetDays. Phase assignment for milestones/tasks is
-// by NAME match against the template's own phase items (phases don't have
-// real row ids yet at expansion time — the io-shell resolves phaseName to
-// a phaseId only after inserting the phase rows, inside its transaction).
+// Turns a template's items into the phases, milestones and tasks a new project
+// starts with. Milestones and tasks name their phase, because the phases have
+// no ids until they are saved. No database here.
+
+import { addDays } from "@/lib/dates/days";
 
 export type TemplateItemKind = "phase" | "milestone" | "task";
 
@@ -13,96 +11,55 @@ export type TemplateItemInput = {
   name: string;
   description: string | null;
   phaseName: string | null;
+  /** Days after the project starts. */
   offsetDays: number | null;
   sortOrder: number;
 };
 
-export type TemplateInput = {
-  id: string;
-  name: string;
-};
-
-export type ExpandedPhase = {
-  name: string;
-  sortOrder: number;
-};
-
-export type ExpandedMilestone = {
+export type ExpandedPhase = { name: string; sortOrder: number };
+export type ExpandedWork = {
   name: string;
   description: string | null;
-  dueDate: Date | null;
-  /** Matched against ExpandedPhase.name by the io-shell after phase insert. */
+  /** YYYY-MM-DD */
+  due: string | null;
   phaseName: string | null;
   sortOrder: number;
 };
+export type ExpandedTemplate = { phases: ExpandedPhase[]; milestones: ExpandedWork[]; tasks: ExpandedWork[] };
 
-export type ExpandedTask = {
-  title: string;
-  description: string | null;
-  dueAt: Date | null;
-  phaseName: string | null;
-  sortOrder: number;
-};
-
-export type ExpandedTemplate = {
-  phases: ExpandedPhase[];
-  milestones: ExpandedMilestone[];
-  tasks: ExpandedTask[];
-};
-
-export type ExpandTemplateOptions = {
-  startDate: Date;
-};
-
-function resolveDate(startDate: Date, offsetDays: number | null): Date | null {
-  if (offsetDays == null) return null;
-  const d = new Date(startDate);
-  d.setDate(d.getDate() + offsetDays);
-  return d;
+/** `startDate` is YYYY-MM-DD. */
+export function expandTemplate(items: TemplateItemInput[], startDate: string): ExpandedTemplate {
+  const inOrder = (kind: TemplateItemKind) =>
+    items.filter((i) => i.kind === kind).sort((a, b) => a.sortOrder - b.sortOrder);
+  const work = (item: TemplateItemInput): ExpandedWork => ({
+    name: item.name,
+    description: item.description,
+    due: item.offsetDays === null ? null : addDays(startDate, item.offsetDays),
+    phaseName: item.phaseName,
+    sortOrder: item.sortOrder,
+  });
+  return {
+    phases: inOrder("phase").map(({ name, sortOrder }) => ({ name, sortOrder })),
+    milestones: inOrder("milestone").map(work),
+    tasks: inOrder("task").map(work),
+  };
 }
 
-// Array.prototype.sort is a stable sort in every JS engine we run on
-// (spec-guaranteed since ES2019) — ties keep their original relative order,
-// which matters since template items sharing a sortOrder should still come
-// out in authoring order.
-function byOrder<T extends { sortOrder: number }>(items: T[]): T[] {
-  return [...items].sort((a, b) => a.sortOrder - b.sortOrder);
+/** The day the last of a template's work is due, or null if none of it has a day. */
+export function lastDay(items: Pick<TemplateItemInput, "offsetDays">[], startDate: string): string | null {
+  const offsets = items.map((i) => i.offsetDays).filter((d) => d !== null);
+  return offsets.length ? addDays(startDate, Math.max(...offsets)) : null;
 }
 
 /**
- * `template` is accepted (not just `items`) so callers can pass the whole
- * row without destructuring — it isn't consulted by the expansion logic
- * itself today, which only needs offsetDays/phaseName off each item.
+ * A template's milestones and tasks in the order its editor shows them. The
+ * built-in templates count from 0 again in every phase, so theirs go by phase
+ * first. Once a template is saved in the editor, its numbers never repeat.
  */
-export function expandTemplate(
-  _template: TemplateInput,
-  items: TemplateItemInput[],
-  { startDate }: ExpandTemplateOptions,
-): ExpandedTemplate {
-  const phaseItems = byOrder(items.filter((i) => i.kind === "phase"));
-  const milestoneItems = byOrder(items.filter((i) => i.kind === "milestone"));
-  const taskItems = byOrder(items.filter((i) => i.kind === "task"));
-
-  const phases: ExpandedPhase[] = phaseItems.map((p) => ({
-    name: p.name,
-    sortOrder: p.sortOrder,
-  }));
-
-  const milestones: ExpandedMilestone[] = milestoneItems.map((m) => ({
-    name: m.name,
-    description: m.description,
-    dueDate: resolveDate(startDate, m.offsetDays),
-    phaseName: m.phaseName,
-    sortOrder: m.sortOrder,
-  }));
-
-  const tasks: ExpandedTask[] = taskItems.map((t) => ({
-    title: t.name,
-    description: t.description,
-    dueAt: resolveDate(startDate, t.offsetDays),
-    phaseName: t.phaseName,
-    sortOrder: t.sortOrder,
-  }));
-
-  return { phases, milestones, tasks };
+export function workInOrder<T extends TemplateItemInput>(items: T[]): T[] {
+  const phases = items.filter((item) => item.kind === "phase").map((item) => item.name);
+  const work = items.filter((item) => item.kind !== "phase");
+  const countedByPhase = new Set(work.map((item) => `${item.kind} ${item.sortOrder}`)).size < work.length;
+  const phaseAt = (item: T) => (countedByPhase ? phases.indexOf(item.phaseName ?? "") : 0);
+  return work.toSorted((a, b) => phaseAt(a) - phaseAt(b) || a.sortOrder - b.sortOrder);
 }

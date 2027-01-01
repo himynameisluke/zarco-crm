@@ -136,17 +136,6 @@ export const PROJECT_RISK_LIKELIHOOD_LABELS: Record<ProjectRiskLikelihoodValue, 
   high: "High",
 };
 
-export const PROJECT_RISK_STATUSES = ["open", "monitoring", "resolved"] as const;
-export type ProjectRiskStatusValue = (typeof PROJECT_RISK_STATUSES)[number];
-export const PROJECT_RISK_STATUS_LABELS: Record<ProjectRiskStatusValue, string> = {
-  open: "Open",
-  monitoring: "Monitoring",
-  resolved: "Resolved",
-};
-
-export const PROJECT_TEMPLATE_ITEM_KINDS = ["phase", "milestone", "task"] as const;
-export type ProjectTemplateItemKindValue = (typeof PROJECT_TEMPLATE_ITEM_KINDS)[number];
-
 // Fallback default phase sequence — mirrors project_settings.defaultPhases'
 // DB default (schema.ts) so a workspace with no settings row yet (or one
 // created before this feature) still gets a sensible board. Kept as a
@@ -162,3 +151,19 @@ export const DEFAULT_PROJECT_PHASES = [
   "Go-Live",
   "Hypercare",
 ] as const;
+
+export const PROJECT_LINK_KINDS = ["doc", "repo", "deployment", "drive", "meeting", "other"] as const;
+export const PROJECT_LINK_KIND_LABELS: Record<(typeof PROJECT_LINK_KINDS)[number], string> = {
+  doc: "Document",
+  repo: "Repository",
+  deployment: "Deployment",
+  drive: "Drive",
+  meeting: "Meeting",
+  other: "Other",
+};
+
+export type Option = { value: string; label: string };
+
+/** A set of labels as the options of a dropdown. */
+export const optionsOf = (labels: Record<string, string>): Option[] =>
+  Object.entries(labels).map(([value, label]) => ({ value, label }));

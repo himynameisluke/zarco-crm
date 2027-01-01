@@ -1,132 +1,86 @@
-import { expect, test } from "vitest";
-import { expandTemplate, type TemplateItemInput } from "./template";
+import { describe, expect, it } from "vitest";
 
-const TEMPLATE = { id: "t1", name: "Test Template" };
-const START = new Date("2026-08-03T00:00:00Z");
+import { expandTemplate, lastDay, workInOrder, type TemplateItemInput } from "./template";
 
-function item(overrides: Partial<TemplateItemInput>): TemplateItemInput {
-  return {
-    kind: "task",
-    name: "item",
-    description: null,
-    phaseName: null,
-    offsetDays: null,
-    sortOrder: 0,
-    ...overrides,
-  };
-}
+const START = "2026-08-03";
 
-test("empty item list expands to empty phases/milestones/tasks", () => {
-  const r = expandTemplate(TEMPLATE, [], { startDate: START });
-  expect(r).toEqual({ phases: [], milestones: [], tasks: [] });
+const item = (overrides: Partial<TemplateItemInput>): TemplateItemInput => ({
+  kind: "task",
+  name: "item",
+  description: null,
+  phaseName: null,
+  offsetDays: null,
+  sortOrder: 0,
+  ...overrides,
 });
 
-test("phases carry through name + sortOrder, sorted", () => {
-  const items = [
-    item({ kind: "phase", name: "Build", sortOrder: 2 }),
-    item({ kind: "phase", name: "Discovery", sortOrder: 0 }),
-    item({ kind: "phase", name: "Design", sortOrder: 1 }),
-  ];
-  const r = expandTemplate(TEMPLATE, items, { startDate: START });
-  expect(r.phases.map((p) => p.name)).toEqual(["Discovery", "Design", "Build"]);
-});
+describe("expandTemplate", () => {
+  it("gives nothing for a template with nothing in it", () => {
+    expect(expandTemplate([], START)).toEqual({ phases: [], milestones: [], tasks: [] });
+  });
 
-test("milestone due date resolves from startDate + offsetDays", () => {
-  const items = [
-    item({ kind: "milestone", name: "Kickoff", offsetDays: 5, sortOrder: 0 }),
-  ];
-  const r = expandTemplate(TEMPLATE, items, { startDate: START });
-  expect(r.milestones[0].dueDate).toEqual(new Date("2026-08-08T00:00:00Z"));
-});
+  it("puts each kind in its own order", () => {
+    const result = expandTemplate(
+      [
+        item({ kind: "phase", name: "Build", sortOrder: 2 }),
+        item({ kind: "task", name: "First task" }),
+        item({ kind: "phase", name: "Discovery", sortOrder: 0 }),
+        item({ kind: "milestone", name: "Kick-off" }),
+        item({ kind: "phase", name: "Design", sortOrder: 1 }),
+        item({ kind: "task", name: "Second task" }),
+      ],
+      START,
+    );
+    expect(result.phases.map((p) => p.name)).toEqual(["Discovery", "Design", "Build"]);
+    expect(result.tasks.map((t) => t.name)).toEqual(["First task", "Second task"]);
+    expect(result.milestones.map((m) => m.name)).toEqual(["Kick-off"]);
+  });
 
-test("a null offsetDays resolves to a null due date, not startDate itself", () => {
-  const items = [
-    item({ kind: "milestone", name: "No date", offsetDays: null, sortOrder: 0 }),
-    item({ kind: "task", name: "No due", offsetDays: null, sortOrder: 0 }),
-  ];
-  const r = expandTemplate(TEMPLATE, items, { startDate: START });
-  expect(r.milestones[0].dueDate).toBeNull();
-  expect(r.tasks[0].dueAt).toBeNull();
-});
+  it("counts days from the start", () => {
+    const due = (offsetDays: number | null, start = START) =>
+      expandTemplate([item({ offsetDays })], start).tasks[0].due;
+    expect(due(5)).toBe("2026-08-08");
+    expect(due(0)).toBe(START);
+    expect(due(-2)).toBe("2026-08-01");
+    expect(due(null)).toBeNull();
+    // Across the night the clocks go back.
+    expect(due(2, "2026-10-24")).toBe("2026-10-26");
+  });
 
-test("offsetDays of 0 resolves to exactly the start date (not treated as null)", () => {
-  const items = [
-    item({ kind: "task", name: "Day one", offsetDays: 0, sortOrder: 0 }),
-  ];
-  const r = expandTemplate(TEMPLATE, items, { startDate: START });
-  expect(r.tasks[0].dueAt).toEqual(START);
-});
-
-test("negative offsetDays resolve to a date before the start date", () => {
-  const items = [
-    item({ kind: "task", name: "Prep", offsetDays: -2, sortOrder: 0 }),
-  ];
-  const r = expandTemplate(TEMPLATE, items, { startDate: START });
-  expect(r.tasks[0].dueAt).toEqual(new Date("2026-08-01T00:00:00Z"));
-});
-
-test("tasks map name -> title and keep phaseName for later resolution", () => {
-  const items = [
-    item({
-      kind: "task",
-      name: "Audit CRM data",
-      description: "Check dedupe + field mapping",
-      phaseName: "Discovery",
-      offsetDays: 3,
-      sortOrder: 1,
-    }),
-  ];
-  const r = expandTemplate(TEMPLATE, items, { startDate: START });
-  expect(r.tasks[0]).toEqual({
-    title: "Audit CRM data",
-    description: "Check dedupe + field mapping",
-    dueAt: new Date("2026-08-06T00:00:00Z"),
-    phaseName: "Discovery",
-    sortOrder: 1,
+  it("keeps the phase each task names", () => {
+    const [task] = expandTemplate([item({ phaseName: "Discovery", description: "Check fields" })], START).tasks;
+    expect(task).toMatchObject({ phaseName: "Discovery", description: "Check fields" });
   });
 });
 
-test("kinds are partitioned independently — sortOrder ties within a kind are stable", () => {
-  const items = [
-    item({ kind: "task", name: "Task A", sortOrder: 0 }),
-    item({ kind: "milestone", name: "Milestone A", sortOrder: 0 }),
-    item({ kind: "task", name: "Task B", sortOrder: 0 }),
-  ];
-  const r = expandTemplate(TEMPLATE, items, { startDate: START });
-  expect(r.tasks.map((t) => t.title)).toEqual(["Task A", "Task B"]);
-  expect(r.milestones.map((m) => m.name)).toEqual(["Milestone A"]);
+describe("lastDay", () => {
+  it("is the day the latest work is due", () => {
+    expect(lastDay([{ offsetDays: 3 }, { offsetDays: 40 }, { offsetDays: null }], START)).toBe("2026-09-12");
+    expect(lastDay([{ offsetDays: null }], START)).toBeNull();
+    expect(lastDay([], START)).toBeNull();
+  });
 });
 
-test("a realistic mixed template expands all three kinds correctly", () => {
-  const items: TemplateItemInput[] = [
-    item({ kind: "phase", name: "Discovery", sortOrder: 0 }),
-    item({ kind: "phase", name: "Build", sortOrder: 1 }),
-    item({
-      kind: "milestone",
-      name: "Discovery complete",
-      phaseName: "Discovery",
-      offsetDays: 7,
-      sortOrder: 0,
-    }),
-    item({
-      kind: "task",
-      name: "Stakeholder interviews",
-      phaseName: "Discovery",
-      offsetDays: 2,
-      sortOrder: 0,
-    }),
-    item({
-      kind: "task",
-      name: "Environment setup",
-      phaseName: "Build",
-      offsetDays: 10,
-      sortOrder: 1,
-    }),
-  ];
-  const r = expandTemplate(TEMPLATE, items, { startDate: START });
-  expect(r.phases).toHaveLength(2);
-  expect(r.milestones).toHaveLength(1);
-  expect(r.tasks).toHaveLength(2);
-  expect(r.milestones[0].phaseName).toBe("Discovery");
-  expect(r.tasks[1].phaseName).toBe("Build");
+describe("workInOrder", () => {
+  const phases = [item({ kind: "phase", name: "Plan" }), item({ kind: "phase", name: "Do", sortOrder: 1 })];
+  const order = (...work: Partial<TemplateItemInput>[]) =>
+    workInOrder([...phases, ...work.map(item)]).map((i) => i.name);
+
+  it("goes by phase while the numbers start again in each", () => {
+    expect(
+      order(
+        { name: "do 2", phaseName: "Do", sortOrder: 1 },
+        { name: "do 1", phaseName: "Do", sortOrder: 0 },
+        { name: "plan 2", phaseName: "Plan", sortOrder: 1 },
+        { name: "plan 1", phaseName: "Plan", sortOrder: 0 },
+      ),
+    ).toEqual(["plan 1", "plan 2", "do 1", "do 2"]);
+  });
+
+  it("goes by the numbers alone once the editor has given them out", () => {
+    expect(
+      order({ name: "second", phaseName: "Plan", sortOrder: 3 }, { name: "first", phaseName: "Do", sortOrder: 2 }),
+    ).toEqual(["first", "second"]);
+    expect(order()).toEqual([]);
+  });
 });
