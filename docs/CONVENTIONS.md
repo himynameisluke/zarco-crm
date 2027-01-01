@@ -67,3 +67,5 @@ Code comments say why, not what, in the same plain English.
 `scripts/dev/setup.sh` makes a database, `scripts/dev/seed.mjs` fills it, and `scripts/dev/auth-server.mjs` stands in for Supabase Auth. Sign in as `alex@zarco.test`, `sam@zarco.test` or `priya@zarco.test` with `password123`.
 
 Before you commit: `pnpm exec tsc --noEmit`, `pnpm lint`, `pnpm test`, and use the page in a browser at 1440px and 390px.
+
+After adding a page, a route or a server action, run `node --env-file=.env.local scripts/dev/check-access.mjs http://localhost:3000`. It asks for everything in `src/app` with no session, from another workspace and as a member, and says what answered that should not have.

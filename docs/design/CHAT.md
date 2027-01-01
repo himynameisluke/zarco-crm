@@ -124,7 +124,7 @@ Scope: the design system is a visual style reference only. Its guide may describ
 
     Explore it quickly to find relevant UI kits (e.g. mocks of existing products you can copy and fork)
 
-Full system at `/projects/019df9c0-ec67-73ca-a15b-e578baa34339/`. Its guide is reproduced below so you don't need to fetch it:
+Full system at `/projects/design-system/`. Its guide is reproduced below so you don't need to fetch it:
 
 <design-system-guide>
 # Zarco Design System
@@ -411,13 +411,13 @@ Yes, extensively — see the glyph table above. The `◦`, `§`, `·`, `▸`, `�
 
 </design-system-guide>
 
-CSS tokens: the guide may describe tokens in prose, but the exact `--*` names are defined in the design system's stylesheet(s) (`/projects/019df9c0-ec67-73ca-a15b-e578baa34339/colors_and_type.css`, `/projects/019df9c0-ec67-73ca-a15b-e578baa34339/preview/card.css`, `/projects/019df9c0-ec67-73ca-a15b-e578baa34339/slides/slides.css`, `/projects/019df9c0-ec67-73ca-a15b-e578baa34339/ui_kits/website/styles.css`). The 59 custom properties it defines are:
+CSS tokens: the guide may describe tokens in prose, but the exact `--*` names are defined in the design system's stylesheet(s) (`/projects/design-system/colors_and_type.css`, `/projects/design-system/preview/card.css`, `/projects/design-system/slides/slides.css`, `/projects/design-system/ui_kits/website/styles.css`). The 59 custom properties it defines are:
 
 --accent-tint, --amber, --amber-soft, --bg, --bg-2, --bg-3, --bloom-cool, --bloom-warm, --cyan, --frame-cmp, --frame-cv, --fs-body, --fs-body-lg, --fs-body-sm, --fs-card, --fs-display, --fs-eyebrow, --fs-label, --fs-section, --fs-section-sm, --headline-grad-1, --headline-grad-2, --hero-pad-bot, --hero-pad-top, --ink, --ink-2, --ink-3, --ink-4, --line, --line-strong, --mobile-nav-bg, --mono, --nav-bg, --nav-bg-scrolled, --r-2xl, --r-lg, --r-md, --r-pill, --r-sm, --r-xl, --ring-grad-1, --ring-grad-2, --sans, --section-pad, --serif, --shadow-btn, --shadow-drop, --shadow-glow, --shadow-inset-hi, --shadow-nav, --shadow-ring, --shell-max, --shell-pad, --size, --surface-1, --surface-2, --surface-3, --surface-4, --thickness
 
 Only use `var(--*)` names from that list. Never guess a token name — an unresolved `var()` silently falls back to the browser default.
 
-For assets and UI kits beyond the guide: `read_file("/projects/019df9c0-ec67-73ca-a15b-e578baa34339/<path>")` and `copy_files` to bring them into the current project.
+For assets and UI kits beyond the guide: `read_file("/projects/design-system/<path>")` and `copy_files` to bring them into the current project.
 </attached-skill>
 
 ## Assistant

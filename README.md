@@ -29,27 +29,27 @@ Custom CRM for Zarco. Built on Next.js 16 (App Router) + Supabase + Drizzle, hos
    pnpm db:migrate    # apply to Supabase
    ```
 
-5. **Apply RLS policies** — paste [supabase/policies.sql](supabase/policies.sql) into the Supabase SQL editor and run it. This locks down every table to authenticated users only.
+5. **Configure Supabase Auth** in the Supabase dashboard:
+   - Authentication, Sign In / Providers: keep Email on, and switch "Allow new users to sign up" off
+   - Authentication, URL Configuration: add `http://localhost:3000/auth/callback` to the redirect URLs
+   - Authentication, Users: add yourself, with a password
 
-6. **Configure Supabase Auth** — in the Supabase dashboard:
-   - Authentication → Providers → enable Email (magic link)
-   - Authentication → URL Configuration → set Site URL to `http://localhost:3000` for dev (and your Vercel URL once deployed)
-   - Authentication → URL Configuration → add `http://localhost:3000/auth/callback` to Redirect URLs
-
-7. **Start the dev server**
+6. **Start the dev server**
 
    ```sh
    pnpm dev
    ```
 
-   Visit <http://localhost:3000> → you'll be redirected to `/login` → enter your email → click the magic link → you're in the app.
+   Visit <http://localhost:3000>, sign in, and name the workspace. Invite the others from Settings, Team.
+
+To work without Supabase, use the local stand-ins in [scripts/dev](scripts/dev). [docs/SETUP.md](docs/SETUP.md) says how to put it live.
 
 ## Stack
 
 - **Framework:** Next.js 16 (App Router, React Server Components, Turbopack)
 - **Database:** Supabase Postgres
 - **ORM:** Drizzle
-- **Auth:** Supabase Auth (email/password, magic links)
+- **Auth:** Supabase Auth (email and password, by invite)
 - **UI:** Tailwind 4 + shadcn/ui (base-nova preset)
 - **Hosting:** Vercel
 
@@ -63,7 +63,7 @@ src/
   lib/
     db/             Drizzle schema + client
     supabase/       Supabase clients (server, client, middleware)
-  middleware.ts     Refreshes Supabase auth on every request
+  proxy.ts          Refreshes the session and sets the security headers
 drizzle/            Generated SQL migrations (committed)
 ```
 

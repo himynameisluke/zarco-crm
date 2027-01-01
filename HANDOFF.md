@@ -26,8 +26,7 @@
 > silently on Node 25 — the known flakiness). Apply with
 > `cd ~/zarco-crm-projects && pnpm db:migrate`, or hand-apply the file via a
 > postgres.js script + record `(hash, journal-when)` in
-> `drizzle.__drizzle_migrations`. Live `projects` has ZERO rows so the
-> in-file backfill is a no-op. `supabase/policies.sql` gained policies for
+> `drizzle.__drizzle_migrations`. `supabase/policies.sql` gained policies for
 > the 7 new tables — apply alongside. **Do NOT merge this branch to main
 > before the migration is applied** — prod auto-deploys and the rebuilt
 > /projects pages query the new columns.
@@ -41,7 +40,7 @@
 
 **Date:** 2026-07-08 (end of a long 2026-07-07→08 session)
 **Branch:** `main`, all work pushed. Working tree clean (except `.claude/`).
-**Prod:** https://zarco-crm.vercel.app — pushing to `main` auto-deploys via Vercel.
+**Prod:** pushing to `main` auto-deploys via Vercel.
 **Posture:** INTERNAL-ONLY tool for Zarco (not sold to customers). Solo/small, retainer-heavy consultancy. The CRM is agent-operated via its `/mcp` server (the connected "Zarco CRM" MCP tool family IS this app).
 
 ---
@@ -59,10 +58,6 @@ Everything below is **shipped, deployed, and verified live**. There is no half-f
 ---
 
 ## What shipped this session (all on `main`, deployed, verified)
-
-**Security** (`docs/audit-2026-07-07.md` has the detail; recalibrated to defense-in-depth given internal-only, but all fixed):
-- MCP tools workspace-scoped (was cross-tenant read/write/delete via any token).
-- Web-layer holes closed: OAuth-client IDOR (`revokeOAuthClient` now scoped to caller), web-action FK injection (all FKs validated via `entityInWorkspace`), quote public-token gating (drafts hidden on viewer+PDF, `validUntil` enforced/auto-expire, internal PDF workspace-scoped).
 
 **Correctness:**
 - Atomic per-workspace quote numbers (`src/lib/quotes/number.ts` + `workspaces.quote_counter`) — killed the count(*)+1 collision-after-delete bug.
@@ -84,8 +79,6 @@ Everything below is **shipped, deployed, and verified live**. There is no half-f
 - `0005` — contracts table + `deals.lost_reason`/`stage_changed_at` + `workspaces.quote_counter`.
 - `0006` — `quote_number` now unique PER-workspace (was global).
 
-**Non-issue investigated + closed:** the "Console lost the real pipeline" alarm was a **misdiagnosis** — the Console MCP token (same user as everything) correctly binds to the real "Zarco" workspace and sees CyberSmart £425k etc. The deals it "lost" were **Demo-workspace seed fixtures** (Meridian £22k / Bellweather £18k / Silverkiln £6.5k). Scoping is working as intended. No fix; re-run the paused Sales mission against the real workspace.
-
 ---
 
 ## Next work (roadmap, ranked by leverage for Zarco)
@@ -93,9 +86,9 @@ Everything below is **shipped, deployed, and verified live**. There is no half-f
 1. **Automatic data capture — highest leverage.** Everything is manual entry today, so the CRM decays and starves the agents of current data. Scaffolding already exists (Integrations page has Outlook + Granola cards; inbox-triage flow is built and waiting):
    - **Email sync (Microsoft Graph)** → threads into the activity timeline, unrouted mail into the inbox.
    - **Meeting transcripts (Granola webhook → inbox)** — inbox already has a sample-transcript flow; only the real webhook is missing.
-2. **Resend + suppression/unsubscribe.** Campaigns/quotes/`send_email` are all stubbed. Wiring Resend unlocks real outbound — but there is NO suppression/unsubscribe list and you mail real prospects, so **UK GDPR/PECR requires it first**. Ship as one unit.
+2. **Resend + suppression/unsubscribe.** Wire Resend and the unsubscribe list together: **UK GDPR/PECR requires both**.
 3. **Lead source + lifecycle fields on contacts.** No attribution today. Cheap schema+form change; feeds the new /reports page ("where do clients come from").
-4. **Table-stakes:** CSV import (export exists), duplicate detection, **Projects MCP tools** (agents can't touch projects), infra hardening (MCP `REDIS_URL`/`KV_URL` session store — in-memory on Vercel today; DB pool `max:10`/no-timeouts — Supabase pooler risk), kanban drag-drop, task priority/reminders, custom fields, RFC 7009 token revoke + OAuth rate limiting, MCP per-request workspace selection.
+4. **Table-stakes:** CSV import (export exists), duplicate detection, **Projects MCP tools** (agents can't touch projects), kanban drag-drop, task priority/reminders, custom fields, MCP per-request workspace selection.
 
 Reporting follow-ups noted in its spec: NRR omitted (needs a revenue-history snapshot); the /reports empty-state keys on deal-count (a contracts-but-no-deals workspace would hide the recurring card); lost reasons are keyword-normalised free text (a fixed dropdown at mark-lost would make them exact).
 
@@ -103,7 +96,7 @@ Reporting follow-ups noted in its spec: NRR omitted (needs a revenue-history sna
 
 ## Standing gotchas (READ before coding)
 
-- **RLS is bypassed** (Drizzle connects as the Postgres role) → **app-layer `workspaceId` filtering is the ONLY tenant boundary.** Every query scopes by workspace; every user-supplied FK goes through `entityInWorkspace` (`src/lib/mcp/scope.ts`, used by web actions too).
+- **Filter by `workspaceId` in the app.** Every query scopes by workspace; every user-supplied FK goes through `entityInWorkspace` (`src/lib/mcp/scope.ts`, used by web actions too).
 - **Route handlers do NOT inherit the `(app)` layout's auth** — check auth + workspace inside every `route.ts` (see the export/PDF routes for the pattern).
 - **Write `deals.stage` ONLY via `stageTransitionValues`/`logStageChange`** (`src/lib/deals/stage.ts`) — never set the column directly, or you skip closeDate/lostReason/activity side effects.
 - **Quote numbers ONLY via `nextQuoteNumber`** (`src/lib/quotes/number.ts`); `quote_number` is unique per workspace.
@@ -113,7 +106,6 @@ Reporting follow-ups noted in its spec: NRR omitted (needs a revenue-history sna
 - **lucide `Eye` icon is broken** in the pinned version (no exports) — do not import it. `BarChart3` etc. are fine.
 - **`pnpm db:push` is flaky** (drizzle-kit/Node 25) — use `pnpm db:generate` then `pnpm db:migrate`. For hand-applied SQL, source `.env.local` and use a direct `postgres.js` script.
 - **ESLint CLI is broken in this environment** (a `@typescript-eslint` plugin version mismatch — `createRule is not a function`). Rely on `tsc --noEmit` + `pnpm build` as the gates; don't block on `eslint`.
-- **MCP binds to the user's primary (earliest-created) workspace** = "Zarco" (real). The "Demo workspace" is seed data. Per-request workspace selection is a backlog item, not a bug.
 
 ---
 
@@ -121,6 +113,6 @@ Reporting follow-ups noted in its spec: NRR omitted (needs a revenue-history sna
 
 - Stack: Next.js 16 (App Router, Turbopack) · Supabase Postgres · Drizzle · Tailwind 4 + shadcn (base-nova) · Vercel · pnpm. Node 25.
 - Verify: `pnpm test` (35 unit tests) · `node_modules/.bin/tsc --noEmit -p tsconfig.json` (slow, ~1–2 min — run once, don't parallel) · `pnpm build`.
-- DB: migrations in `drizzle/`; `.env.local` holds `DATABASE_URL`. Live is on Supabase (London / lhr1 to match Vercel functions).
+- DB: migrations in `drizzle/`; `.env.local` holds `DATABASE_URL`.
 - Auth: Supabase Auth (web) + full OAuth 2.1 server for MCP (`src/app/oauth/*`, `src/app/mcp/route.ts`).
 - Pushing to `main` auto-deploys. Deploys take ~2 min.
