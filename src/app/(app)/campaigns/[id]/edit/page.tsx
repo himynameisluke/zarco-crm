@@ -1,104 +1,54 @@
-import { notFound } from "next/navigation";
-import { and, desc, eq, sql } from "drizzle-orm";
-import { Megaphone } from "lucide-react";
+import type { Metadata } from "next";
+import { notFound, redirect } from "next/navigation";
 
-import { db } from "@/lib/db";
-import { contacts, emailCampaigns, emailSends, organizations } from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
-import { Topbar } from "@/components/nav/topbar";
 import { CampaignForm } from "@/components/campaigns/campaign-form";
-import { updateCampaign } from "../../actions";
+import { Page } from "@/components/kit/page";
+import { Topbar } from "@/components/nav/topbar";
+import { formVersion } from "@/lib/forms";
+import { idParam } from "@/lib/ids";
+import { campaignFormOptions } from "@/lib/marketing/campaign-form-data";
+import { getCampaign } from "@/lib/marketing/campaigns";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
 
-const DEFAULT_FROM = "hello@zarco.uk";
+export const metadata: Metadata = { title: "Edit campaign" };
 
-export default async function EditCampaignPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
-  await requireUser();
+export default async function EditCampaignPage({ params }: { params: Promise<{ id: string }> }) {
   const workspace = await requireCurrentWorkspace();
-  const { id } = await params;
-
-  const [campaign, orgRows, currentSendOrg] = await Promise.all([
-    db
-      .select()
-      .from(emailCampaigns)
-      .where(
-        and(
-          eq(emailCampaigns.id, id),
-          eq(emailCampaigns.workspaceId, workspace.id),
-        ),
-      )
-      .limit(1)
-      .then((r) => r[0]),
-    db
-      .select({
-        id: organizations.id,
-        name: organizations.name,
-        contactCount: sql<number>`count(${contacts.id})::int`,
-      })
-      .from(organizations)
-      .leftJoin(
-        contacts,
-        sql`${contacts.organizationId} = ${organizations.id} AND ${contacts.email} IS NOT NULL`,
-      )
-      .where(eq(organizations.workspaceId, workspace.id))
-      .groupBy(organizations.id)
-      .having(sql`count(${contacts.id}) > 0`)
-      .orderBy(desc(organizations.updatedAt))
-      .limit(200),
-    // Recover the previously-selected target org by looking at the existing
-    // queued recipient's contact → organizationId. Best-effort — if the
-    // campaign hasn't queued anyone yet this returns null and the form
-    // defaults to no selection.
-    db
-      .select({ organizationId: contacts.organizationId })
-      .from(emailSends)
-      .innerJoin(contacts, eq(emailSends.contactId, contacts.id))
-      .where(
-        and(
-          eq(emailSends.workspaceId, workspace.id),
-          eq(emailSends.campaignId, id),
-        ),
-      )
-      .limit(1)
-      .then((r) => r[0]?.organizationId ?? null),
-  ]);
-
-  if (!campaign) {
-    notFound();
-  }
-
+  const id = idParam((await params).id);
+  const campaign = await getCampaign(workspace.id, id);
+  if (!campaign) notFound();
+  // What has gone out cannot be changed, and what is scheduled goes back to a draft first.
+  if (campaign.status !== "draft") redirect(`/campaigns/${id}`);
+  const options = await campaignFormOptions(workspace.id, workspace.userId, campaign);
   return (
     <>
       <Topbar
         crumbs={[
-          { icon: Megaphone, label: "Campaigns" },
+          { label: "Campaigns", href: "/campaigns" },
           { label: campaign.name, href: `/campaigns/${id}` },
           { label: "Edit" },
         ]}
       />
-      <main className="screen flex-1 overflow-auto" style={{ minWidth: 0 }}>
-        <div className="mx-auto max-w-3xl p-4 lg:p-8">
-          <CampaignForm
-            action={updateCampaign.bind(null, id)}
-            defaultValues={{
-              name: campaign.name,
-              subject: campaign.subject,
-              bodyHtml: campaign.bodyHtml,
-              fromEmail: campaign.fromEmail,
-              fromName: campaign.fromName,
-              targetOrganizationId: currentSendOrg,
-            }}
-            organizationOptions={orgRows}
-            defaultFromEmail={DEFAULT_FROM}
-            submitLabel="Save changes"
-            cancelHref={`/campaigns/${id}`}
-          />
-        </div>
-      </main>
+      <Page width="narrow">
+        <CampaignForm
+          {...options}
+          campaignId={id}
+          version={formVersion(campaign.updatedAt)}
+          values={{
+            name: campaign.name,
+            listId: campaign.listId ?? "",
+            sender: campaign.transport === "mailbox" ? (campaign.mailboxId ?? "resend") : "resend",
+            fromEmail: campaign.transport === "mailbox" ? "" : campaign.fromEmail,
+            fromName: campaign.fromName ?? "",
+            replyTo: campaign.replyTo ?? "",
+            subject: campaign.subject,
+            previewText: campaign.previewText ?? "",
+            bodyHtml: campaign.bodyHtml,
+            trackOpens: campaign.trackOpens,
+            trackClicks: campaign.trackClicks,
+          }}
+        />
+      </Page>
     </>
   );
 }

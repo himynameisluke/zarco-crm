@@ -1,165 +1,138 @@
+import type { Metadata } from "next";
 import Link from "next/link";
-import { desc, eq, sql } from "drizzle-orm";
-import { Megaphone, MoreHorizontal, Plus } from "lucide-react";
+import { Megaphone, Plus } from "lucide-react";
 
-import { db } from "@/lib/db";
-import { emailCampaigns, emailSends } from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
-import { Topbar } from "@/components/nav/topbar";
+import { campaignTabs } from "@/components/campaigns/campaign-tabs";
 import { EmptyState } from "@/components/empty-state";
-import { RowActionsMenu } from "@/components/ui/row-actions-menu";
-import { formatRelative } from "@/lib/format";
-import {
-  CAMPAIGN_STATUS_CHIP,
-  CAMPAIGN_STATUS_LABELS,
-  type CampaignStatus,
-} from "./schema";
+import { SearchFilter, SelectFilter } from "@/components/kit/list-filters";
+import { Page, TableWrap } from "@/components/kit/page";
+import { Pagination, parsePage } from "@/components/kit/pagination";
+import { Pill } from "@/components/kit/pill";
+import { Topbar } from "@/components/nav/topbar";
+import { formatDateTime, formatRelative } from "@/lib/format";
+import { oneParam } from "@/lib/ids";
+import { CAMPAIGN_STATUSES, campaignStatus } from "@/lib/marketing/campaign-status";
+import { campaignCounts, listCampaigns } from "@/lib/marketing/campaigns";
+import { deliveredCount, percent } from "@/lib/marketing/figures";
+import { getResendConnection } from "@/lib/marketing/resend-settings";
+import { withQuery } from "@/lib/marketing/url";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
 
-export default async function CampaignsPage() {
-  await requireUser();
+export const metadata: Metadata = { title: "Campaigns" };
+
+const PAGE_SIZE = 25;
+
+type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
+
+export default async function CampaignsPage({ searchParams }: Props) {
   const workspace = await requireCurrentWorkspace();
-
-  const rows = await db
-    .select({
-      id: emailCampaigns.id,
-      name: emailCampaigns.name,
-      subject: emailCampaigns.subject,
-      status: emailCampaigns.status,
-      fromEmail: emailCampaigns.fromEmail,
-      sentAt: emailCampaigns.sentAt,
-      updatedAt: emailCampaigns.updatedAt,
-      recipientCount: sql<number>`count(${emailSends.id})::int`,
-    })
-    .from(emailCampaigns)
-    .leftJoin(emailSends, eq(emailSends.campaignId, emailCampaigns.id))
-    .where(eq(emailCampaigns.workspaceId, workspace.id))
-    .groupBy(emailCampaigns.id)
-    .orderBy(desc(emailCampaigns.updatedAt))
-    .limit(200);
-
-  const total = rows.length;
+  const params = await searchParams;
+  const q = oneParam(params.q)?.trim() ?? "";
+  const status = CAMPAIGN_STATUSES.find((s) => s.value === params.status)?.value;
+  const page = parsePage(params.page);
+  const [{ rows, total }, connection] = await Promise.all([
+    listCampaigns(workspace.id, { query: q, status, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }),
+    getResendConnection(workspace.id),
+  ]);
+  const figures = await campaignCounts(rows.map((r) => r.campaign.id));
+  const isFiltered = Boolean(q || status);
+  const add = (
+    <Link href="/campaigns/new" className="btn btn-primary">
+      <Plus size={15} aria-hidden />
+      New campaign
+    </Link>
+  );
 
   return (
     <>
       <Topbar
-        crumbs={[{ icon: Megaphone, label: "Campaigns" }]}
-        actions={
-          <Link href="/campaigns/new" className="btn btn-primary">
-            <Plus size={13} />
-            New campaign
-          </Link>
-        }
+        crumbs={[{ label: "Campaigns" }]}
+        tabs={campaignTabs("campaigns")}
+        actions={total > 0 || isFiltered ? add : null}
       />
-
-      <main className="screen flex flex-1 flex-col" style={{ minWidth: 0 }}>
-        <div style={{ flex: 1, overflow: "auto" }}>
-          {rows.length === 0 ? (
-            <div style={{ padding: 32 }}>
-              <EmptyState
-                icon={Megaphone}
-                title="No campaigns yet"
-                description="Build your first outbound. Pick a target org, write the body, save as draft. Email delivery ships once you wire Resend."
-                action={
-                  <Link href="/campaigns/new" className="btn btn-primary">
-                    <Plus size={13} />
-                    New campaign
-                  </Link>
-                }
-              />
-            </div>
-          ) : (
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th style={{ width: 280 }}>Name</th>
-                  <th>Subject</th>
-                  <th style={{ width: 110 }}>Status</th>
-                  <th style={{ width: 100, textAlign: "right" }}>Recipients</th>
-                  <th style={{ width: 110, textAlign: "right" }}>Updated</th>
-                  <th style={{ width: 32 }} aria-label="Row actions" />
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((c) => (
-                  <tr key={c.id}>
-                    <td>
-                      <Link
-                        href={`/campaigns/${c.id}`}
-                        style={{
-                          color: "var(--ink)",
-                          fontWeight: 450,
-                          textDecoration: "none",
-                        }}
-                      >
-                        {c.name}
-                      </Link>
-                    </td>
-                    <td
-                      className="truncate"
-                      style={{ color: "var(--ink-3)", maxWidth: 360 }}
-                    >
-                      {c.subject}
-                    </td>
-                    <td>
-                      <span
-                        className={`chip ${CAMPAIGN_STATUS_CHIP[c.status as CampaignStatus]}`}
-                      >
-                        {CAMPAIGN_STATUS_LABELS[c.status as CampaignStatus]}
-                      </span>
-                    </td>
-                    <td
-                      className="t-mono"
-                      style={{
-                        textAlign: "right",
-                        fontSize: 12,
-                        color: "var(--ink-3)",
-                      }}
-                    >
-                      {c.recipientCount > 0 ? c.recipientCount : "—"}
-                    </td>
-                    <td
-                      className="t-mono"
-                      style={{
-                        textAlign: "right",
-                        fontSize: 11.5,
-                        color: "var(--ink-3)",
-                      }}
-                    >
-                      {formatRelative(c.updatedAt)}
-                    </td>
-                    <td>
-                      <RowActionsMenu
-                        viewHref={`/campaigns/${c.id}`}
-                        editHref={`/campaigns/${c.id}/edit`}
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-
-        {rows.length > 0 ? (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 14,
-              padding: "8px 16px",
-              borderTop: "1px solid var(--line)",
-              fontSize: 11.5,
-              color: "var(--ink-3)",
-            }}
-          >
-            <span>
-              {total.toLocaleString("en-GB")} campaign
-              {total === 1 ? "" : "s"}
-            </span>
+      <Page>
+        {total === 0 && !isFiltered ? (
+          <div className="card">
+            <EmptyState
+              icon={Megaphone}
+              title="No campaigns yet"
+              description="A campaign is one email to everyone on a list. Write it, check it, send it, and see who opened and clicked."
+              action={add}
+            />
           </div>
-        ) : null}
-      </main>
+        ) : (
+          <>
+            <div className="mb-3 flex flex-wrap gap-2">
+              <SearchFilter placeholder="Search campaigns" />
+              <SelectFilter param="status" label="Status" anyLabel="Any status" options={CAMPAIGN_STATUSES.map(({ value, label }) => ({ value, label }))} />
+            </div>
+            <div className="card overflow-hidden">
+              {rows.length === 0 ? (
+                <EmptyState icon={Megaphone} title="No campaign matches" description="Change the search or the status." />
+              ) : (
+                <TableWrap>
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Status</th>
+                        <th className="text-right">People</th>
+                        <th className="text-right">Opened</th>
+                        <th className="text-right">Clicked</th>
+                        <th className="hidden text-right md:table-cell">When</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map(({ campaign: c, listName }) => {
+                        const counts = figures.get(c.id);
+                        const s = campaignStatus(c.status);
+                        const hasGone = Boolean(counts) && c.status !== "draft" && c.status !== "scheduled";
+                        const delivered = counts
+                          ? deliveredCount(counts, c.transport === "resend" && Boolean(connection?.hasWebhook)).value
+                          : 0;
+                        return (
+                          <tr key={c.id}>
+                            <td className="max-w-96">
+                              <Link href={`/campaigns/${c.id}`} className="font-semibold hover:underline">
+                                {c.name}
+                              </Link>
+                              <p className="truncate text-[13px] text-ink-3">{c.subject || "No subject yet"}</p>
+                            </td>
+                            <td>
+                              <Pill tone={s.tone}>{s.label}</Pill>
+                            </td>
+                            <td className="t-num text-right">
+                              {hasGone && counts ? (
+                                counts.total.toLocaleString("en-GB")
+                              ) : (
+                                <span className="text-ink-3">{listName ?? "No list"}</span>
+                              )}
+                            </td>
+                            <td className="t-num text-right">{hasGone && counts ? percent(counts.opened, delivered) : ""}</td>
+                            <td className="t-num text-right">{hasGone && counts ? percent(counts.clicked, delivered) : ""}</td>
+                            <td className="hidden text-right whitespace-nowrap text-ink-3 md:table-cell">
+                              {c.status === "scheduled"
+                                ? formatDateTime(c.scheduledAt)
+                                : formatRelative(c.sentAt ?? c.updatedAt)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </TableWrap>
+              )}
+            </div>
+            <Pagination
+              page={page}
+              pageSize={PAGE_SIZE}
+              total={total}
+              noun={total === 1 ? "campaign" : "campaigns"}
+              hrefFor={(p) => withQuery("/campaigns", { q, status, page: p })}
+            />
+          </>
+        )}
+      </Page>
     </>
   );
 }
