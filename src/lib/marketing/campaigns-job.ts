@@ -4,7 +4,7 @@ import { deliverSend } from "@/lib/email/outbound";
 import type { EmailTransport } from "@/lib/email/transport";
 import { getMailboxTransport } from "@/lib/email/transports/mailbox";
 import { getResendTransport } from "@/lib/email/transports/resend";
-import { setIntegrationStatus } from "@/lib/integrations/store";
+import { clearIntegrationError, setIntegrationStatus } from "@/lib/integrations/store";
 import type { Job } from "@/lib/jobs/types";
 import { notify } from "@/lib/notifications/notify";
 
@@ -109,6 +109,7 @@ async function deliverCampaign(campaign: Campaign, stopAt: number): Promise<numb
 
     if (outcome.status === "sent") {
       sent += 1;
+      if (!viaMailbox && sent === 1) await clearIntegrationError(workspaceId, "resend");
       refusals = 0;
       troubles = 0;
     } else if (outcome.status === "failed" && outcome.unsure) {

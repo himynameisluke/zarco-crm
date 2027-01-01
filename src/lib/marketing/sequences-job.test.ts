@@ -9,6 +9,7 @@ const graph = vi.hoisted(() => ({
   messages: [] as Record<string, unknown>[],
   down: null as Error | null,
   asked: [] as string[],
+  resendWorks: false,
   send: vi.fn(),
 }));
 vi.mock("@/lib/microsoft/graph", async (original) => {
@@ -43,6 +44,16 @@ vi.mock("@/lib/email/transports/mailbox", async (original) => ({
   ...(await original<typeof import("@/lib/email/transports/mailbox")>()),
   getMailboxTransport: async () => ({ name: "mailbox", defaultFrom: { email: "us@zarco.test", name: null }, idempotent: false, send: graph.send }),
 }));
+vi.mock("@/lib/email/transports/resend", async (original) => {
+  const real = await original<typeof import("@/lib/email/transports/resend")>();
+  return {
+    ...real,
+    getResendTransport: async (workspaceId: string) =>
+      graph.resendWorks
+        ? { name: "resend", defaultFrom: { email: "news@zarco.test", name: null }, idempotent: true, send: graph.send }
+        : real.getResendTransport(workspaceId),
+  };
+});
 vi.mock("./pacing", async (original) => ({ ...(await original<typeof import("./pacing")>()), MAILBOX_GAP_MS: 0, mailboxWait: async () => 0 }));
 
 import { db } from "@/lib/db";
@@ -107,6 +118,7 @@ describe.skipIf(!testDatabase)("the next step of a sequence, against a real data
     graph.messages = [];
     graph.down = null;
     graph.asked = [];
+    graph.resendWorks = false;
     graph.send.mockReset().mockResolvedValue({ ok: true });
     ws = await testWorkspace();
     mailbox = await testMailbox(ws, { lastSyncedAt: before(5) });
@@ -254,6 +266,14 @@ describe.skipIf(!testDatabase)("the next step of a sequence, against a real data
     await run();
     expect(await now(enrolment)).toMatchObject({ nextStep: 2 });
     expect(await now(stuck.enrolment)).toMatchObject({ status: "active", nextStep: 1 });
+    const problem = async () => (await one(db.select().from(t.integrations).where(eq(t.integrations.workspaceId, ws.id)))).lastError;
+    expect(await problem()).toBe("The saved key cannot be read. Enter it again.");
+
+    // And once an email goes through again, there is no more to say about it.
+    graph.resendWorks = true;
+    await run();
+    expect(await now(stuck.enrolment)).toMatchObject({ nextStep: 2 });
+    expect(await problem()).toBeNull();
   });
 
   describe("when Microsoft does not say whether it went", () => {

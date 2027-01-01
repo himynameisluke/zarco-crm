@@ -25,7 +25,7 @@ import type { EmailTransport } from "@/lib/email/transport";
 import { getMailboxTransport } from "@/lib/email/transports/mailbox";
 import { getResendTransport } from "@/lib/email/transports/resend";
 import { UNSURE } from "@/lib/email/unconfirmed";
-import { setIntegrationStatus } from "@/lib/integrations/store";
+import { clearIntegrationError, setIntegrationStatus } from "@/lib/integrations/store";
 import type { Job } from "@/lib/jobs/types";
 import { GraphError, OUT_OF_TIME } from "@/lib/microsoft/graph";
 import { TokenError } from "@/lib/microsoft/oauth";
@@ -176,6 +176,7 @@ async function sendNext(
   if (done === "blocked") return null;
   if (done !== "sent") return { done: true, restMs: 0 };
   counts.sent += 1;
+  if (!mailbox) await clearIntegrationError(person.workspaceId, "resend");
   return { done: true, restMs: mailbox ? MAILBOX_GAP_MS : Math.max(0, RESEND_GAP_MS - (Date.now() - startedAt)) };
 }
 

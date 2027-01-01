@@ -108,6 +108,14 @@ export async function setIntegrationStatus(
     .where(mine(workspaceId, provider));
 }
 
+/** It has just done what it was asked, so what was wrong before is over. */
+export async function clearIntegrationError(workspaceId: string, provider: IntegrationProvider) {
+  await db
+    .update(integrations)
+    .set({ status: "connected", lastError: null, updatedAt: new Date() })
+    .where(and(mine(workspaceId, provider), eq(integrations.status, "error")));
+}
+
 /** Every workspace with a working connection to a provider, for sync jobs. */
 export async function workspacesWith(provider: IntegrationProvider): Promise<string[]> {
   const rows = await db
