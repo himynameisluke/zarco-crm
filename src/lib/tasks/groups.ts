@@ -1,5 +1,5 @@
-import { businessDateString } from "@/lib/dates/business";
-import { endOfWeek } from "@/lib/dates/calendar";
+import { businessDateString, parseBusinessDateTime } from "@/lib/dates/business";
+import { addDays, endOfWeek } from "@/lib/dates/calendar";
 
 export const TASK_GROUPS = [
   { key: "overdue", label: "Overdue" },
@@ -23,9 +23,9 @@ export function taskGroup(dueAt: Date | null, now: Date): TaskGroupKey {
   return due <= endOfWeek(today) ? "week" : "later";
 }
 
-/** Open tasks under their headings. Every task is under exactly one. */
-export function groupTasks<T extends { dueAt: Date | null }>(tasks: T[], now: Date): Record<TaskGroupKey, T[]> {
-  const groups: Record<TaskGroupKey, T[]> = { overdue: [], today: [], week: [], later: [], none: [] };
-  for (const task of tasks) groups[taskGroup(task.dueAt, now)].push(task);
-  return groups;
+/** Where "Today", the day after and next week start. taskGroup() for the database, which sorts by the moment. */
+export function groupStarts(now: Date): { today: Date; tomorrow: Date; nextWeek: Date } {
+  const start = (date: string) => parseBusinessDateTime(`${date}T00:00`)!;
+  const today = businessDateString(now);
+  return { today: start(today), tomorrow: start(addDays(today, 1)), nextWeek: start(addDays(endOfWeek(today), 1)) };
 }
