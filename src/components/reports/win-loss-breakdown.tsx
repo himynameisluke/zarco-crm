@@ -7,7 +7,7 @@ function pct(v: number | null): string {
 
 export function WinLossBreakdown({ data }: { data: WinLossResult }) {
   const trendGlyph = data.trend === "up" ? "▲" : data.trend === "down" ? "▼" : data.trend === "flat" ? "–" : "";
-  const trendColor = data.trend === "up" ? "var(--success)" : data.trend === "down" ? "var(--danger)" : "var(--ink-4)";
+  const trendColor = data.trend === "up" ? "var(--ok)" : data.trend === "down" ? "var(--crit)" : "var(--ink-4)";
   const maxReason = Math.max(1, ...data.reasons.map((r) => r.count));
 
   return (
@@ -30,8 +30,8 @@ export function WinLossBreakdown({ data }: { data: WinLossResult }) {
           {data.reasons.map((r) => (
             <div key={r.label} style={{ display: "flex", alignItems: "center", gap: 12 }}>
               <span style={{ width: 110, fontSize: 12, color: "var(--ink-2)" }}>{r.label}</span>
-              <div style={{ flex: 1, height: 14, background: "var(--paper-3)", borderRadius: 3, overflow: "hidden" }}>
-                <div style={{ height: "100%", width: `${(r.count / maxReason) * 100}%`, background: "var(--danger-edge)" }} />
+              <div style={{ flex: 1, height: 14, background: "var(--sunken)", borderRadius: 3, overflow: "hidden" }}>
+                <div style={{ height: "100%", width: `${(r.count / maxReason) * 100}%`, background: "var(--crit-line)" }} />
               </div>
               <span className="t-mono" style={{ width: 24, textAlign: "right", fontSize: 12, color: "var(--ink-3)" }}>{r.count}</span>
             </div>

@@ -121,7 +121,7 @@ export default async function ContactsPage({
             alignItems: "center",
             gap: 8,
             padding: "10px 16px",
-            borderBottom: "1px solid var(--hairline)",
+            borderBottom: "1px solid var(--line)",
           }}
         >
           <form method="get" action="/contacts">
@@ -259,7 +259,7 @@ export default async function ContactsPage({
                         {c.dealCount > 0 ? (
                           <span
                             className="chip --mute"
-                            style={{ fontFamily: "var(--code)", fontSize: 10.5 }}
+                            style={{ fontFamily: "var(--mono)", fontSize: 10.5 }}
                           >
                             {c.dealCount} {c.dealCount === 1 ? "deal" : "deals"}
                           </span>
@@ -301,7 +301,7 @@ export default async function ContactsPage({
               alignItems: "center",
               gap: 14,
               padding: "8px 16px",
-              borderTop: "1px solid var(--hairline)",
+              borderTop: "1px solid var(--line)",
               fontSize: 11.5,
               color: "var(--ink-3)",
             }}

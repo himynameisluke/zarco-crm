@@ -94,7 +94,7 @@ export function InboxItemRow({
   return (
     <li
       style={{
-        borderBottom: "1px solid var(--hairline)",
+        borderBottom: "1px solid var(--line)",
       }}
     >
       <div
@@ -218,8 +218,8 @@ export function InboxItemRow({
                     onClick={() => setSubjectType(s)}
                     className={cn("btn btn-sm")}
                     style={{
-                      background: active ? "var(--surface-4)" : "transparent",
-                      borderColor: active ? "var(--hairline-2)" : "var(--hairline)",
+                      background: active ? "var(--sunken)" : "transparent",
+                      borderColor: active ? "var(--line-2)" : "var(--line)",
                       color: active ? "var(--ink)" : "var(--ink-3)",
                     }}
                   >
@@ -270,8 +270,8 @@ export function InboxItemRow({
                     onClick={() => setActivityType(t)}
                     className="btn btn-sm"
                     style={{
-                      background: active ? "var(--surface-4)" : "transparent",
-                      borderColor: active ? "var(--hairline-2)" : "var(--hairline)",
+                      background: active ? "var(--sunken)" : "transparent",
+                      borderColor: active ? "var(--line-2)" : "var(--line)",
                       color: active ? "var(--ink)" : "var(--ink-3)",
                     }}
                   >
@@ -283,7 +283,7 @@ export function InboxItemRow({
           </div>
 
           {state?.error ? (
-            <p style={{ fontSize: 11.5, color: "var(--danger)" }}>{state.error}</p>
+            <p style={{ fontSize: 11.5, color: "var(--crit)" }}>{state.error}</p>
           ) : null}
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>

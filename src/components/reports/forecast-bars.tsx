@@ -17,9 +17,9 @@ export function ForecastBars({ data }: { data: ForecastResult }) {
             <span className="t-mono" style={{ width: 64, fontSize: 11, color: "var(--ink-3)" }}>
               {m.label}
             </span>
-            <div style={{ flex: 1, position: "relative", height: 18, background: "var(--paper-3)", borderRadius: 4, overflow: "hidden" }}>
-              <div style={{ position: "absolute", inset: 0, width: `${(m.grossPence / max) * 100}%`, background: "var(--ink-20)" }} />
-              <div style={{ position: "absolute", inset: 0, width: `${(m.weightedPence / max) * 100}%`, background: "var(--magenta)" }} />
+            <div style={{ flex: 1, position: "relative", height: 18, background: "var(--sunken)", borderRadius: 4, overflow: "hidden" }}>
+              <div style={{ position: "absolute", inset: 0, width: `${(m.grossPence / max) * 100}%`, background: "var(--line)" }} />
+              <div style={{ position: "absolute", inset: 0, width: `${(m.weightedPence / max) * 100}%`, background: "var(--blue)" }} />
             </div>
             <span className="t-num" style={{ width: 92, textAlign: "right", fontSize: 12, color: "var(--ink-2)" }}>
               {formatMoney(m.weightedPence)}

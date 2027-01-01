@@ -41,8 +41,8 @@ export function BoardCard({
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
       style={{
-        background: "var(--panel)",
-        border: "1px solid var(--hairline)",
+        background: "var(--surface)",
+        border: "1px solid var(--line)",
         borderRadius: 8,
         padding: "10px 11px",
         display: "flex",
@@ -64,7 +64,7 @@ export function BoardCard({
       </div>
 
       {card.organizationName ? (
-        <div className="truncate" style={{ fontSize: 11.5, color: "var(--ink-60)", paddingLeft: 14 }}>
+        <div className="truncate" style={{ fontSize: 11.5, color: "var(--ink-3)", paddingLeft: 14 }}>
           {card.organizationName}
         </div>
       ) : null}
@@ -80,7 +80,7 @@ export function BoardCard({
           gap: 8,
           paddingTop: 6,
           paddingLeft: 14,
-          borderTop: "1px solid var(--hairline)",
+          borderTop: "1px solid var(--line)",
         }}
       >
         {initials ? (
@@ -99,8 +99,8 @@ export function BoardCard({
             {initials}
           </span>
         ) : null}
-        <span style={{ fontSize: 11, color: "var(--ink-60)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-          <Calendar size={10} color="var(--ink-40)" />
+        <span style={{ fontSize: 11, color: "var(--ink-3)", display: "inline-flex", alignItems: "center", gap: 4 }}>
+          <Calendar size={10} color="var(--ink-4)" />
           {card.endDate ? formatDateShort(card.endDate) : "—"}
         </span>
       </div>

@@ -91,7 +91,7 @@ export function NewTemplateForm() {
       </div>
 
       {state?.error ? (
-        <div style={{ fontSize: 11.5, color: "var(--danger)" }}>{state.error}</div>
+        <div style={{ fontSize: 11.5, color: "var(--crit)" }}>{state.error}</div>
       ) : null}
 
       <div>

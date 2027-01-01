@@ -150,7 +150,7 @@ export function CampaignForm({
             }
             defaultValue={defaultValues?.bodyHtml ?? ""}
             disabled={pending}
-            style={{ fontFamily: "var(--code)", fontSize: 13 }}
+            style={{ fontFamily: "var(--mono)", fontSize: 13 }}
           />
           <p style={{ fontSize: 11.5, color: "var(--ink-4)", margin: 0 }}>
             HTML or plain text. Templating + per-recipient personalisation comes

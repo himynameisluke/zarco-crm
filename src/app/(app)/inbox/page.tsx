@@ -124,7 +124,7 @@ export default async function InboxPage() {
         <div
           style={{
             padding: "10px 16px",
-            borderBottom: "1px solid var(--hairline)",
+            borderBottom: "1px solid var(--line)",
             fontSize: 12,
             color: "var(--ink-3)",
             display: "flex",
@@ -223,7 +223,7 @@ export default async function InboxPage() {
                         key={item.id}
                         style={{
                           padding: "10px 16px",
-                          borderBottom: "1px solid var(--hairline)",
+                          borderBottom: "1px solid var(--line)",
                           opacity: 0.65,
                           display: "flex",
                           gap: 10,

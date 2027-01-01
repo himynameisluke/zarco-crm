@@ -208,7 +208,7 @@ export function TemplateItemsEditor({
                       onClick={() => removeRow(row.key)}
                       aria-label="Remove row"
                       className="btn-ghost"
-                      style={{ padding: 4, border: 0, background: "transparent", color: "var(--danger)" }}
+                      style={{ padding: 4, border: 0, background: "transparent", color: "var(--crit)" }}
                     >
                       <Trash2 size={12} />
                     </button>
@@ -241,7 +241,7 @@ export function TemplateItemsEditor({
         </button>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           {state?.error ? (
-            <span style={{ fontSize: 11.5, color: "var(--danger)" }}>{state.error}</span>
+            <span style={{ fontSize: 11.5, color: "var(--crit)" }}>{state.error}</span>
           ) : null}
           <button type="submit" className="btn btn-primary" style={{ height: 30 }} disabled={pending}>
             {pending ? "Saving…" : "Save items"}

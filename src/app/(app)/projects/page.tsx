@@ -63,7 +63,7 @@ export default async function ProjectsPage({
             display: "flex",
             alignItems: "center",
             padding: "10px 16px",
-            borderBottom: view === "table" ? undefined : "1px solid var(--hairline)",
+            borderBottom: view === "table" ? undefined : "1px solid var(--line)",
           }}
         >
           <ViewTabs current={current} />

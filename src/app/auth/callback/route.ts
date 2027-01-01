@@ -1,24 +1,20 @@
 import { NextResponse, type NextRequest } from "next/server";
 
+import { safeNextPath } from "@/lib/safe-next";
 import { createClient } from "@/lib/supabase/server";
 
-function isSafeNext(value: string | null): value is string {
-  return !!value && value.startsWith("/") && !value.startsWith("//");
-}
-
+/** Where the links in Supabase's own emails (confirm, reset password) land. */
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get("code");
-  const nextParam = searchParams.get("next");
-  const next = isSafeNext(nextParam) ? nextParam : "/contacts";
 
   if (code) {
     const supabase = await createClient();
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     if (!error) {
-      return NextResponse.redirect(`${origin}${next}`);
+      return NextResponse.redirect(new URL(safeNextPath(searchParams.get("next")), origin));
     }
   }
 
-  return NextResponse.redirect(`${origin}/login?error=auth_callback_failed`);
+  return NextResponse.redirect(new URL("/login?error=link", origin));
 }

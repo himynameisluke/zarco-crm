@@ -4,106 +4,41 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
+import { safeNextPath } from "@/lib/safe-next";
 import { createClient } from "@/lib/supabase/server";
 
-// =============================================================================
-// Password auth
-// =============================================================================
-// Earlier we used magic-link sign-in via supabase.auth.signInWithOtp. That
-// relies on Supabase's "Site URL" config to build the email link — and the
-// link is baked at send time, which makes per-environment redirects awkward
-// (dev vs Vercel vs custom domain all share one Site URL). Switched to
-// password auth so sign-in is fully in-app and doesn't bounce through email.
-//
-// Sign-up auto-confirms the email on the server only if Supabase's "Confirm
-// email" setting is OFF. Keep that toggle off in the Supabase dashboard for
-// frictionless solo use; re-enable when you have a team and want to gate
-// sign-ups.
+// Email and password, checked by Supabase Auth. There is no open sign-up: an
+// account is created from an invite link (src/app/(auth)/join/[token]).
 
 const credentialsSchema = z.object({
-  email: z.string().email("Enter a valid email"),
-  password: z.string().min(8, "Password must be at least 8 characters"),
-  next: z.string().startsWith("/").max(2000).optional(),
+  email: z.string().trim().email("Enter a valid email address"),
+  password: z.string().min(1, "Enter your password"),
 });
 
-export type AuthFormState =
-  | { error: string }
-  | { success: true; message?: string }
-  | null;
+/** `email` comes back with an error so the person does not have to retype it. */
+export type AuthFormState = { error: string; email?: string } | null;
 
-function nextPath(value: FormDataEntryValue | null): string {
-  const v = typeof value === "string" ? value : "";
-  return v.startsWith("/") && !v.startsWith("//") ? v : "/";
-}
-
-export async function signIn(
-  _: AuthFormState,
-  formData: FormData,
-): Promise<AuthFormState> {
-  const parsed = credentialsSchema.safeParse({
-    email: formData.get("email"),
-    password: formData.get("password"),
-    next: formData.get("next") || undefined,
-  });
-
+export async function signIn(_: AuthFormState, formData: FormData): Promise<AuthFormState> {
+  const email = String(formData.get("email") ?? "");
+  const parsed = credentialsSchema.safeParse({ email, password: formData.get("password") });
   if (!parsed.success) {
-    return { error: parsed.error.issues[0]?.message ?? "Invalid credentials" };
+    return { error: parsed.error.issues[0]?.message ?? "Check your email and password", email };
   }
 
   const supabase = await createClient();
-  const { error } = await supabase.auth.signInWithPassword({
-    email: parsed.data.email,
-    password: parsed.data.password,
-  });
-
+  const { error } = await supabase.auth.signInWithPassword(parsed.data);
   if (error) {
-    // Supabase returns "Invalid login credentials" for both wrong email and
-    // wrong password — preserve that vagueness (good security practice).
-    return { error: error.message };
-  }
-
-  revalidatePath("/", "layout");
-  redirect(nextPath(formData.get("next")));
-}
-
-export async function signUp(
-  _: AuthFormState,
-  formData: FormData,
-): Promise<AuthFormState> {
-  const parsed = credentialsSchema.safeParse({
-    email: formData.get("email"),
-    password: formData.get("password"),
-    next: formData.get("next") || undefined,
-  });
-
-  if (!parsed.success) {
-    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
-  }
-
-  const supabase = await createClient();
-  const { data, error } = await supabase.auth.signUp({
-    email: parsed.data.email,
-    password: parsed.data.password,
-  });
-
-  if (error) {
-    return { error: error.message };
-  }
-
-  // If Confirm Email is ON in Supabase, the user is created but no session is
-  // issued — they need to click a confirmation link first. We surface that as
-  // a success message rather than redirecting.
-  if (!data.session) {
+    // Supabase says the same for an unknown email and a wrong password. Keep it
+    // that way: the difference would tell a stranger who has an account.
+    const wrong = error.code === "invalid_credentials" || error.status === 400;
     return {
-      success: true,
-      message:
-        "Account created. Check your email for a confirmation link before signing in.",
+      error: wrong ? "That email and password don't match." : "Sign-in is not working. Try again in a minute.",
+      email,
     };
   }
 
-  // Confirm Email is OFF — Supabase auto-issued a session, sign-in is done.
   revalidatePath("/", "layout");
-  redirect(nextPath(formData.get("next")));
+  redirect(safeNextPath(formData.get("next")));
 }
 
 export async function signOut() {

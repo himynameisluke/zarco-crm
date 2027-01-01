@@ -1,115 +1,61 @@
-import { redirect } from "next/navigation";
-import { and, eq, inArray, sql } from "drizzle-orm";
-
-import { db } from "@/lib/db";
-import { contracts, deals, inboxItems, tasks } from "@/lib/db/schema";
-import { createClient } from "@/lib/supabase/server";
-import { getCurrentWorkspace } from "@/lib/workspace/current";
-import { bootstrapWorkspaceForUser } from "@/lib/workspace/bootstrap";
-import { listMyWorkspaces } from "@/lib/workspace/actions";
-import { OPEN_TASK_STATUSES } from "@/lib/projects/labels";
-import { Sidebar, type SidebarCounts } from "@/components/nav/sidebar";
-import { Toaster } from "@/components/ui/sonner";
 import { CommandPaletteLoader } from "@/components/command-palette/loader";
+import { MobileNav } from "@/components/nav/mobile-nav";
+import { Sidebar } from "@/components/nav/sidebar";
+import { NotificationBell } from "@/components/notifications/bell";
+import { Toaster } from "@/components/ui/sonner";
+import { requireUser } from "@/lib/auth";
+import { getSidebarCounts } from "@/lib/nav/counts";
+import { getNotifications } from "@/lib/notifications/queries";
+import { listMyWorkspaces } from "@/lib/workspace/actions";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { displayNameFromEmail } from "@/lib/workspace/display-name";
 
+/**
+ * The frame round every signed-in page: navigation on a sky background, and
+ * the page itself in one white panel. Each page renders a <Topbar> and then a
+ * scrolling <Page>.
+ */
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await requireUser();
+  const workspace = await requireCurrentWorkspace();
+  const [workspaces, counts, notifications] = await Promise.all([
+    listMyWorkspaces(),
+    getSidebarCounts(workspace.id, user.id),
+    getNotifications(workspace.id, user.id),
+  ]);
 
-  if (!user) {
-    redirect("/login");
-  }
-
-  const userEmail = user.email ?? "unknown@zarco.uk";
-
-  let workspace = await getCurrentWorkspace();
-  if (!workspace) {
-    // First request from a brand-new account: sign-up doesn't provision a
-    // workspace, so create one now instead of erroring on every page.
-    await bootstrapWorkspaceForUser(user.id, user.email ?? null);
-    workspace = await getCurrentWorkspace();
-  }
-
-  const myWorkspaces = await listMyWorkspaces();
-
-  const [inboxCount, openTaskCount, negotiationCount, renewalsDueCount] =
-    workspace
-      ? await Promise.all([
-          db
-            .select({ n: sql<number>`count(*)::int` })
-            .from(inboxItems)
-            .where(
-              and(
-                eq(inboxItems.workspaceId, workspace.id),
-                eq(inboxItems.status, "pending"),
-              ),
-            )
-            .then((r) => r[0]?.n ?? 0),
-          db
-            .select({ n: sql<number>`count(*)::int` })
-            .from(tasks)
-            .where(
-              and(
-                eq(tasks.workspaceId, workspace.id),
-                inArray(tasks.status, OPEN_TASK_STATUSES),
-              ),
-            )
-            .then((r) => r[0]?.n ?? 0),
-          db
-            .select({ n: sql<number>`count(*)::int` })
-            .from(deals)
-            .where(
-              and(
-                eq(deals.workspaceId, workspace.id),
-                eq(deals.stage, "negotiation"),
-              ),
-            )
-            .then((r) => r[0]?.n ?? 0),
-          db
-            .select({ n: sql<number>`count(*)::int` })
-            .from(contracts)
-            .where(
-              and(
-                eq(contracts.workspaceId, workspace.id),
-                eq(contracts.status, "active"),
-                sql`${contracts.endDate} <= current_date + 90`,
-              ),
-            )
-            .then((r) => r[0]?.n ?? 0),
-        ])
-      : [0, 0, 0, 0];
-
-  const counts: SidebarCounts = {
-    inbox: inboxCount,
-    tasks: openTaskCount,
-    negotiation: negotiationCount,
-    renewalsDue: renewalsDueCount,
+  const sidebar = {
+    user: { name: displayNameFromEmail(user.email ?? null), email: user.email ?? "" },
+    counts,
+    workspaces,
+    currentWorkspaceId: workspace.id,
   };
 
   return (
-    <div
-      className="crm flex h-screen"
-      style={{ background: "var(--bg)", color: "var(--ink)" }}
-    >
-      {/* Desktop sidebar: explicit width + flex-shrink so it can't collapse
-          when the flex container is at viewport width.
-          Visible at sm (>=640px), not lg (>=1024px). Most laptop / split-
-          screen / tablet widths keep the sidebar permanently visible like
-          Vercel + Linear. Hamburger drawer is a true-phone fallback only. */}
-      <div
-        className="hidden sm:block h-full"
-        style={{ width: 232, flexShrink: 0 }}
+    <div className="flex h-dvh flex-col bg-gradient-to-b from-[#a9d8f9] to-sky-soft md:flex-row">
+      <a
+        href="#main"
+        className="sr-only z-50 rounded-md bg-surface px-3 py-2 font-semibold focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
       >
-        <Sidebar
-          userEmail={userEmail}
-          counts={counts}
-          workspaces={myWorkspaces}
-          currentWorkspaceId={workspace?.id ?? null}
-        />
-      </div>
-      <div className="flex flex-1 flex-col overflow-hidden">{children}</div>
+        Skip to content
+      </a>
+      <aside className="hidden w-60 shrink-0 md:block">
+        <Sidebar {...sidebar} bell={<NotificationBell {...notifications} />} />
+      </aside>
+      <MobileNav bell={<NotificationBell {...notifications} />}>
+        <Sidebar {...sidebar} />
+      </MobileNav>
+      <main
+        id="main"
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas shadow-card md:my-2 md:mr-2 md:rounded-[18px]"
+      >
+        {workspace.type === "demo" ? (
+          <p className="shrink-0 bg-petal-soft px-4 py-1.5 text-center text-[13px] font-medium">
+            This is the demo workspace. Everything in it is made up.
+          </p>
+        ) : null}
+        {children}
+      </main>
       <CommandPaletteLoader />
       <Toaster />
     </div>

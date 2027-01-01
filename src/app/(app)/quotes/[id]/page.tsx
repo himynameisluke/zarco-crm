@@ -197,7 +197,7 @@ export default async function QuoteDetailPage({
                   style={{
                     marginTop: 12,
                     paddingTop: 12,
-                    borderTop: "1px solid var(--hairline)",
+                    borderTop: "1px solid var(--line)",
                     display: "grid",
                     gridTemplateColumns: "1fr auto",
                     gap: 4,
@@ -338,7 +338,7 @@ export default async function QuoteDetailPage({
                 style={{
                   fontSize: 11,
                   color: "var(--ink-4)",
-                  borderTop: "1px solid var(--hairline)",
+                  borderTop: "1px solid var(--line)",
                   paddingTop: 10,
                   marginTop: 4,
                   lineHeight: 1.5,

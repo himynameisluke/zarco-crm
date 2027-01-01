@@ -54,14 +54,14 @@ export default function WorkspaceSettingsPage() {
               gap: 8,
               padding: "12px 14px",
               borderRadius: 8,
-              background: "var(--paper-pure)",
-              border: "1px solid var(--ink-20)",
+              background: "var(--surface)",
+              border: "1px solid var(--line)",
               marginBottom: 20,
             }}
           >
             <Info
               size={14}
-              color="var(--ink-60)"
+              color="var(--ink-3)"
               style={{ marginTop: 2, flexShrink: 0 }}
             />
             <p

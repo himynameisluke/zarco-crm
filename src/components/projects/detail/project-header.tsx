@@ -57,7 +57,7 @@ function PhaseStepper({
       <span
         style={{
           fontSize: 11.5,
-          color: "var(--success)",
+          color: "var(--ok)",
           fontWeight: 500,
         }}
       >
@@ -68,7 +68,7 @@ function PhaseStepper({
 
   if (phases.length === 0) {
     return (
-      <span style={{ fontSize: 11.5, color: "var(--ink-40)" }}>
+      <span style={{ fontSize: 11.5, color: "var(--ink-4)" }}>
         No phases yet — add from a template, or use tasks directly.
       </span>
     );
@@ -89,9 +89,9 @@ function PhaseStepper({
               fontSize: 11.5,
               padding: "3px 9px",
               borderRadius: 999,
-              border: active ? "1px solid var(--magenta)" : "1px solid var(--ink-20)",
-              background: active ? "var(--magenta-wash)" : "transparent",
-              color: active ? "var(--magenta-ink)" : "var(--ink-60)",
+              border: active ? "1px solid var(--blue)" : "1px solid var(--line)",
+              background: active ? "var(--blue-soft)" : "transparent",
+              color: active ? "var(--blue-h)" : "var(--ink-3)",
               fontWeight: active ? 600 : 500,
               cursor: disabled ? "default" : "pointer",
               opacity: disabled ? 0.6 : 1,
@@ -125,7 +125,7 @@ function ProgressBar({
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
-        <span style={{ fontSize: 11, color: "var(--ink-40)" }}>
+        <span style={{ fontSize: 11, color: "var(--ink-4)" }}>
           Progress {manual != null ? "(manual override)" : "(from tasks)"}
         </span>
         {editing ? (
@@ -185,7 +185,7 @@ function ProgressBar({
             disabled={disabled}
             style={{
               fontSize: 11,
-              color: "var(--ink-40)",
+              color: "var(--ink-4)",
               background: "transparent",
               border: 0,
               cursor: disabled ? "default" : "pointer",
@@ -201,7 +201,7 @@ function ProgressBar({
         style={{
           height: 6,
           borderRadius: 999,
-          background: "var(--paper-3)",
+          background: "var(--sunken)",
           overflow: "hidden",
         }}
       >
@@ -209,13 +209,13 @@ function ProgressBar({
           style={{
             height: "100%",
             width: `${pct}%`,
-            background: "var(--magenta)",
+            background: "var(--blue)",
             borderRadius: 999,
             transition: "width .2s ease-out",
           }}
         />
       </div>
-      <span className="t-num" style={{ fontSize: 11, color: "var(--ink-60)" }}>
+      <span className="t-num" style={{ fontSize: 11, color: "var(--ink-3)" }}>
         {progress == null ? "—" : `${progress}%`}
       </span>
     </div>

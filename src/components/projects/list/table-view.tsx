@@ -56,12 +56,12 @@ function daysRemaining(endDate: string | null): { label: string; tone: "default"
 
 function daysChipStyle(tone: "default" | "warn" | "danger") {
   if (tone === "danger") {
-    return { color: "var(--danger)", background: "var(--danger-wash)", border: "1px solid var(--danger-edge)" };
+    return { color: "var(--crit)", background: "var(--crit-bg)", border: "1px solid var(--crit-line)" };
   }
   if (tone === "warn") {
-    return { color: "var(--warning)", background: "var(--warning-wash)", border: "1px solid var(--warning-edge)" };
+    return { color: "var(--warn)", background: "var(--warn-bg)", border: "1px solid var(--warn-line)" };
   }
-  return { color: "var(--ink-60)", background: "var(--paper-3)", border: "1px solid var(--ink-20)" };
+  return { color: "var(--ink-3)", background: "var(--sunken)", border: "1px solid var(--line)" };
 }
 
 function SortHeader({
@@ -134,7 +134,7 @@ export function TableView({
           alignItems: "center",
           gap: 8,
           padding: "10px 16px",
-          borderBottom: "1px solid var(--hairline)",
+          borderBottom: "1px solid var(--line)",
           flexWrap: "wrap",
         }}
       >
@@ -330,7 +330,7 @@ export function TableView({
                         style={{
                           textAlign: "right",
                           fontSize: 12.5,
-                          color: p.blockerCount > 0 ? "var(--danger)" : "var(--ink-4)",
+                          color: p.blockerCount > 0 ? "var(--crit)" : "var(--ink-4)",
                         }}
                       >
                         {p.blockerCount}
@@ -357,7 +357,7 @@ export function TableView({
             alignItems: "center",
             gap: 14,
             padding: "8px 16px",
-            borderTop: "1px solid var(--hairline)",
+            borderTop: "1px solid var(--line)",
             fontSize: 11.5,
             color: "var(--ink-3)",
           }}

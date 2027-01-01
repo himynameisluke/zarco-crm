@@ -47,7 +47,7 @@ export default async function TeamSettingsPage() {
             <header
               style={{
                 padding: "12px 18px",
-                borderBottom: "1px solid var(--hairline)",
+                borderBottom: "1px solid var(--line)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
@@ -104,7 +104,7 @@ export default async function TeamSettingsPage() {
                 width: 36,
                 height: 36,
                 borderRadius: 8,
-                background: "var(--surface-3)",
+                background: "var(--surface)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",

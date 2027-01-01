@@ -33,10 +33,10 @@ type TaskRow = {
 // settings status pills. Only urgent leans toward the danger register;
 // low/normal stay near-invisible so the list isn't a wall of color.
 const PRIORITY_STYLES: Record<TaskPriorityValue, { bg: string; border: string; color: string }> = {
-  low: { bg: "var(--paper-3)", border: "var(--ink-20)", color: "var(--ink-4)" },
-  normal: { bg: "var(--paper-3)", border: "var(--ink-20)", color: "var(--ink-60)" },
-  high: { bg: "var(--warning-wash)", border: "var(--warning-edge)", color: "var(--warning)" },
-  urgent: { bg: "var(--danger-wash)", border: "var(--danger-edge)", color: "var(--danger)" },
+  low: { bg: "var(--sunken)", border: "var(--line)", color: "var(--ink-4)" },
+  normal: { bg: "var(--sunken)", border: "var(--line)", color: "var(--ink-3)" },
+  high: { bg: "var(--warn-bg)", border: "var(--warn-line)", color: "var(--warn)" },
+  urgent: { bg: "var(--crit-bg)", border: "var(--crit-line)", color: "var(--crit)" },
 };
 
 function PriorityChip({ priority }: { priority: TaskPriorityValue }) {
@@ -123,7 +123,7 @@ function TaskItem({
         gap: 12,
         alignItems: "flex-start",
         padding: "10px 16px",
-        borderBottom: "1px solid var(--hairline)",
+        borderBottom: "1px solid var(--line)",
       }}
     >
       <TaskCheckbox taskId={task.id} status={task.status} overdue={overdue} />
@@ -152,9 +152,9 @@ function TaskItem({
                 fontSize: 9.5,
                 padding: "1px 6px",
                 borderRadius: 999,
-                background: "var(--warning-wash)",
-                border: "1px solid var(--warning-edge)",
-                color: "var(--warning)",
+                background: "var(--warn-bg)",
+                border: "1px solid var(--warn-line)",
+                color: "var(--warn)",
                 letterSpacing: "0.03em",
                 textTransform: "uppercase",
                 flexShrink: 0,

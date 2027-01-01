@@ -22,29 +22,29 @@ type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 
 const TONE_STYLE: Record<Tone, React.CSSProperties> = {
   neutral: {
-    color: "var(--ink-60)",
-    background: "var(--paper-3)",
-    border: "1px solid var(--ink-20)",
+    color: "var(--ink-3)",
+    background: "var(--sunken)",
+    border: "1px solid var(--line)",
   },
   info: {
-    color: "var(--info)",
-    background: "var(--info-wash)",
-    border: "1px solid var(--info-edge)",
+    color: "var(--blue)",
+    background: "var(--blue-soft)",
+    border: "1px solid var(--blue-line)",
   },
   success: {
-    color: "var(--success)",
-    background: "var(--success-wash)",
-    border: "1px solid var(--success-edge)",
+    color: "var(--ok)",
+    background: "var(--ok-bg)",
+    border: "1px solid var(--ok-line)",
   },
   warning: {
-    color: "var(--warning)",
-    background: "var(--warning-wash)",
-    border: "1px solid var(--warning-edge)",
+    color: "var(--warn)",
+    background: "var(--warn-bg)",
+    border: "1px solid var(--warn-line)",
   },
   danger: {
-    color: "var(--danger)",
-    background: "var(--danger-wash)",
-    border: "1px solid var(--danger-edge)",
+    color: "var(--crit)",
+    background: "var(--crit-bg)",
+    border: "1px solid var(--crit-line)",
   },
 };
 

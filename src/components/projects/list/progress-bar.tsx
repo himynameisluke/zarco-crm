@@ -20,8 +20,8 @@ export function ProgressBar({
           width,
           height: 5,
           borderRadius: 999,
-          background: "var(--paper-3)",
-          border: "1px solid var(--ink-20)",
+          background: "var(--sunken)",
+          border: "1px solid var(--line)",
           overflow: "hidden",
           flexShrink: 0,
         }}
@@ -30,7 +30,7 @@ export function ProgressBar({
           style={{
             width: `${pct}%`,
             height: "100%",
-            background: pct >= 100 ? "var(--success)" : "var(--ink-60)",
+            background: pct >= 100 ? "var(--ok)" : "var(--ink-3)",
             borderRadius: 999,
           }}
         />

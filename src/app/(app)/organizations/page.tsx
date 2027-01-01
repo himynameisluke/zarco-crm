@@ -114,7 +114,7 @@ export default async function OrganizationsPage({
             alignItems: "center",
             gap: 8,
             padding: "10px 16px",
-            borderBottom: "1px solid var(--hairline)",
+            borderBottom: "1px solid var(--line)",
           }}
         >
           <form method="get" action="/organizations">
@@ -267,7 +267,7 @@ export default async function OrganizationsPage({
               alignItems: "center",
               gap: 14,
               padding: "8px 16px",
-              borderTop: "1px solid var(--hairline)",
+              borderTop: "1px solid var(--line)",
               fontSize: 11.5,
               color: "var(--ink-3)",
             }}

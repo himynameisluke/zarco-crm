@@ -4,9 +4,9 @@ type Tone = "default" | "warn" | "danger" | "ok";
 
 const TONE_COLOR: Record<Tone, string> = {
   default: "var(--ink)",
-  warn: "var(--warning)",
-  danger: "var(--danger)",
-  ok: "var(--success)",
+  warn: "var(--warn)",
+  danger: "var(--crit)",
+  ok: "var(--ok)",
 };
 
 function Metric({
@@ -47,7 +47,7 @@ export function MetricCards({ metrics }: { metrics: ProjectMetrics }) {
         display: "flex",
         alignItems: "stretch",
         flexWrap: "wrap",
-        borderBottom: "1px solid var(--hairline)",
+        borderBottom: "1px solid var(--line)",
       }}
     >
       <Metric label="Active" value={String(metrics.active)} />
@@ -87,5 +87,5 @@ export function MetricCards({ metrics }: { metrics: ProjectMetrics }) {
 }
 
 function Divider() {
-  return <div style={{ width: 1, background: "var(--hairline)", flexShrink: 0 }} />;
+  return <div style={{ width: 1, background: "var(--line)", flexShrink: 0 }} />;
 }

@@ -39,12 +39,12 @@ type Deal = {
 // Mirrors STAGE_ACCENT in src/components/dashboard/dashboard.tsx — keep
 // the two in sync when you change either.
 const STAGE_ACCENT: Record<DealStage, string> = {
-  lead: "var(--ink-40)",
-  qualified: "var(--info)",
-  proposal: "var(--warning)",
-  negotiation: "var(--magenta)",
-  won: "var(--success)",
-  lost: "var(--danger)",
+  lead: "var(--ink-4)",
+  qualified: "var(--blue)",
+  proposal: "var(--warn)",
+  negotiation: "var(--blue)",
+  won: "var(--ok)",
+  lost: "var(--crit)",
 };
 
 // Days-in-stage chip on each deal card. Quiet washes — the number does the
@@ -53,22 +53,22 @@ const STAGE_ACCENT: Record<DealStage, string> = {
 function daysChipStyle(days: number) {
   if (days >= 14) {
     return {
-      color: "var(--danger)",
-      background: "var(--danger-wash)",
-      border: "1px solid var(--danger-edge)",
+      color: "var(--crit)",
+      background: "var(--crit-bg)",
+      border: "1px solid var(--crit-line)",
     };
   }
   if (days >= 7) {
     return {
-      color: "var(--warning)",
-      background: "var(--warning-wash)",
-      border: "1px solid var(--warning-edge)",
+      color: "var(--warn)",
+      background: "var(--warn-bg)",
+      border: "1px solid var(--warn-line)",
     };
   }
   return {
-    color: "var(--ink-60)",
-    background: "var(--paper-3)",
-    border: "1px solid var(--ink-20)",
+    color: "var(--ink-3)",
+    background: "var(--sunken)",
+    border: "1px solid var(--line)",
   };
 }
 
@@ -97,8 +97,8 @@ function DealCard({ deal }: { deal: Deal }) {
     <Link
       href={`/deals/${deal.id}`}
       style={{
-        background: "var(--panel)",
-        border: "1px solid var(--hairline)",
+        background: "var(--surface)",
+        border: "1px solid var(--line)",
         borderRadius: 8,
         padding: "11px 12px",
         display: "flex",
@@ -110,7 +110,7 @@ function DealCard({ deal }: { deal: Deal }) {
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <span className="t-mono" style={{ fontSize: 10, color: "var(--ink-40)" }}>
+        <span className="t-mono" style={{ fontSize: 10, color: "var(--ink-4)" }}>
           D-{idSuffix}
         </span>
         {isHot ? (
@@ -120,7 +120,7 @@ function DealCard({ deal }: { deal: Deal }) {
               alignItems: "center",
               gap: 3,
               fontSize: 10,
-              color: "var(--magenta)",
+              color: "var(--blue)",
               fontWeight: 600,
             }}
           >
@@ -143,7 +143,7 @@ function DealCard({ deal }: { deal: Deal }) {
           {deal.name}
         </div>
         {deal.organizationName ? (
-          <div className="truncate" style={{ fontSize: 11.5, color: "var(--ink-60)" }}>
+          <div className="truncate" style={{ fontSize: 11.5, color: "var(--ink-3)" }}>
             {deal.organizationName}
           </div>
         ) : null}
@@ -164,7 +164,7 @@ function DealCard({ deal }: { deal: Deal }) {
           alignItems: "center",
           gap: 8,
           paddingTop: 6,
-          borderTop: "1px solid var(--hairline)",
+          borderTop: "1px solid var(--line)",
         }}
       >
         {contactInitials !== "·" ? (
@@ -185,13 +185,13 @@ function DealCard({ deal }: { deal: Deal }) {
         <span
           style={{
             fontSize: 11,
-            color: "var(--ink-60)",
+            color: "var(--ink-3)",
             display: "inline-flex",
             alignItems: "center",
             gap: 4,
           }}
         >
-          <Calendar size={10} color="var(--ink-40)" />
+          <Calendar size={10} color="var(--ink-4)" />
           {closeDisplay}
         </span>
         <div style={{ flex: 1 }} />
@@ -237,7 +237,7 @@ function StageColumn({
           alignItems: "center",
           gap: 8,
           padding: "6px 8px 8px",
-          borderBottom: "1px solid var(--hairline)",
+          borderBottom: "1px solid var(--line)",
         }}
       >
         <span
@@ -253,7 +253,7 @@ function StageColumn({
         </span>
         <span
           className="t-mono"
-          style={{ fontSize: 10.5, color: "var(--ink-40)" }}
+          style={{ fontSize: 10.5, color: "var(--ink-4)" }}
         >
           {deals.length}
         </span>
@@ -285,7 +285,7 @@ function StageColumn({
           className="btn btn-ghost btn-sm"
           style={{
             justifyContent: "flex-start",
-            color: "var(--ink-40)",
+            color: "var(--ink-4)",
             padding: "6px 8px",
             textDecoration: "none",
           }}

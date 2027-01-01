@@ -104,11 +104,11 @@ export function BoardView({
                   alignItems: "center",
                   gap: 8,
                   padding: "6px 8px 8px",
-                  borderBottom: "1px solid var(--hairline)",
+                  borderBottom: "1px solid var(--line)",
                 }}
               >
                 <span style={{ fontSize: 12.5, color: "var(--ink)", fontWeight: 500 }}>{col.label}</span>
-                <span className="t-mono" style={{ fontSize: 10.5, color: "var(--ink-40)" }}>
+                <span className="t-mono" style={{ fontSize: 10.5, color: "var(--ink-4)" }}>
                   {cards.length}
                 </span>
               </div>
@@ -134,7 +134,7 @@ export function BoardView({
                   flex: 1,
                   minHeight: 60,
                   borderRadius: 8,
-                  background: isDragTarget ? "var(--paper-3)" : "transparent",
+                  background: isDragTarget ? "var(--sunken)" : "transparent",
                   transition: "background 100ms ease",
                 }}
               >

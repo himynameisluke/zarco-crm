@@ -148,7 +148,7 @@ export default async function CampaignsPage() {
               alignItems: "center",
               gap: 14,
               padding: "8px 16px",
-              borderTop: "1px solid var(--hairline)",
+              borderTop: "1px solid var(--line)",
               fontSize: 11.5,
               color: "var(--ink-3)",
             }}

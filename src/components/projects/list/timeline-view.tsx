@@ -94,7 +94,7 @@ export function TimelineView({ projects }: { projects: TimelineProject[] }) {
     <div style={{ flex: 1, overflow: "auto" }}>
       <div style={{ position: "relative", width: totalWidth + LABEL_W, minWidth: "100%" }}>
         {/* Month axis header row */}
-        <div style={{ display: "flex", position: "sticky", top: 0, zIndex: 3, background: "var(--paper)" }}>
+        <div style={{ display: "flex", position: "sticky", top: 0, zIndex: 3, background: "var(--canvas)" }}>
           <div
             style={{
               width: LABEL_W,
@@ -102,12 +102,12 @@ export function TimelineView({ projects }: { projects: TimelineProject[] }) {
               position: "sticky",
               left: 0,
               zIndex: 4,
-              background: "var(--paper)",
-              borderBottom: "1px solid var(--hairline)",
-              borderRight: "1px solid var(--hairline)",
+              background: "var(--canvas)",
+              borderBottom: "1px solid var(--line)",
+              borderRight: "1px solid var(--line)",
             }}
           />
-          <div style={{ position: "relative", width: totalWidth, height: AXIS_H, borderBottom: "1px solid var(--hairline)" }}>
+          <div style={{ position: "relative", width: totalWidth, height: AXIS_H, borderBottom: "1px solid var(--line)" }}>
             {months.map((m, i) => (
               <span
                 key={i}
@@ -117,7 +117,7 @@ export function TimelineView({ projects }: { projects: TimelineProject[] }) {
                   left: m.x + 6,
                   top: 8,
                   fontSize: 10.5,
-                  color: "var(--ink-40)",
+                  color: "var(--ink-4)",
                   whiteSpace: "nowrap",
                 }}
               >
@@ -130,7 +130,7 @@ export function TimelineView({ projects }: { projects: TimelineProject[] }) {
         {/* Month gridlines + today line, spanning the full body height */}
         <div style={{ position: "absolute", top: AXIS_H, left: LABEL_W, width: totalWidth, height: totalHeight - AXIS_H, pointerEvents: "none" }}>
           {months.map((m, i) => (
-            <div key={i} style={{ position: "absolute", left: m.x, top: 0, bottom: 0, width: 1, background: "var(--ink-10)" }} />
+            <div key={i} style={{ position: "absolute", left: m.x, top: 0, bottom: 0, width: 1, background: "var(--line-soft)" }} />
           ))}
           <div
             style={{
@@ -139,7 +139,7 @@ export function TimelineView({ projects }: { projects: TimelineProject[] }) {
               top: 0,
               bottom: 0,
               width: 1.5,
-              background: "var(--magenta)",
+              background: "var(--blue)",
               opacity: 0.6,
             }}
             title="Today"
@@ -153,10 +153,10 @@ export function TimelineView({ projects }: { projects: TimelineProject[] }) {
           const barStart = start ?? end;
           const barEnd = end ?? start;
           const status = p.status as ProjectStatus;
-          const barColor = PROJECT_STATUS_ACCENT[status] ?? "var(--ink-40)";
+          const barColor = PROJECT_STATUS_ACCENT[status] ?? "var(--ink-4)";
 
           return (
-            <div key={p.id} style={{ display: "flex", height: ROW_H, borderBottom: "1px solid var(--ink-10)" }}>
+            <div key={p.id} style={{ display: "flex", height: ROW_H, borderBottom: "1px solid var(--line-soft)" }}>
               <div
                 style={{
                   width: LABEL_W,
@@ -164,8 +164,8 @@ export function TimelineView({ projects }: { projects: TimelineProject[] }) {
                   position: "sticky",
                   left: 0,
                   zIndex: 2,
-                  background: "var(--paper-pure)",
-                  borderRight: "1px solid var(--hairline)",
+                  background: "var(--surface)",
+                  borderRight: "1px solid var(--line)",
                   padding: "6px 12px",
                   display: "flex",
                   flexDirection: "column",
@@ -181,7 +181,7 @@ export function TimelineView({ projects }: { projects: TimelineProject[] }) {
                 >
                   {p.name}
                 </Link>
-                <span className="truncate" style={{ fontSize: 10.5, color: "var(--ink-40)" }}>
+                <span className="truncate" style={{ fontSize: 10.5, color: "var(--ink-4)" }}>
                   {p.currentPhaseName ?? "Unphased"}
                 </span>
               </div>
@@ -228,7 +228,7 @@ export function TimelineView({ projects }: { projects: TimelineProject[] }) {
                   const due = parseDate(m.dueDate);
                   if (!due) return null;
                   const x = dayOffset(rangeStart, due) * PX_PER_DAY;
-                  const tone = m.completedAt ? "var(--success)" : m.overdue ? "var(--danger)" : "var(--ink-60)";
+                  const tone = m.completedAt ? "var(--ok)" : m.overdue ? "var(--crit)" : "var(--ink-3)";
                   return (
                     <div
                       key={m.id}
@@ -242,7 +242,7 @@ export function TimelineView({ projects }: { projects: TimelineProject[] }) {
                         height: 7,
                         borderRadius: 999,
                         background: tone,
-                        border: "1.5px solid var(--paper)",
+                        border: "1.5px solid var(--canvas)",
                       }}
                     />
                   );

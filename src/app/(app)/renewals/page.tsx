@@ -27,29 +27,29 @@ function daysUntil(dateStr: string): number {
 function dueChip(days: number): React.CSSProperties {
   if (days < 0) {
     return {
-      color: "var(--danger)",
-      background: "var(--danger-wash)",
-      border: "1px solid var(--danger-edge)",
+      color: "var(--crit)",
+      background: "var(--crit-bg)",
+      border: "1px solid var(--crit-line)",
     };
   }
   if (days <= 30) {
     return {
-      color: "var(--danger)",
-      background: "var(--danger-wash)",
-      border: "1px solid var(--danger-edge)",
+      color: "var(--crit)",
+      background: "var(--crit-bg)",
+      border: "1px solid var(--crit-line)",
     };
   }
   if (days <= 90) {
     return {
-      color: "var(--warning)",
-      background: "var(--warning-wash)",
-      border: "1px solid var(--warning-edge)",
+      color: "var(--warn)",
+      background: "var(--warn-bg)",
+      border: "1px solid var(--warn-line)",
     };
   }
   return {
-    color: "var(--ink-60)",
-    background: "var(--paper-3)",
-    border: "1px solid var(--ink-20)",
+    color: "var(--ink-3)",
+    background: "var(--sunken)",
+    border: "1px solid var(--line)",
   };
 }
 

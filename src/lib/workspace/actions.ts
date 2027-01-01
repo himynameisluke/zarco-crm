@@ -7,7 +7,7 @@ import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { workspaceMembers, workspaces } from "@/lib/db/schema";
-import { createClient } from "@/lib/supabase/server";
+import { getSessionUser } from "@/lib/auth";
 import { CURRENT_WORKSPACE_COOKIE } from "./current";
 import { seedDemoWorkspace } from "./seed-demo";
 
@@ -18,10 +18,7 @@ import { seedDemoWorkspace } from "./seed-demo";
  * but better to fail fast at the switch point).
  */
 export async function switchWorkspace(workspaceId: string): Promise<void> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) {
     throw new Error("Not signed in");
   }
@@ -65,10 +62,7 @@ export async function switchWorkspace(workspaceId: string): Promise<void> {
  * the existing one (UI not built yet) if you want to start over.
  */
 export async function createDemoWorkspace(): Promise<void> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) {
     throw new Error("Not signed in");
   }
@@ -138,10 +132,7 @@ export async function createDemoWorkspace(): Promise<void> {
  * switcher UI (phase 2).
  */
 export async function listMyWorkspaces() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) return [];
 
   return await db

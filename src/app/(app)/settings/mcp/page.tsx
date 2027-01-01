@@ -282,7 +282,7 @@ export default async function MCPSettingsPage() {
                 className="t-mono"
                 style={{
                   fontSize: 12,
-                  background: "var(--surface-3)",
+                  background: "var(--surface)",
                   padding: "1px 5px",
                   borderRadius: 3,
                 }}
@@ -459,7 +459,7 @@ export default async function MCPSettingsPage() {
                   gap: 8,
                 }}
               >
-                <Zap size={14} color="var(--magenta)" />
+                <Zap size={14} color="var(--blue)" />
                 Recent MCP activity
               </h2>
               <span className="t-mono" style={{ fontSize: 11, color: "var(--ink-4)" }}>
@@ -486,14 +486,14 @@ export default async function MCPSettingsPage() {
                       key={a.id}
                       style={{
                         padding: "12px 16px",
-                        borderBottom: "1px solid var(--hairline)",
+                        borderBottom: "1px solid var(--line)",
                         display: "flex",
                         gap: 12,
                       }}
                     >
                       <Zap
                         size={13}
-                        color="var(--magenta)"
+                        color="var(--blue)"
                         style={{ marginTop: 2, flexShrink: 0 }}
                       />
                       <div style={{ flex: 1, minWidth: 0 }}>

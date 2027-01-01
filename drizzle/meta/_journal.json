@@ -64,6 +64,13 @@
       "when": 1785354363924,
       "tag": "0008_cute_speed_demon",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798822316882,
+      "tag": "0009_platform",
+      "breakpoints": true
     }
   ]
 }

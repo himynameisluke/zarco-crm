@@ -8,8 +8,8 @@ export function FunnelChart({ data }: { data: FunnelResult }) {
         {data.stages.map((s) => (
           <div key={s.stage} style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <span style={{ width: 96, fontSize: 12, color: "var(--ink-2)" }}>{s.label}</span>
-            <div style={{ flex: 1, height: 20, background: "var(--paper-3)", borderRadius: 4, overflow: "hidden" }}>
-              <div style={{ height: "100%", width: `${(s.count / max) * 100}%`, background: "var(--magenta)", opacity: 0.85 }} />
+            <div style={{ flex: 1, height: 20, background: "var(--sunken)", borderRadius: 4, overflow: "hidden" }}>
+              <div style={{ height: "100%", width: `${(s.count / max) * 100}%`, background: "var(--blue)", opacity: 0.85 }} />
             </div>
             <span className="t-mono" style={{ width: 28, textAlign: "right", fontSize: 12, color: "var(--ink)" }}>{s.count}</span>
             <span className="t-mono" style={{ width: 44, textAlign: "right", fontSize: 11, color: "var(--ink-4)" }}>

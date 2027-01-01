@@ -63,12 +63,12 @@ import { STAGE_WEIGHTS } from "@/lib/deals/weights";
 // Mirrors STAGE_ACCENT in src/components/deals/kanban-board.tsx — keep
 // the two in sync when you change either.
 const STAGE_ACCENT: Record<DealStage, string> = {
-  lead: "var(--ink-40)",
-  qualified: "var(--info)",
-  proposal: "var(--warning)",
-  negotiation: "var(--magenta)",
-  won: "var(--success)",
-  lost: "var(--danger)",
+  lead: "var(--ink-4)",
+  qualified: "var(--blue)",
+  proposal: "var(--warn)",
+  negotiation: "var(--blue)",
+  won: "var(--ok)",
+  lost: "var(--crit)",
 };
 
 function greeting(): string {
@@ -125,9 +125,9 @@ function KPI({
               display: "inline-flex",
               alignItems: "center",
               gap: 3,
-              fontFamily: "var(--code)",
+              fontFamily: "var(--mono)",
               fontSize: 10.5,
-              color: isPositive ? "var(--success)" : "var(--danger)",
+              color: isPositive ? "var(--ok)" : "var(--crit)",
             }}
           >
             {isPositive ? (
@@ -154,7 +154,7 @@ function KPI({
           style={{
             fontSize: 11.5,
             color: "var(--ink-4)",
-            fontFamily: "var(--code)",
+            fontFamily: "var(--mono)",
           }}
         >
           {sub}
@@ -217,7 +217,7 @@ function StageBar({
           style={{
             fontSize: 13,
             color: "var(--ink-3)",
-            fontFamily: "var(--code)",
+            fontFamily: "var(--mono)",
             marginLeft: 6,
           }}
         >
@@ -233,7 +233,7 @@ function StageBar({
           height: 8,
           borderRadius: 4,
           overflow: "hidden",
-          background: "var(--surface-2)",
+          background: "var(--surface)",
         }}
       >
         {openStages.map((s) => (
@@ -265,8 +265,8 @@ function StageBar({
               gap: 4,
               padding: "8px 10px",
               borderRadius: 6,
-              border: "1px solid var(--hairline)",
-              background: "var(--surface-1)",
+              border: "1px solid var(--line)",
+              background: "var(--canvas)",
               textDecoration: "none",
               color: "inherit",
             }}
@@ -315,18 +315,18 @@ const ACTIVITY_CONFIG: Record<
   string,
   { icon: typeof Mail; color: string }
 > = {
-  email: { icon: Mail, color: "var(--ink-60)" },
-  call: { icon: Phone, color: "var(--ink-60)" },
-  meeting: { icon: Calendar, color: "var(--ink-60)" },
-  note: { icon: StickyNote, color: "var(--ink-60)" },
-  status_change: { icon: ChevronRight, color: "var(--ink-60)" },
-  quote_sent: { icon: FileText, color: "var(--ink-60)" },
-  quote_viewed: { icon: FileText, color: "var(--ink-60)" },
-  quote_accepted: { icon: FileText, color: "var(--success)" },
-  task_completed: { icon: ChevronRight, color: "var(--success)" },
-  milestone_completed: { icon: CheckCircle2, color: "var(--success)" },
-  risk_raised: { icon: AlertTriangle, color: "var(--ink-60)" },
-  risk_resolved: { icon: ShieldCheck, color: "var(--success)" },
+  email: { icon: Mail, color: "var(--ink-3)" },
+  call: { icon: Phone, color: "var(--ink-3)" },
+  meeting: { icon: Calendar, color: "var(--ink-3)" },
+  note: { icon: StickyNote, color: "var(--ink-3)" },
+  status_change: { icon: ChevronRight, color: "var(--ink-3)" },
+  quote_sent: { icon: FileText, color: "var(--ink-3)" },
+  quote_viewed: { icon: FileText, color: "var(--ink-3)" },
+  quote_accepted: { icon: FileText, color: "var(--ok)" },
+  task_completed: { icon: ChevronRight, color: "var(--ok)" },
+  milestone_completed: { icon: CheckCircle2, color: "var(--ok)" },
+  risk_raised: { icon: AlertTriangle, color: "var(--ink-3)" },
+  risk_resolved: { icon: ShieldCheck, color: "var(--ok)" },
 };
 
 function ActivityItem({
@@ -345,17 +345,17 @@ function ActivityItem({
 }) {
   const config = ACTIVITY_CONFIG[activity.type] ?? {
     icon: ChevronRight,
-    color: "var(--ink-60)",
+    color: "var(--ink-3)",
   };
   const Icon = activity.source === "mcp" ? Zap : config.icon;
-  const color = activity.source === "mcp" ? "var(--magenta)" : config.color;
+  const color = activity.source === "mcp" ? "var(--blue)" : config.color;
   return (
     <li
       style={{
         display: "flex",
         gap: 12,
         padding: "10px 4px",
-        borderBottom: "1px solid var(--hairline)",
+        borderBottom: "1px solid var(--line)",
       }}
     >
       <span
@@ -363,7 +363,7 @@ function ActivityItem({
           width: 22,
           height: 22,
           borderRadius: 6,
-          background: "var(--surface-3)",
+          background: "var(--surface)",
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
@@ -644,7 +644,7 @@ export async function Dashboard({ userEmail }: { userEmail: string }) {
                 {openDealCount} open deal{openDealCount === 1 ? "" : "s"} in
                 pipeline · {recentActivities.length} recent activit
                 {recentActivities.length === 1 ? "y" : "ies"} ·{" "}
-                <span style={{ color: "var(--magenta)", fontWeight: 600 }}>
+                <span style={{ color: "var(--blue)", fontWeight: 600 }}>
                   {overdue.length > 0
                     ? `${overdue.length} task${overdue.length === 1 ? "" : "s"} overdue.`
                     : "you're all caught up."}
@@ -657,9 +657,9 @@ export async function Dashboard({ userEmail }: { userEmail: string }) {
                   href="/settings/mcp"
                   className="chip"
                   style={{
-                    background: "var(--magenta-wash)",
+                    background: "var(--blue-soft)",
                     border: "1px solid transparent",
-                    color: "var(--magenta-ink)",
+                    color: "var(--blue-h)",
                     textDecoration: "none",
                     display: "inline-flex",
                     alignItems: "center",
@@ -668,7 +668,7 @@ export async function Dashboard({ userEmail }: { userEmail: string }) {
                   }}
                   title={`${mcpClientCount} Claude client${mcpClientCount === 1 ? "" : "s"} connected — ${mcpRecentActivityCount} write${mcpRecentActivityCount === 1 ? "" : "s"} this week. Click to manage.`}
                 >
-                  <Zap size={11} color="var(--magenta)" />
+                  <Zap size={11} color="var(--blue)" />
                   Claude · {mcpRecentActivityCount} write
                   {mcpRecentActivityCount === 1 ? "" : "s"}
                 </Link>
@@ -905,7 +905,7 @@ export async function Dashboard({ userEmail }: { userEmail: string }) {
                     <li style={{ marginTop: 8, padding: "0 4px" }}>
                       <span
                         className="t-eyebrow"
-                        style={{ fontSize: 9.5, color: "var(--danger)" }}
+                        style={{ fontSize: 9.5, color: "var(--crit)" }}
                       >
                         Overdue · {overdue.length}
                       </span>
@@ -925,7 +925,7 @@ export async function Dashboard({ userEmail }: { userEmail: string }) {
                             width: 14,
                             height: 14,
                             marginTop: 2,
-                            border: "1.5px solid var(--danger)",
+                            border: "1.5px solid var(--crit)",
                             borderRadius: 3.5,
                             flexShrink: 0,
                           }}
@@ -951,7 +951,7 @@ export async function Dashboard({ userEmail }: { userEmail: string }) {
                               className="t-mono"
                               style={{
                                 fontSize: 10,
-                                color: "var(--danger)",
+                                color: "var(--crit)",
                               }}
                             >
                               overdue · {formatRelative(t.dueAt)}
@@ -974,7 +974,7 @@ export async function Dashboard({ userEmail }: { userEmail: string }) {
               style={{
                 // System forbids gradients on cards; the magenta wash carries
                 // the "this is the Claude/MCP CTA" cue on its own.
-                background: "var(--magenta-wash)",
+                background: "var(--blue-soft)",
                 borderColor: "transparent",
               }}
             >
@@ -989,7 +989,7 @@ export async function Dashboard({ userEmail }: { userEmail: string }) {
                 <div
                   style={{ display: "flex", alignItems: "center", gap: 8 }}
                 >
-                  <Zap size={13} color="var(--magenta)" />
+                  <Zap size={13} color="var(--blue)" />
                   <span
                     className="t-label"
                     style={{ fontSize: 12, color: "var(--ink)" }}
@@ -1048,7 +1048,7 @@ export async function Dashboard({ userEmail }: { userEmail: string }) {
                       style={{
                         margin: "4px 0",
                         border: 0,
-                        borderTop: "1px solid var(--hairline)",
+                        borderTop: "1px solid var(--line)",
                       }}
                     />
                     <p
@@ -1064,7 +1064,7 @@ export async function Dashboard({ userEmail }: { userEmail: string }) {
                     >
                       <Sparkles
                         size={11}
-                        color="var(--magenta)"
+                        color="var(--blue)"
                         style={{ marginTop: 3, flexShrink: 0 }}
                       />
                       Tools available: find/get/search across the CRM, create +

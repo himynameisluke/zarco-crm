@@ -53,18 +53,18 @@ const TYPE_CONFIG: Record<
   // Activity-type icons stay ink-60 — the icon shape carries the meaning, and
   // the system avoids color-coding by category. The one accent reserved is
   // for MCP-sourced activity, handled separately downstream.
-  email: { icon: Mail, color: "var(--ink-60)", label: "Email" },
-  call: { icon: Phone, color: "var(--ink-60)", label: "Call" },
-  meeting: { icon: Calendar, color: "var(--ink-60)", label: "Meeting" },
-  note: { icon: StickyNote, color: "var(--ink-60)", label: "Note" },
-  status_change: { icon: ChevronRight, color: "var(--ink-60)", label: "Status" },
-  task_completed: { icon: CheckSquare, color: "var(--success)", label: "Task done" },
-  quote_sent: { icon: FileText, color: "var(--ink-60)", label: "Quote sent" },
-  quote_viewed: { icon: FileText, color: "var(--ink-60)", label: "Quote viewed" },
-  quote_accepted: { icon: FileText, color: "var(--success)", label: "Quote accepted" },
-  milestone_completed: { icon: CheckCircle2, color: "var(--success)", label: "Milestone" },
-  risk_raised: { icon: AlertTriangle, color: "var(--ink-60)", label: "Risk raised" },
-  risk_resolved: { icon: ShieldCheck, color: "var(--success)", label: "Risk resolved" },
+  email: { icon: Mail, color: "var(--ink-3)", label: "Email" },
+  call: { icon: Phone, color: "var(--ink-3)", label: "Call" },
+  meeting: { icon: Calendar, color: "var(--ink-3)", label: "Meeting" },
+  note: { icon: StickyNote, color: "var(--ink-3)", label: "Note" },
+  status_change: { icon: ChevronRight, color: "var(--ink-3)", label: "Status" },
+  task_completed: { icon: CheckSquare, color: "var(--ok)", label: "Task done" },
+  quote_sent: { icon: FileText, color: "var(--ink-3)", label: "Quote sent" },
+  quote_viewed: { icon: FileText, color: "var(--ink-3)", label: "Quote viewed" },
+  quote_accepted: { icon: FileText, color: "var(--ok)", label: "Quote accepted" },
+  milestone_completed: { icon: CheckCircle2, color: "var(--ok)", label: "Milestone" },
+  risk_raised: { icon: AlertTriangle, color: "var(--ink-3)", label: "Risk raised" },
+  risk_resolved: { icon: ShieldCheck, color: "var(--ok)", label: "Risk resolved" },
 };
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -163,7 +163,7 @@ export default async function ActivityPage({
             alignItems: "center",
             gap: 8,
             padding: "10px 16px",
-            borderBottom: "1px solid var(--hairline)",
+            borderBottom: "1px solid var(--line)",
             flexWrap: "wrap",
           }}
         >
@@ -180,9 +180,9 @@ export default async function ActivityPage({
             style={
               !typeFilter
                 ? {
-                    background: "var(--amber-soft)",
+                    background: "var(--blue-soft)",
                     color: "var(--ink)",
-                    borderColor: "var(--amber-soft)",
+                    borderColor: "var(--blue-soft)",
                   }
                 : undefined
             }
@@ -202,9 +202,9 @@ export default async function ActivityPage({
                 style={
                   active
                     ? {
-                        background: "var(--amber-soft)",
+                        background: "var(--blue-soft)",
                         color: "var(--ink)",
-                        borderColor: "var(--amber-soft)",
+                        borderColor: "var(--blue-soft)",
                       }
                     : undefined
                 }
@@ -217,7 +217,7 @@ export default async function ActivityPage({
             style={{
               width: 1,
               height: 16,
-              background: "var(--hairline)",
+              background: "var(--line)",
               margin: "0 4px",
             }}
           />
@@ -230,9 +230,9 @@ export default async function ActivityPage({
             style={
               !sourceFilter
                 ? {
-                    background: "var(--amber-soft)",
+                    background: "var(--blue-soft)",
                     color: "var(--ink)",
-                    borderColor: "var(--amber-soft)",
+                    borderColor: "var(--blue-soft)",
                   }
                 : undefined
             }
@@ -252,9 +252,9 @@ export default async function ActivityPage({
                 style={
                   active
                     ? {
-                        background: "var(--amber-soft)",
+                        background: "var(--blue-soft)",
                         color: "var(--ink)",
-                        borderColor: "var(--amber-soft)",
+                        borderColor: "var(--blue-soft)",
                       }
                     : undefined
                 }
@@ -294,7 +294,7 @@ export default async function ActivityPage({
                 };
                 const isMcp = (a.source as string) === "mcp";
                 const Icon = isMcp ? Zap : config.icon;
-                const iconColor = isMcp ? "var(--amber)" : config.color;
+                const iconColor = isMcp ? "var(--blue)" : config.color;
                 const subjectLabel =
                   a.subjectType === "contact"
                     ? [a.contactFirstName, a.contactLastName].filter(Boolean).join(" ")
@@ -311,7 +311,7 @@ export default async function ActivityPage({
                       display: "flex",
                       gap: 12,
                       padding: "12px 16px",
-                      borderBottom: "1px solid var(--hairline)",
+                      borderBottom: "1px solid var(--line)",
                     }}
                   >
                     <span
@@ -319,7 +319,7 @@ export default async function ActivityPage({
                         width: 24,
                         height: 24,
                         borderRadius: 6,
-                        background: "var(--surface-3)",
+                        background: "var(--surface)",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
@@ -354,7 +354,7 @@ export default async function ActivityPage({
                               fontSize: 12,
                               color: "var(--ink-3)",
                               textDecoration: "underline",
-                              textDecorationColor: "var(--hairline-2)",
+                              textDecorationColor: "var(--line-2)",
                               textUnderlineOffset: 3,
                             }}
                           >

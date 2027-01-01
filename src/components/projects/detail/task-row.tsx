@@ -114,12 +114,12 @@ export function TaskRow({
             marginTop: 3,
             border:
               task.status === "done"
-                ? "1.5px solid var(--magenta)"
+                ? "1.5px solid var(--blue)"
                 : overdue
-                  ? "1.5px solid var(--danger)"
-                  : "1.5px solid var(--ink-40)",
+                  ? "1.5px solid var(--crit)"
+                  : "1.5px solid var(--ink-4)",
             borderRadius: 3.5,
-            background: task.status === "done" ? "var(--magenta)" : "transparent",
+            background: task.status === "done" ? "var(--blue)" : "transparent",
             flexShrink: 0,
             cursor: "pointer",
             padding: 0,
@@ -131,14 +131,14 @@ export function TaskRow({
               className="truncate text-sm"
               style={{
                 textDecoration: task.status === "done" ? "line-through" : "none",
-                color: task.status === "done" ? "var(--ink-40)" : undefined,
+                color: task.status === "done" ? "var(--ink-4)" : undefined,
               }}
             >
               {task.title}
             </span>
             <PriorityChip priority={task.priority} />
             {overdue ? (
-              <span style={{ fontSize: 11, color: "var(--danger)" }}>Overdue</span>
+              <span style={{ fontSize: 11, color: "var(--crit)" }}>Overdue</span>
             ) : null}
           </div>
           {task.description ? (

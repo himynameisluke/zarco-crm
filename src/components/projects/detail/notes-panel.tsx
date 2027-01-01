@@ -1,7 +1,7 @@
 import { StickyNote } from "lucide-react";
 
 import { EmptyState } from "@/components/empty-state";
-import { ActivityComposer } from "@/components/activity/activity-composer";
+import { ActivityComposer } from "@/components/timeline/composer";
 import type { ProjectActivityRow } from "./types";
 
 export function NotesPanel({
@@ -15,7 +15,7 @@ export function NotesPanel({
 
   return (
     <div className="space-y-4">
-      <ActivityComposer subjectType="project" subjectId={projectId} />
+      <ActivityComposer subject={{ type: "project", id: projectId }} />
 
       {notes.length === 0 ? (
         <EmptyState

@@ -2,45 +2,45 @@
 
 import { useActionState, useTransition, type FormEvent } from "react";
 
-/**
- * Wrapper around useActionState for create/edit forms that PRESERVE their
- * input on a validation error.
- *
- * React 19 automatically resets an uncontrolled form's fields after a
- * `<form action={fn}>` submission — including when the action returns a
- * validation error. That wiped everything the user typed and forced a full
- * re-entry (audit finding C17).
- *
- * The fix: submit via onSubmit + preventDefault and dispatch the action
- * ourselves. Because the native `action`-prop submission never happens,
- * React does no auto-reset, so the entered values stay put on error. Native
- * `required` / input validation still runs first (the browser blocks submit
- * and onSubmit never fires), so nothing about client validation changes.
- *
- * These forms redirect on success, so there's no case where we'd WANT the
- * reset — inline composers that clear-on-success keep using useActionState
- * with the action prop directly.
- */
-type FormResult = { error?: string } | void;
-type FormAction = (
-  state: FormResult | null,
-  payload: FormData,
-) => FormResult | Promise<FormResult>;
+import type { FormState } from "@/lib/forms";
 
-export function useActionForm(action: FormAction) {
-  const [state, formAction, isActionPending] = useActionState(action, null);
+type FormAction = (state: FormState, payload: FormData) => FormState | void | Promise<FormState | void>;
+
+/**
+ * For every form that can fail. It keeps what was typed when the action
+ * returns an error: React 19 empties a `<form action={fn}>` after each
+ * submission, failed ones included.
+ *
+ *   const form = useActionForm(saveDeal.bind(null, deal.id));
+ *   <form onSubmit={form.onSubmit}> … error={form.state?.fieldErrors?.name}
+ *   <SubmitButton pending={form.pending}>Save</SubmitButton>
+ *
+ * An action that redirects never comes back. For one that stays on the page,
+ * `onSuccess` runs when it returns no error: empty the form or close the
+ * dialog there.
+ */
+export function useActionForm(
+  action: FormAction,
+  { onSuccess }: { onSuccess?: (form: HTMLFormElement) => void } = {},
+) {
   const [isTransitionPending, startTransition] = useTransition();
+  const [state, dispatch, isActionPending] = useActionState(
+    async (previous: FormState, { data, form }: { data: FormData; form: HTMLFormElement }) => {
+      const result = (await action(previous, data)) ?? null;
+      if (!result?.error) onSuccess?.(form);
+      return result;
+    },
+    null,
+  );
 
   function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const formData = new FormData(e.currentTarget);
-    startTransition(() => formAction(formData));
+    const form = e.currentTarget;
+    // The button pressed matters: "Save" and "Save and send" share one form.
+    const submitter = (e.nativeEvent as SubmitEvent).submitter;
+    const data = new FormData(form, submitter);
+    startTransition(() => dispatch({ data, form }));
   }
 
-  return {
-    // Cast away the `void` arm so callers get a clean `state?.error`.
-    state: state as { error?: string } | null,
-    pending: isActionPending || isTransitionPending,
-    onSubmit,
-  };
+  return { state, pending: isActionPending || isTransitionPending, onSubmit };
 }

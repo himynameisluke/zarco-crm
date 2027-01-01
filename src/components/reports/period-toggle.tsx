@@ -17,9 +17,9 @@ export function PeriodToggle({ current }: { current: ReportPeriod }) {
               borderRadius: 999,
               fontSize: 11,
               textDecoration: "none",
-              border: `1px solid ${active ? "var(--magenta)" : "var(--hairline)"}`,
-              color: active ? "var(--magenta)" : "var(--ink-3)",
-              background: active ? "var(--paper-3)" : "transparent",
+              border: `1px solid ${active ? "var(--blue)" : "var(--line)"}`,
+              color: active ? "var(--blue)" : "var(--ink-3)",
+              background: active ? "var(--sunken)" : "transparent",
             }}
           >
             {p}

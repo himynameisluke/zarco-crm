@@ -50,7 +50,7 @@ export function PublicDecisionButtons({ token }: { token: string }) {
         </button>
       </div>
       {error ? (
-        <p style={{ fontSize: 12, color: "var(--danger)", margin: 0 }}>{error}</p>
+        <p style={{ fontSize: 12, color: "var(--crit)", margin: 0 }}>{error}</p>
       ) : null}
     </div>
   );

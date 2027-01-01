@@ -186,7 +186,7 @@ export function MilestonesPanel({
               <li
                 key={m.id}
                 className="flex items-start justify-between gap-3 rounded-lg border p-3"
-                style={overdue ? { borderColor: "var(--danger-edge)", background: "var(--danger-wash)" } : undefined}
+                style={overdue ? { borderColor: "var(--crit-line)", background: "var(--crit-bg)" } : undefined}
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
@@ -194,12 +194,12 @@ export function MilestonesPanel({
                       className="text-sm font-medium"
                       style={{
                         textDecoration: m.completedAt ? "line-through" : "none",
-                        color: m.completedAt ? "var(--ink-40)" : undefined,
+                        color: m.completedAt ? "var(--ink-4)" : undefined,
                       }}
                     >
                       {m.name}
                     </span>
-                    {overdue ? <span style={{ fontSize: 11, color: "var(--danger)" }}>Overdue</span> : null}
+                    {overdue ? <span style={{ fontSize: 11, color: "var(--crit)" }}>Overdue</span> : null}
                   </div>
                   <div className="mt-1 flex flex-wrap gap-3 text-xs text-muted-foreground">
                     <span>{m.dueDate ? formatDateShort(m.dueDate) : "No due date"}</span>

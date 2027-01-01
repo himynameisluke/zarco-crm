@@ -68,7 +68,7 @@ export function TemplateEditForm({
         <button type="submit" className="btn btn-primary" disabled={pending}>
           {pending ? "Saving…" : "Save details"}
         </button>
-        {state?.error ? <span style={{ fontSize: 11.5, color: "var(--danger)" }}>{state.error}</span> : null}
+        {state?.error ? <span style={{ fontSize: 11.5, color: "var(--crit)" }}>{state.error}</span> : null}
       </div>
     </form>
   );

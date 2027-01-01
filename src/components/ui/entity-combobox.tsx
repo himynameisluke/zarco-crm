@@ -138,7 +138,7 @@ export function EntityCombobox({
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
         className={cn(
-          "flex h-9 w-full items-center justify-between gap-2 rounded-md border bg-transparent px-3 py-1 text-sm shadow-sm transition-colors",
+          "flex h-[var(--ctrl-h)] w-full items-center justify-between gap-2 rounded-md border bg-surface px-3 py-1 text-[13.5px] transition-colors",
           "border-input hover:border-ring focus:outline-none focus:ring-2 focus:ring-ring",
           disabled && "cursor-not-allowed opacity-50",
         )}
@@ -158,7 +158,7 @@ export function EntityCombobox({
 
       {open ? (
         <div
-          className="absolute left-0 right-0 z-50 mt-1 rounded-md border bg-popover text-popover-foreground shadow-md"
+          className="absolute left-0 right-0 z-50 mt-1 rounded-md bg-popover text-popover-foreground shadow-pop"
           style={{ minWidth: "100%" }}
         >
           <Command shouldFilter={false}>
@@ -201,7 +201,7 @@ export function EntityCombobox({
                   <CommandItem
                     value={`__create__${trimmed}`}
                     onSelect={handleCreate}
-                    className="text-primary"
+                    className="font-medium text-link"
                   >
                     <Plus size={14} />
                     <span>

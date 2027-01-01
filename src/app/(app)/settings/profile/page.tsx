@@ -84,7 +84,7 @@ export default async function ProfilePage() {
               <hr
                 style={{
                   border: 0,
-                  borderTop: "1px solid var(--hairline)",
+                  borderTop: "1px solid var(--line)",
                   margin: 0,
                 }}
               />

@@ -84,9 +84,9 @@ export default async function DealsPage({
     borderRadius: 999,
     fontSize: 11,
     textDecoration: "none",
-    border: `1px solid ${active ? "var(--magenta)" : "var(--hairline)"}`,
-    color: active ? "var(--magenta)" : "var(--ink-3)",
-    background: active ? "var(--paper-3)" : "transparent",
+    border: `1px solid ${active ? "var(--blue)" : "var(--line)"}`,
+    color: active ? "var(--blue)" : "var(--ink-3)",
+    background: active ? "var(--sunken)" : "transparent",
     whiteSpace: "nowrap" as const,
   });
 
@@ -110,7 +110,7 @@ export default async function DealsPage({
             alignItems: "center",
             gap: 14,
             padding: "10px 16px",
-            borderBottom: "1px solid var(--hairline)",
+            borderBottom: "1px solid var(--line)",
             fontSize: 11.5,
             color: "var(--ink-3)",
             flexWrap: "wrap",
@@ -178,7 +178,7 @@ export default async function DealsPage({
               gap: 5,
             }}
           >
-            <Sparkles size={11} color="var(--magenta)" />
+            <Sparkles size={11} color="var(--blue)" />
             Claude is watching this board
           </span>
         </div>
@@ -220,7 +220,7 @@ export default async function DealsPage({
             alignItems: "center",
             gap: 16,
             padding: "8px 16px",
-            borderTop: "1px solid var(--hairline)",
+            borderTop: "1px solid var(--line)",
             fontSize: 11,
             color: "var(--ink-4)",
             flexShrink: 0,
@@ -232,39 +232,39 @@ export default async function DealsPage({
           <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
             <span
               style={{
-                fontFamily: "var(--code)",
+                fontFamily: "var(--mono)",
                 fontSize: 9.5,
                 padding: "1px 5px",
                 borderRadius: 3,
-                background: "var(--paper-3)",
-                color: "var(--ink-60)",
-                border: "1px solid var(--ink-20)",
+                background: "var(--sunken)",
+                color: "var(--ink-3)",
+                border: "1px solid var(--line)",
               }}
             >
               0–6d
             </span>
             <span
               style={{
-                fontFamily: "var(--code)",
+                fontFamily: "var(--mono)",
                 fontSize: 9.5,
                 padding: "1px 5px",
                 borderRadius: 3,
-                background: "var(--warning-wash)",
-                color: "var(--warning)",
-                border: "1px solid var(--warning-edge)",
+                background: "var(--warn-bg)",
+                color: "var(--warn)",
+                border: "1px solid var(--warn-line)",
               }}
             >
               7–13d
             </span>
             <span
               style={{
-                fontFamily: "var(--code)",
+                fontFamily: "var(--mono)",
                 fontSize: 9.5,
                 padding: "1px 5px",
                 borderRadius: 3,
-                background: "var(--danger-wash)",
-                color: "var(--danger)",
-                border: "1px solid var(--danger-edge)",
+                background: "var(--crit-bg)",
+                color: "var(--crit)",
+                border: "1px solid var(--crit-line)",
               }}
             >
               14d+

@@ -51,7 +51,7 @@ export function DefaultPhasesEditor({ initialPhases }: { initialPhases: string[]
               alignItems: "center",
               gap: 8,
               padding: "8px 18px",
-              borderBottom: "1px solid var(--hairline)",
+              borderBottom: "1px solid var(--line)",
             }}
           >
             <span
@@ -119,7 +119,7 @@ export function DefaultPhasesEditor({ initialPhases }: { initialPhases: string[]
         ) : null}
       </ul>
 
-      <div style={{ display: "flex", gap: 8, padding: "12px 18px", borderTop: "1px solid var(--hairline)" }}>
+      <div style={{ display: "flex", gap: 8, padding: "12px 18px", borderTop: "1px solid var(--line)" }}>
         <div className="input" style={{ flex: 1, height: 32, paddingLeft: 12 }}>
           <input
             value={draft}
@@ -144,7 +144,7 @@ export function DefaultPhasesEditor({ initialPhases }: { initialPhases: string[]
       </div>
 
       {state?.error ? (
-        <div style={{ padding: "0 18px 14px", fontSize: 11.5, color: "var(--danger)" }}>
+        <div style={{ padding: "0 18px 14px", fontSize: 11.5, color: "var(--crit)" }}>
           {state.error}
         </div>
       ) : null}

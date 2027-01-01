@@ -44,7 +44,7 @@ function parseFormData(formData: FormData) {
     organizationId: formData.get("organizationId"),
     primaryContactId: formData.get("primaryContactId"),
     ownerId: formData.get("ownerId"),
-    lostReason: formData.get("lostReason"),
+    lostReason: formData.get("lostReason") ?? undefined,
   });
 }
 

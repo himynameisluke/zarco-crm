@@ -13,7 +13,7 @@ export function DeleteTemplateButton({ templateId, name }: { templateId: string;
       type="button"
       className="btn"
       disabled={pending}
-      style={{ color: "var(--danger)" }}
+      style={{ color: "var(--crit)" }}
       onClick={() => {
         if (!window.confirm(`Delete template "${name}"? This removes its saved items too.`)) return;
         startTransition(() => {

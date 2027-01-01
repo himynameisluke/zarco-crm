@@ -351,7 +351,7 @@ export function QuoteForm({
             style={{
               marginTop: 12,
               paddingTop: 12,
-              borderTop: "1px solid var(--hairline)",
+              borderTop: "1px solid var(--line)",
               display: "grid",
               gridTemplateColumns: "1fr auto auto",
               gap: 8,

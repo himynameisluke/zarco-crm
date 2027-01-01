@@ -69,19 +69,19 @@ const TONE_STYLES: Record<
   { bg: string; border: string; color: string }
 > = {
   ready: {
-    bg: "var(--success-wash)",
-    border: "var(--success-edge)",
-    color: "var(--success)",
+    bg: "var(--ok-bg)",
+    border: "var(--ok-line)",
+    color: "var(--ok)",
   },
   stub: {
-    bg: "var(--warning-wash)",
-    border: "var(--warning-edge)",
-    color: "var(--warning)",
+    bg: "var(--warn-bg)",
+    border: "var(--warn-line)",
+    color: "var(--warn)",
   },
   "post-mvp": {
-    bg: "var(--paper-3)",
-    border: "var(--ink-20)",
-    color: "var(--ink-60)",
+    bg: "var(--sunken)",
+    border: "var(--line)",
+    color: "var(--ink-3)",
   },
 };
 
@@ -152,7 +152,7 @@ export default function SettingsLanding() {
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
-                        color: "var(--paper)",
+                        color: "var(--canvas)",
                       }}
                     >
                       <Icon size={15} />

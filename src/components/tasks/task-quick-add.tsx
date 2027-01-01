@@ -30,7 +30,7 @@ export function TaskQuickAdd() {
         alignItems: "center",
         gap: 8,
         padding: "10px 16px",
-        borderBottom: "1px solid var(--hairline)",
+        borderBottom: "1px solid var(--line)",
       }}
     >
       <div
@@ -55,7 +55,7 @@ export function TaskQuickAdd() {
           width: 200,
           height: 32,
           paddingLeft: 10,
-          fontFamily: "var(--code)",
+          fontFamily: "var(--mono)",
           fontSize: 12.5,
         }}
         disabled={pending}
@@ -73,7 +73,7 @@ export function TaskQuickAdd() {
         <span
           style={{
             fontSize: 11.5,
-            color: "var(--danger)",
+            color: "var(--crit)",
             marginLeft: 8,
           }}
         >

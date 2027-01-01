@@ -190,7 +190,7 @@ export default async function CampaignDetailPage({
                 style={{
                   fontSize: 11,
                   color: "var(--ink-4)",
-                  borderTop: "1px solid var(--hairline)",
+                  borderTop: "1px solid var(--line)",
                   paddingTop: 10,
                   marginTop: 4,
                   lineHeight: 1.5,
@@ -242,7 +242,7 @@ export default async function CampaignDetailPage({
                         key={s.id}
                         style={{
                           padding: "8px 0",
-                          borderBottom: "1px solid var(--hairline)",
+                          borderBottom: "1px solid var(--line)",
                           display: "flex",
                           alignItems: "baseline",
                           gap: 10,

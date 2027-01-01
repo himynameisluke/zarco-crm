@@ -9,7 +9,7 @@ import {
   quoteLineItems,
   quotes,
 } from "@/lib/db/schema";
-import { ZarcoMark } from "@/components/nav/zarco-mark";
+import { SunMark } from "@/components/brand/sun-mark";
 import { PublicDecisionButtons } from "@/components/quotes/public-decision";
 import { formatDateShort, formatMoney } from "@/lib/format";
 import { isExpired } from "@/lib/quotes/expiry";
@@ -89,7 +89,7 @@ export default async function PublicQuotePage({
         alignItems: "center",
         justifyContent: "flex-start",
         padding: "48px 24px",
-        background: "var(--paper)",
+        background: "var(--canvas)",
       }}
     >
       {/* The previous design had two ambient radial-gradient "blooms" behind
@@ -114,11 +114,11 @@ export default async function PublicQuotePage({
             marginBottom: 32,
           }}
         >
-          <ZarcoMark size={32} />
+          <SunMark size={32} />
           <div style={{ display: "flex", alignItems: "baseline", gap: 1 }}>
             <span
               style={{
-                fontFamily: "var(--display)",
+                fontFamily: "var(--sans)",
                 fontSize: 22,
                 fontWeight: 800,
                 letterSpacing: "-0.03em",
@@ -129,10 +129,10 @@ export default async function PublicQuotePage({
             </span>
             <span
               style={{
-                fontFamily: "var(--display)",
+                fontFamily: "var(--sans)",
                 fontSize: 22,
                 fontWeight: 800,
-                color: "var(--magenta)",
+                color: "var(--blue)",
               }}
             >
               .
@@ -141,7 +141,7 @@ export default async function PublicQuotePage({
           <div style={{ flex: 1 }} />
           <span
             className="t-mono"
-            style={{ fontSize: 11, color: "var(--ink-60)", letterSpacing: "0.06em" }}
+            style={{ fontSize: 11, color: "var(--ink-3)", letterSpacing: "0.06em" }}
           >
             QUOTE {quote.quoteNumber}
           </span>
@@ -203,7 +203,7 @@ export default async function PublicQuotePage({
           <div
             style={{
               paddingTop: 12,
-              borderTop: "1px solid var(--hairline)",
+              borderTop: "1px solid var(--line)",
               display: "grid",
               gridTemplateColumns: "1fr auto",
               gap: 6,
@@ -246,7 +246,7 @@ export default async function PublicQuotePage({
             <div
               style={{
                 padding: 14,
-                background: "var(--surface-2)",
+                background: "var(--surface)",
                 borderRadius: 8,
                 marginBottom: 24,
                 fontSize: 13,
@@ -283,17 +283,17 @@ export default async function PublicQuotePage({
                 borderRadius: 8,
                 background:
                   quote.status === "accepted"
-                    ? "var(--success-wash)"
-                    : "var(--danger-wash)",
+                    ? "var(--ok-bg)"
+                    : "var(--crit-bg)",
                 border: `1px solid ${
                   quote.status === "accepted"
-                    ? "var(--success-edge)"
-                    : "var(--danger-edge)"
+                    ? "var(--ok-line)"
+                    : "var(--crit-line)"
                 }`,
                 color:
                   quote.status === "accepted"
-                    ? "var(--success)"
-                    : "var(--danger)",
+                    ? "var(--ok)"
+                    : "var(--crit)",
               }}
             >
               {quote.status === "accepted" ? (
@@ -315,8 +315,8 @@ export default async function PublicQuotePage({
                 gap: 10,
                 padding: "14px 16px",
                 borderRadius: 8,
-                background: "var(--surface-2)",
-                border: "1px solid var(--hairline)",
+                background: "var(--surface)",
+                border: "1px solid var(--line)",
                 color: "var(--ink-2)",
               }}
             >

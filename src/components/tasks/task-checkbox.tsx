@@ -33,16 +33,16 @@ export function TaskCheckbox({
         height: 14,
         marginTop: 3,
         border: isDone
-          ? "1.5px solid var(--magenta)"
+          ? "1.5px solid var(--blue)"
           : overdue
-            ? "1.5px solid var(--danger)"
-            : "1.5px solid var(--ink-40)",
+            ? "1.5px solid var(--crit)"
+            : "1.5px solid var(--ink-4)",
         borderRadius: 3.5,
-        background: isDone ? "var(--magenta)" : "transparent",
+        background: isDone ? "var(--blue)" : "transparent",
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
-        color: isDone ? "var(--paper)" : "transparent",
+        color: isDone ? "var(--canvas)" : "transparent",
         flexShrink: 0,
         cursor: "pointer",
         padding: 0,
