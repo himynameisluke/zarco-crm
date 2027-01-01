@@ -149,9 +149,9 @@ export async function saveStep(
   const result =
     "stepId" in target
       ? isUuid(target.stepId)
-        ? await updateStep(workspace.id, sequenceId, target.stepId, fields, version)
+        ? await updateStep(workspace.id, sequenceId, target.stepId, fields, version, workspace.userId)
         : GONE
-      : await addStep(workspace.id, sequenceId, Math.trunc(Number(target.position)) || 0, fields);
+      : await addStep(workspace.id, sequenceId, Math.trunc(Number(target.position)) || 0, fields, workspace.userId);
   if (result.error) return { error: result.error };
   revalidatePath(`/sequences/${sequenceId}`);
   redirect(`/sequences/${sequenceId}`);

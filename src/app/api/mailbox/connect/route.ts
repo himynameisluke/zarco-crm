@@ -11,6 +11,7 @@ import { getCurrentWorkspace } from "@/lib/workspace/current";
 export async function GET() {
   const workspace = await getCurrentWorkspace();
   if (!workspace) return NextResponse.json({ error: "Sign in first" }, { status: 401 });
+  // Null in a demo workspace too, which has no mailboxes.
   const app = await getMicrosoftApp(workspace.id);
   if (!app) return NextResponse.redirect(appUrl("/settings/integrations?mailbox_problem=no_app"));
 

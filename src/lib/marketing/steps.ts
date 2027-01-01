@@ -41,6 +41,15 @@ export function whenDue(delayDays: number, index: number): string {
   return `${plural(delayDays, "working day")} after ${since}`;
 }
 
+type Words = { subject: string | null; bodyHtml: string | null };
+
+/** Whether an email's words changed, and not only how long it waits. */
+export const saysSomethingElse = (before: Words, after: Words) =>
+  before.subject !== after.subject || before.bodyHtml !== after.bodyHtml;
+
+/** Stored as the reason when an assistant changed somebody's address. */
+export const NEW_ADDRESS = "new_address";
+
 const REASONS: Record<string, string> = {
   unsubscribed: "They opted out",
   bounced: "Their address bounced",
@@ -48,7 +57,11 @@ const REASONS: Record<string, string> = {
   manual: "They were opted out by hand",
   replied: "They replied",
   stopped: "Stopped by hand",
+  [NEW_ADDRESS]: "An assistant changed their address, so check it first",
 };
 
 /** Why somebody is no longer in a sequence, in words. */
 export const stoppedBecause = (reason: string | null) => (reason ? (REASONS[reason] ?? reason) : null);
+
+/** Whether a person may send them on from where they stopped. Not after an answer or an opt-out. */
+export const canResume = (reason: string | null) => reason === "stopped" || reason === NEW_ADDRESS;

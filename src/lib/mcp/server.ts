@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
+import { withPlainErrors } from "./plain-errors";
 import { registerActivityTools } from "./tools/activities";
 import { registerCommercialTools } from "./tools/commercial";
 import { registerContactTools } from "./tools/contacts";
@@ -60,7 +61,8 @@ export const MCP_INSTRUCTIONS =
  *   - Sends:          send_email, send_quote. Refused unless an admin has
  *                     switched them on in Settings, AI access.
  */
-export function registerTools(server: McpServer) {
+export function registerTools(plainServer: McpServer) {
+  const server = withPlainErrors(plainServer);
   registerContactTools(server);
   registerOrganizationTools(server);
   registerDealTools(server);

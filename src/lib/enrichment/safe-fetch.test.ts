@@ -6,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 vi.mock("server-only", () => ({}));
 
 import { isPublicAddress } from "./public-address";
-import { createSafeFetch, safeFetch, FetchProblem, USER_AGENT } from "./safe-fetch";
+import { askPublicAddress, createSafeFetch, safeFetch, FetchProblem, USER_AGENT } from "./safe-fetch";
 
 // A server on this machine stands in for the internet. Every name below
 // resolves through `names`, and only 127.0.0.1 is let through as well.
@@ -193,4 +193,48 @@ describe("safeFetch", () => {
     handler = (req) => req.socket.destroy();
     expect(await kind(fetchLocally("http://site.test/"))).toBe("connection");
   });
+});
+
+describe("askPublicAddress", () => {
+  const options = (timeoutMs = 4000) => ({
+    accept: ["application/json"],
+    headers: { authorization: "Bearer a-key" },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const askLocally = (url: string, timeoutMs?: number) =>
+    askPublicAddress(url, options(timeoutMs), { resolve, isAllowed, portFor: () => port });
+
+  it("sends the headers it is given and hands back the answer, whatever its status", async () => {
+    handler = (_, res) => res.writeHead(404, { "content-type": "application/json", "content-encoding": "gzip" }).end(gzipSync("{}"));
+    const response = await askLocally("http://site.test/overview");
+    expect([response.status, await response.text()]).toEqual([404, "{}"]);
+    expect(seen[0].headers).toMatchObject({ authorization: "Bearer a-key", host: "site.test", accept: "application/json" });
+  });
+
+  it("hands back a redirect instead of following it", async () => {
+    handler = (_, res) => res.writeHead(302, { location: "http://other.test/" }).end();
+    const response = await askLocally("http://site.test/");
+    expect([response.status, response.headers.get("location")]).toEqual([302, "http://other.test/"]);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("copes with an answer that has no body", async () => {
+    handler = (_, res) => res.writeHead(204).end();
+    expect((await askLocally("http://site.test/")).status).toBe(204);
+  });
+
+  it("gives up on an answer that stalls", async () => {
+    handler = (_, res) => void res.writeHead(200).write("{");
+    const response = await askLocally("http://site.test/", 100);
+    await expect(response.text()).rejects.toThrow();
+  });
+
+  it.each([["10.0.0.5"], ["127.0.0.1"], ["169.254.169.254"], ["93.184.215.14", "192.168.1.1"]])(
+    "does not ask a name that leads to %s",
+    async (...addresses) => {
+      names["inside.test"] = addresses;
+      expect(await kind(askPublicAddress("https://inside.test/", options(), { resolve }))).toBe("address");
+      expect(seen).toHaveLength(0);
+    },
+  );
 });

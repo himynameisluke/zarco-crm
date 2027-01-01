@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import { appUrl } from "@/lib/app-url";
 import { getSessionUser } from "@/lib/auth";
+import { limitAttempts, personKey } from "@/lib/attempts";
 import { sha256 } from "@/lib/crypto/secrets";
 import { db } from "@/lib/db";
 import type { FormState } from "@/lib/forms";
@@ -45,14 +46,9 @@ export async function signIn(_: AuthFormState, formData: FormData): Promise<Auth
   }
 
   // Counted whether or not there is such an account, so the limit gives nothing away.
-  const ip = clientIp(await headers());
-  const addressKey = `sign-in:${sha256(parsed.data.email)}`;
-  const [forAddress, forIp] = await Promise.all([
-    rateLimit(addressKey, { limit: 10, windowSeconds: QUARTER_HOUR }),
-    rateLimit(`sign-in-ip:${ip}`, { limit: 60, windowSeconds: QUARTER_HOUR }),
-  ]);
-  const limited = [forAddress, forIp].find((l) => !l.ok);
-  if (limited) return { error: tooMany(limited.retryAfter), email };
+  const who = { name: "sign-in", account: sha256(parsed.data.email), ip: clientIp(await headers()) };
+  const limit = await limitAttempts(who, { perPerson: 10, perIp: 60, perAccount: 200, windowSeconds: QUARTER_HOUR });
+  if (!limit.ok) return { error: tooMany(limit.retryAfter), email };
 
   const supabase = await createClient();
   const { error } = await supabase.auth.signInWithPassword(parsed.data);
@@ -66,7 +62,7 @@ export async function signIn(_: AuthFormState, formData: FormData): Promise<Auth
     };
   }
 
-  await clearRateLimit(addressKey);
+  await clearRateLimit(personKey(who));
   revalidatePath("/", "layout");
   redirect(safeNextPath(formData.get("next")));
 }
@@ -92,12 +88,9 @@ export async function sendResetLink(_: ForgotState, formData: FormData): Promise
   const email = emailField.safeParse(typed);
   if (!email.success) return { error: email.error.issues[0]?.message, email: typed };
 
-  const [forAddress, forIp] = await Promise.all([
-    rateLimit(`reset:${sha256(email.data)}`, { limit: 4, windowSeconds: HOUR }),
-    rateLimit(`reset-ip:${clientIp(await headers())}`, { limit: 20, windowSeconds: HOUR }),
-  ]);
-  const limited = [forAddress, forIp].find((l) => !l.ok);
-  if (limited) return { error: tooMany(limited.retryAfter), email: typed };
+  const who = { name: "reset", account: sha256(email.data), ip: clientIp(await headers()) };
+  const limit = await limitAttempts(who, { perPerson: 4, perIp: 20, perAccount: 30, windowSeconds: HOUR });
+  if (!limit.ok) return { error: tooMany(limit.retryAfter), email: typed };
 
   const supabase = await createClient();
   const { error } = await supabase.auth.resetPasswordForEmail(email.data, {

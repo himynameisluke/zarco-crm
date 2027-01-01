@@ -29,7 +29,7 @@ import { ENROLLMENT_STATUSES, SEQUENCE_STATUSES, statusOf } from "@/lib/marketin
 import {
   countStranded, getSequence, getSteps, listEnrollments, sequenceTotals, stepFigures, type Sequence,
 } from "@/lib/marketing/sequences";
-import { sequenceProblem, stoppedBecause } from "@/lib/marketing/steps";
+import { canResume, sequenceProblem, stoppedBecause } from "@/lib/marketing/steps";
 import { withQuery } from "@/lib/marketing/url";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { displayNameFromEmail } from "@/lib/workspace/display-name";
@@ -240,7 +240,7 @@ async function People({
                   {rows.map(({ enrollment: e, ...r }) => {
                     const s = statusOf(ENROLLMENT_STATUSES, e.status);
                     const name = contactName(r);
-                    const canCarryOn = e.status === "failed" || (e.status === "stopped" && e.stoppedReason === "stopped");
+                    const canCarryOn = e.status === "failed" || (e.status === "stopped" && canResume(e.stoppedReason));
                     return (
                       <tr key={e.id}>
                         <td>

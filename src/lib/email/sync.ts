@@ -12,6 +12,8 @@ import { MailboxUnavailable } from "@/lib/microsoft/tokens";
 import { syncCalendar } from "./calendar";
 import { ingest, inParallel, type Stranger } from "./ingest";
 import type { Us } from "./matching";
+import { isPrivate } from "./private";
+import { holdPrivateList } from "./private-list";
 import { readSyncState, type Folder, type SyncState } from "./sync-state";
 import { loadUs, markReadFromOutlook, removeMessages } from "./threads";
 
@@ -139,7 +141,8 @@ async function syncFolder(
     caughtUp ||= Boolean(done);
     // Together, so that nobody is counted twice if the run stops here.
     await db.transaction(async (tx) => {
-      await suggest(tx, mailbox, strangers, everyoneIsNew);
+      const kept = await holdPrivateList(mailbox.id, tx);
+      await suggest(tx, mailbox, strangers.filter((s) => !isPrivate(kept, s.email)), everyoneIsNew);
       await saveState(mailbox.id, { [folder]: { link, caughtUp }, lockedUntil: inSeconds(LOCK_SECONDS) }, tx);
     });
     if (done) return true;
@@ -208,7 +211,7 @@ async function suggest(tx: Pick<typeof db, "insert">, mailbox: Mailbox, stranger
         lastSeenAt: s.seenAt,
       })
       .onConflictDoUpdate({
-        target: [suggestedContacts.workspaceId, suggestedContacts.email],
+        target: [suggestedContacts.mailboxId, suggestedContacts.email],
         set: {
           messageCount: sql`${suggestedContacts.messageCount} + case when ${isNews} then ${s.count} else 0 end`,
           name: sql`coalesce(${suggestedContacts.name}, ${s.name ?? null})`,

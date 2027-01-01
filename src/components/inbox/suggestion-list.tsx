@@ -5,8 +5,10 @@ import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { addSuggestions, ignoreSuggestions } from "@/app/(app)/inbox/people/actions";
+import { KeepPrivateDialog } from "@/components/email/keep-private-dialog";
 import { PersonAvatar } from "@/components/kit/avatar";
 import { Pill } from "@/components/kit/pill";
+import { privateChoices } from "@/lib/email/private";
 import type { Suggestion } from "@/lib/email/people";
 
 import { AddPersonDialog } from "./add-person-dialog";
@@ -20,6 +22,7 @@ const count = (n: number) => `${n} ${n === 1 ? "person" : "people"}`;
 export function SuggestionList({ people, ignored }: { people: ShownSuggestion[]; ignored: boolean }) {
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const [adding, setAdding] = useState<ShownSuggestion | null>(null);
+  const [hiding, setHiding] = useState<string[]>([]);
   const [pending, start] = useTransition();
   // Somebody chosen may have left the list since.
   const ids = people.filter((p) => chosen.has(p.id)).map((p) => p.id);
@@ -46,7 +49,7 @@ export function SuggestionList({ people, ignored }: { people: ShownSuggestion[];
       const { error, added } = await addSuggestions(ids);
       if (error) return void toast.error(error);
       setChosen(new Set());
-      toast.success(`Added ${count(added ?? 0)}. We are looking for your earlier email with them.`);
+      toast.success(`Added ${count(added ?? 0)}. We are looking in your mailbox for earlier email with them.`);
     });
   }
 
@@ -119,7 +122,15 @@ export function SuggestionList({ people, ignored }: { people: ShownSuggestion[];
                   {p.lastSubject ? `: ${p.lastSubject}` : ""}
                 </p>
               </div>
-              <div className="ml-auto flex gap-2">
+              <div className="ml-auto flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm pointer-coarse:h-10"
+                  disabled={pending}
+                  onClick={() => setHiding(privateChoices(p.email))}
+                >
+                  Keep private…
+                </button>
                 {ignored ? (
                   <button type="button" className="btn btn-sm pointer-coarse:h-10" disabled={pending} onClick={() => ignore([p.id], false)}>
                     Put back
@@ -145,6 +156,7 @@ export function SuggestionList({ people, ignored }: { people: ShownSuggestion[];
         </ul>
       </div>
       <AddPersonDialog person={adding} onClose={() => setAdding(null)} />
+      <KeepPrivateDialog choices={hiding} onClose={() => setHiding([])} />
     </>
   );
 }

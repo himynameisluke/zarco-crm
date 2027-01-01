@@ -5,6 +5,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { db } from "@/lib/db";
 import { activities } from "@/lib/db/schema";
 import { requireMcpWorkspace, textResult } from "../context";
+import { markActivity, OUTSIDE_TEXT_NOTE } from "../outside-text";
 import { entityInWorkspace } from "../scope";
 
 const LOGGABLE_TYPES = [
@@ -94,7 +95,7 @@ export function registerActivityTools(server: McpServer) {
         .orderBy(desc(activities.occurredAt))
         .limit(50);
 
-      return textResult({ count: rows.length, activities: rows });
+      return textResult({ note: OUTSIDE_TEXT_NOTE, count: rows.length, activities: rows.map(markActivity) });
     },
   );
 
@@ -145,9 +146,10 @@ export function registerActivityTools(server: McpServer) {
         .limit(limit);
 
       return textResult({
+        note: OUTSIDE_TEXT_NOTE,
         window_days: days,
         count: rows.length,
-        activities: rows,
+        activities: rows.map(markActivity),
       });
     },
   );

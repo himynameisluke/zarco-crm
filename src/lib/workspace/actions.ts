@@ -9,8 +9,9 @@ import { db } from "@/lib/db";
 import { workspaceMembers, workspaces } from "@/lib/db/schema";
 import { getSessionUser, requireUser } from "@/lib/auth";
 import { isUuid } from "@/lib/ids";
-import { CURRENT_WORKSPACE_COOKIE, requireCurrentWorkspace, workspaceCookie } from "./current";
+import { CURRENT_WORKSPACE_COOKIE, workspaceCookie } from "./current";
 import { seedDemoWorkspace } from "./seed-demo";
+import { canMakeDemo } from "./team-rules";
 
 /** Opens another workspace the caller belongs to. */
 export async function switchWorkspace(workspaceId: string): Promise<void> {
@@ -40,11 +41,12 @@ export async function switchWorkspace(workspaceId: string): Promise<void> {
 
 /**
  * Makes a demo workspace full of made-up records, owned by the caller, and
- * opens it. One per person, and only for people who are already in a
- * workspace: an account nobody has let in gets nothing.
+ * opens it. One per person, and only for an owner or admin of a real one.
  */
 export async function createDemoWorkspace(): Promise<void> {
-  const { userId } = await requireCurrentWorkspace();
+  const { id: userId } = await requireUser();
+  const mine = await listMyWorkspaces();
+  if (!canMakeDemo(mine)) throw new Error("Only an owner or admin can make a demo workspace");
 
   const workspaceId = await db.transaction(async (tx) => {
     // The slug is unique, so a second click finds the first one's workspace.
@@ -76,6 +78,7 @@ export async function listMyWorkspaces() {
       name: workspaces.name,
       slug: workspaces.slug,
       type: workspaces.type,
+      role: workspaceMembers.role,
     })
     .from(workspaces)
     .innerJoin(

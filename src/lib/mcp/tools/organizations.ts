@@ -7,6 +7,7 @@ import { authUsers, contacts, deals, organizations } from "@/lib/db/schema";
 import { displayNameFromEmail } from "@/lib/workspace/display-name";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
+import { markOutside, OUTSIDE_TEXT_NOTE } from "../outside-text";
 import { givenFields, NOTHING_TO_CHANGE, ownerIdInput, webAddress } from "../inputs";
 import { memberReferenceError } from "../scope";
 import { withOwnerName } from "./owner-name";
@@ -15,6 +16,9 @@ import { formatMoney } from "../money";
 function nullable(value: string | undefined | null): string | null {
   return value?.trim() || null;
 }
+
+/** Filled in from the company's own website and public registers, when nobody has typed something better. */
+const LOOKED_UP = ["industry", "description", "addressLine", "enrichment"] as const;
 
 export function registerOrganizationTools(server: McpServer) {
   server.registerTool(
@@ -54,7 +58,11 @@ export function registerOrganizationTools(server: McpServer) {
         )
         .orderBy(desc(organizations.updatedAt))
         .limit(20);
-      return textResult({ count: rows.length, organizations: rows.map(withOwnerName) });
+      return textResult({
+        note: OUTSIDE_TEXT_NOTE,
+        count: rows.length,
+        organizations: rows.map((row) => markOutside(withOwnerName(row), ["industry"])),
+      });
     },
   );
 
@@ -125,7 +133,8 @@ export function registerOrganizationTools(server: McpServer) {
       ]);
 
       return textResult({
-        organization: org,
+        note: OUTSIDE_TEXT_NOTE,
+        organization: markOutside(org, LOOKED_UP),
         contacts: orgContacts,
         deals: orgDeals.map((d) => ({ ...d, value: formatMoney(d.valuePence, d.currency) })),
       });
@@ -227,7 +236,7 @@ export function registerOrganizationTools(server: McpServer) {
         userId,
       });
 
-      return textResult({ updated });
+      return textResult({ note: OUTSIDE_TEXT_NOTE, updated: markOutside(updated, LOOKED_UP) });
     },
   );
 
@@ -273,7 +282,11 @@ export function registerOrganizationTools(server: McpServer) {
         .orderBy(desc(organizations.updatedAt))
         .limit(limit);
 
-      return textResult({ count: rows.length, organizations: rows.map(withOwnerName) });
+      return textResult({
+        note: OUTSIDE_TEXT_NOTE,
+        count: rows.length,
+        organizations: rows.map((row) => markOutside(withOwnerName(row), ["industry"])),
+      });
     },
   );
 }

@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { dateField } from "@/lib/forms";
+
 // Parts of a tool's input that several tools share. Pure, so it can be tested.
 
 /** A web address. Only http and https: anything else, such as "javascript:", would be stored as a link to run code. */
@@ -9,6 +11,12 @@ export const webAddress = z
   .max(500)
   .url()
   .refine((v) => /^https?:\/\//i.test(v), "Use an address that starts with https://");
+
+/** YYYY-MM-DD, and a day that exists: 30 February has the right shape too. */
+export const dateInput = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
+  .refine((v) => dateField.safeParse(v).success, "That date does not exist");
 
 export const ownerIdInput = z
   .string()

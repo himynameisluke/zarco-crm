@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { sequenceProblem, stepProblem, stoppedBecause, whenDue } from "./steps";
+import { canResume, NEW_ADDRESS, saysSomethingElse, sequenceProblem, stepProblem, stoppedBecause, whenDue } from "./steps";
 
 const email = (subject: string | null, bodyHtml = "<p>Hello {{first_name|there}}</p>") => ({
   kind: "email" as const, delayDays: 0, subject, bodyHtml, taskTitle: null,
@@ -44,5 +44,21 @@ describe("words", () => {
     expect(stoppedBecause("unsubscribed")).toBe("They opted out");
     expect(stoppedBecause("Mailbox full")).toBe("Mailbox full");
     expect(stoppedBecause(null)).toBeNull();
+  });
+});
+
+describe("canResume", () => {
+  it("lets a person send somebody on after a stop by hand or a new address, and not after an answer or an opt-out", () => {
+    expect(["stopped", NEW_ADDRESS].every(canResume)).toBe(true);
+    expect(["replied", "unsubscribed", "bounced", null].some(canResume)).toBe(false);
+  });
+});
+
+describe("saysSomethingElse", () => {
+  const before = { subject: "Hi", bodyHtml: "<p>One</p>" };
+  it("is about the words of an email", () => {
+    expect(saysSomethingElse(before, { ...before, bodyHtml: "<p>Two</p>" })).toBe(true);
+    expect(saysSomethingElse(before, { ...before, subject: null })).toBe(true);
+    expect(saysSomethingElse(before, { ...before })).toBe(false);
   });
 });

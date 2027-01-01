@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { formErrors, formValues, type FormState } from "@/lib/forms";
 import { isUuid } from "@/lib/ids";
-import { requireWorkspaceAdmin, type CurrentWorkspace, type WorkspaceRole } from "@/lib/workspace/current";
+import { requireRealWorkspaceAdmin, requireWorkspaceAdmin, type CurrentWorkspace, type WorkspaceRole } from "@/lib/workspace/current";
 import { inviteToTeam, renewInvite, revokeInvite } from "@/lib/workspace/invites";
 import { changeRole, removeMember, TeamError } from "@/lib/workspace/team";
 import { ROLES } from "@/lib/workspace/team-rules";
@@ -32,7 +32,7 @@ async function attempt<T>(change: () => Promise<T>): Promise<{ value: T } | { er
 export type InviteResult = { link: string; email: string } | NonNullable<FormState>;
 
 export async function invite(formData: FormData): Promise<InviteResult> {
-  const workspace = await requireWorkspaceAdmin();
+  const workspace = await requireRealWorkspaceAdmin();
   const parsed = inviteSchema.safeParse(formValues(formData));
   if (!parsed.success) return formErrors(parsed.error);
   const { email, role } = parsed.data;
@@ -41,7 +41,7 @@ export async function invite(formData: FormData): Promise<InviteResult> {
 }
 
 export async function makeNewLink(inviteId: string): Promise<{ link: string } | { error: string }> {
-  const workspace = await requireWorkspaceAdmin();
+  const workspace = await requireRealWorkspaceAdmin();
   if (!isUuid(inviteId)) return { error: "That invite does not exist." };
   const result = await attempt(() => renewInvite(actor(workspace), inviteId));
   return "error" in result ? result : { link: result.value };

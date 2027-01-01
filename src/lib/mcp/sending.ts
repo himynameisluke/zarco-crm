@@ -5,6 +5,8 @@ import { db } from "@/lib/db";
 import { contacts, emailSends, mailboxes } from "@/lib/db/schema";
 import { escapeHtml } from "@/lib/email/merge";
 import { sendEmail } from "@/lib/email/outbound";
+import { isPrivate } from "@/lib/email/private";
+import { keptPrivate, privateList } from "@/lib/email/private-list";
 import { getMailboxTransport } from "@/lib/email/transports/mailbox";
 import { rateLimit } from "@/lib/rate-limit";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
@@ -90,7 +92,12 @@ export async function sendForAssistant(
     (addresses.length === 1 && email.contactId) || known.find((c) => c.email === address)?.id;
 
   const delivery: Delivery = { from: box.email, sent: [], failed: [] };
+  const kept = await privateList(box.id);
   const sendOne = async (address: string) => {
+    if (isPrivate(kept, address)) {
+      delivery.failed.push({ to: address, reason: keptPrivate(address) });
+      return;
+    }
     const result = await sendEmail(
       {
         workspaceId: person.workspaceId,

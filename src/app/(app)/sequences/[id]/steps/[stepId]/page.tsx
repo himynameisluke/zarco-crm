@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { Page } from "@/components/kit/page";
+import { ColleaguesSend } from "@/components/marketing/sequences/colleagues-send";
 import { StepForm } from "@/components/marketing/sequences/step-form";
 import { Topbar } from "@/components/nav/topbar";
 import { db } from "@/lib/db";
@@ -43,6 +44,9 @@ export default async function EditStepPage({ params }: { params: Promise<{ id: s
             {people(waiting)} {waiting === 1 ? "is" : "are"} waiting for this step. They get the new wording, on the date they
             have now. Nobody gets it twice.
           </p>
+        ) : null}
+        {step.kind === "email" ? (
+          <ColleaguesSend workspace={workspace} sequenceId={sequence.id} position={position} />
         ) : null}
         <StepForm
           sequenceId={sequence.id}

@@ -24,7 +24,7 @@ export default async function SuggestedPeoplePage({ searchParams }: Props) {
   const ignored = oneParam(params.show) === "ignored";
   const page = parsePage(oneParam(params.page));
   const [{ people, total }, counts] = await Promise.all([
-    listSuggestions(workspace.id, ignored ? "ignored" : "pending", page),
+    listSuggestions({ workspaceId: workspace.id, userId: workspace.userId }, ignored ? "ignored" : "pending", page),
     inboxCounts(workspace.id, workspace.userId),
   ]);
   const hrefFor = (n: number) => `/inbox/people?${new URLSearchParams({ ...(ignored ? { show: "ignored" } : {}), page: String(n) })}`;
@@ -37,7 +37,7 @@ export default async function SuggestedPeoplePage({ searchParams }: Props) {
           <p className="max-w-2xl text-[13.5px] text-ink-3">
             {ignored
               ? "People you chose not to add."
-              : "People you have exchanged email with who are not in the CRM. Their email is not kept until you add them."}
+              : "People you have exchanged email with who are not in the CRM. Only you see them here, and their email is not kept until you add them."}
           </p>
           <Link className="link text-[13.5px]" href={ignored ? "/inbox/people" : "/inbox/people?show=ignored"}>
             {ignored ? "Back to suggestions" : "Show ignored people"}
@@ -49,7 +49,7 @@ export default async function SuggestedPeoplePage({ searchParams }: Props) {
               icon={UserPlus}
               title={ignored ? "You have not ignored anyone" : "No suggestions"}
               description={
-                ignored ? undefined : "When you email somebody who is not in the CRM, they show here. Newsletters and no-reply addresses are left out."
+                ignored ? undefined : "When you email somebody who is not in the CRM from your connected mailbox, they show here. Newsletters and no-reply addresses are left out."
               }
             />
           </div>

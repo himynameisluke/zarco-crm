@@ -29,6 +29,8 @@ import { cleanAddress } from "./addresses";
 import { recordEmailEvent } from "./events";
 import { isUs, matchMessage, strangers, type Match, type Us } from "./matching";
 import { ownWords } from "./message-view";
+import { hasPrivate, isPrivate } from "./private";
+import { privateList } from "./private-list";
 import { htmlToText, snippetOf } from "./sanitize";
 import { readSyncState } from "./sync-state";
 import { loadDirectory, sendAnsweredBy, storeMessages, type NewMessage } from "./threads";
@@ -85,7 +87,8 @@ type Found = Stranger & { envelope: Envelope };
 /**
  * Saves the messages that concern the CRM and records what they mean for email
  * we sent: answers and failures. Returns how many were saved, and the people on
- * them whom we do not know. Messages we have already are skipped.
+ * them whom we do not know. Messages we have already are skipped, and so are
+ * those with anybody the mailbox's owner keeps private.
  */
 export async function ingest(
   mailbox: Mailbox,
@@ -94,7 +97,10 @@ export async function ingest(
   us: Us,
 ): Promise<{ stored: number; strangers: Stranger[] }> {
   const removed = new Set(readSyncState(mailbox.syncState).removed);
-  const fresh = (await withoutKnown(mailbox.id, envelopes)).filter((e) => !removed.has(e.conversationId));
+  const kept = await privateList(mailbox.id);
+  const fresh = (await withoutKnown(mailbox.id, envelopes)).filter(
+    (e) => !removed.has(e.conversationId) && !hasPrivate(kept, e),
+  );
   if (fresh.length === 0) return { stored: 0, strangers: [] };
 
   const bounces = fresh.filter(looksLikeBounce);
@@ -127,7 +133,7 @@ export async function ingest(
       await recordReply(mailbox, envelope, details.headers);
     }
   }
-  for (const bounce of bounces) await recordBounce(mailbox, graph, bounce, us);
+  for (const bounce of bounces) await recordBounce(mailbox, graph, bounce, us, kept);
   const threadOf = await storeMessages(
     mailbox,
     messages.map(({ envelope, match, details }) => toNewMessage(envelope, match, details, sends)),
@@ -232,12 +238,13 @@ async function recordReply(mailbox: Mailbox, e: Envelope, headers: Headers) {
   });
 }
 
-async function recordBounce(mailbox: Mailbox, graph: GraphClient, e: Envelope, us: Us) {
+async function recordBounce(mailbox: Mailbox, graph: GraphClient, e: Envelope, us: Us, kept: string[]) {
   const details = await fetchDetails(graph, e.id, true);
   if (!details) return;
   const notice = details.text ?? "";
   const named = header(details.headers, "X-Failed-Recipients");
   const failed = named ? cleanAddress(named) : failedAddress(notice, (email) => isUs(us, email));
+  if (failed && isPrivate(kept, failed)) return;
   const send = await sendAnsweredBy({
     workspaceId: mailbox.workspaceId,
     replyIds: repliesTo(details.headers),

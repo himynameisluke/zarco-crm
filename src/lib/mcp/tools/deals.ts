@@ -15,6 +15,8 @@ import {
 import { withOwnerName } from "./owner-name";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
+import { markActivity, markOutside, OUTSIDE_TEXT_NOTE } from "../outside-text";
+import { dateInput } from "../inputs";
 import { entityInWorkspace } from "../scope";
 import { businessDateString } from "@/lib/dates/business";
 import { addDays } from "@/lib/dates/calendar";
@@ -215,9 +217,11 @@ export function registerDealTools(server: McpServer) {
         ]);
 
       return textResult({
-        deal: withMoney(deal),
+        note: OUTSIDE_TEXT_NOTE,
+        // A customer who turns a quote down says why, and that becomes the reason.
+        deal: markOutside(withMoney(deal), ["lostReason"]),
         primary_contact: primaryContact,
-        activities: dealActivities,
+        activities: dealActivities.map(markActivity),
         projects: dealProjects,
         quotes: dealQuotes,
       });
@@ -235,10 +239,7 @@ export function registerDealTools(server: McpServer) {
         stage: z.enum(STAGE_VALUES).default("lead"),
         valuePence: z.number().int().min(0).max(1_000_000_000_00).optional(),
         currency: z.string().trim().length(3).default("GBP"),
-        closeDate: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-          .optional(),
+        closeDate: dateInput.optional(),
         organizationId: z.string().uuid().optional(),
         primaryContactId: z.string().uuid().optional(),
       },
@@ -332,7 +333,7 @@ export function registerDealTools(server: McpServer) {
       if (!result.ok) return textResult(refusal(result, id));
       const updated = result.deal;
 
-      return textResult({ updated });
+      return textResult({ note: OUTSIDE_TEXT_NOTE, updated: markOutside(updated, ["lostReason"]) });
     },
   );
 
@@ -408,7 +409,7 @@ export function registerDealTools(server: McpServer) {
         });
       }
 
-      return textResult({ updated });
+      return textResult({ note: OUTSIDE_TEXT_NOTE, updated: markOutside(updated, ["lostReason"]) });
     },
   );
 

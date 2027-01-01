@@ -25,6 +25,8 @@ import { MERGE_FIELDS, unknownMergeFields, type MergeData } from "./merge";
 import { stripTracking } from "./message-view";
 import { sendEmail, type DeliverOptions } from "./outbound";
 import { addPeopleAsGuessed } from "./people";
+import { isPrivate } from "./private";
+import { keptPrivate } from "./private-list";
 import { sanitizeIncoming } from "./sanitize";
 import { loadDirectory, loadUs } from "./threads";
 import { getMailboxTransport, getMyMailbox, type MyMailbox } from "./transports/mailbox";
@@ -191,6 +193,8 @@ export async function sendMessage(who: Who, message: OutgoingMessage, confirmed:
   const transport = mailbox && (await getMailboxTransport(who.workspaceId, mailbox.id));
   if (!mailbox || !transport) return error("Your mailbox is not connected. Connect it in Settings, Connections. What you wrote is kept.");
 
+  const kept = [...message.to, ...message.cc, ...message.bcc].find((a) => isPrivate(mailbox.privateAddresses, a.email));
+  if (kept) return error(keptPrivate(kept.email));
   const data = await mergeDataFor(who, message.to[0].email, mailbox);
   if (!confirmed) {
     const warnings = await findWarnings(who, message, data);

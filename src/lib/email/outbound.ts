@@ -50,7 +50,8 @@ export function buildSendRow(send: NewSend): typeof emailSends.$inferInsert {
     toEmail: normaliseEmail(send.toEmail),
     contactId: send.contactId ?? null,
     subject: mergeSubject(send.subject, send.merge).slice(0, 500) || "(no subject)",
-    bodyHtml: mergeHtml(sanitizeOutgoing(send.bodyHtml), send.merge),
+    // Cleaned last, so that the rules hold for what goes out and not for what it was made from.
+    bodyHtml: sanitizeOutgoing(mergeHtml(send.bodyHtml, send.merge)),
     trackingToken: randomToken(),
     trackOpens: send.trackOpens,
     trackClicks: send.trackClicks,
@@ -323,7 +324,7 @@ export async function previewMarketingEmail(args: {
   merge: MergeData;
 }): Promise<string> {
   const footer = await marketingFooter(args.workspaceId, "preview");
-  const body = mergeHtml(sanitizeOutgoing(args.bodyHtml), args.merge);
+  const body = sanitizeOutgoing(mergeHtml(args.bodyHtml, args.merge));
   return wrapHtml({ preview: args.previewText, body: body + footer.html, pixel: null });
 }
 

@@ -6,20 +6,14 @@ import { contractProblem } from "@/app/(app)/renewals/schema";
 import { businessDateString } from "@/lib/dates/business";
 import { db } from "@/lib/db";
 import { contracts, organizations } from "@/lib/db/schema";
-import { dateField } from "@/lib/forms";
 import { addDays } from "@/lib/renewals/dates";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
+import { dateInput } from "../inputs";
 import { entityInWorkspace } from "../scope";
 
 const STATUS_VALUES = ["active", "renewed", "lapsed", "cancelled"] as const;
 const PERIOD_VALUES = ["monthly", "quarterly", "annual", "one_off"] as const;
-
-/** YYYY-MM-DD, and a day that exists: 30 February has the right shape too. */
-const dateInput = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-  .refine((v) => dateField.safeParse(v).success, "That date does not exist");
 
 const invalidTerms = ({ field, message }: NonNullable<ReturnType<typeof contractProblem>>) =>
   textResult({

@@ -79,7 +79,7 @@ export default async function AuthorizePage({
           access.
         </p>
       </div>
-      <ConsentForm params={params} />
+      <ConsentForm params={params} workspaceId={workspace.id} />
     </div>
   );
 }

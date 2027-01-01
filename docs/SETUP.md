@@ -42,6 +42,10 @@ An owner or admin does this in Settings, Connections, where each card lists its 
 
 Then, in Settings, Workspace, fill in the company's legal name and registered address. They go at the foot of campaigns and on quotes, and campaigns cannot be sent without them.
 
+Everybody in the workspace can read the email the CRM keeps, whichever mailbox it came from. Once connected, each person can list addresses and domains to keep private on the same page. Mail with those is never kept, and adding one takes out what came in before.
+
+Connect services in your own workspace. A demo workspace, which an owner or admin can make from the account menu, is for one person, has nothing connected to it and sends nothing.
+
 Microsoft client secrets run out after two years at most. Put the date in somebody's tasks.
 
 Before you rely on email, connect one mailbox and try it with an address of your own: send, open, click, reply, and send one to an address that does not exist.

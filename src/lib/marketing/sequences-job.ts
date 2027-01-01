@@ -16,6 +16,8 @@ import {
 } from "@/lib/db/schema";
 import { mergeSubject } from "@/lib/email/merge";
 import { buildSendRow, deliverSend } from "@/lib/email/outbound";
+import { isPrivate } from "@/lib/email/private";
+import { privateList } from "@/lib/email/private-list";
 import type { EmailTransport } from "@/lib/email/transport";
 import { getMailboxTransport } from "@/lib/email/transports/mailbox";
 import { getResendTransport } from "@/lib/email/transports/resend";
@@ -157,6 +159,15 @@ async function runStep(
       await tx
         .update(sequenceEnrollments)
         .set({ status: "failed", stoppedReason: "They have no email address", nextRunAt: null, finishedAt: new Date() })
+        .where(eq(sequenceEnrollments.id, enrollment.id));
+      return null;
+    }
+
+    // Before it is written down: an email to them has no place in the CRM.
+    if (enrollment.mailboxId && isPrivate(await privateList(enrollment.mailboxId), person.email)) {
+      await tx
+        .update(sequenceEnrollments)
+        .set({ status: "stopped", stoppedReason: "stopped", nextRunAt: null, finishedAt: new Date() })
         .where(eq(sequenceEnrollments.id, enrollment.id));
       return null;
     }

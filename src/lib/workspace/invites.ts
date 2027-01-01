@@ -9,6 +9,7 @@ import { authUsers, workspaceInvites, workspaceMembers, workspaces } from "@/lib
 
 import type { WorkspaceRole } from "./current";
 import { displayNameFromEmail } from "./display-name";
+import { ofRealWorkspace } from "./real";
 import { lockTeam, TeamError, type Actor } from "./team";
 import { grantableRoles, inviteState, roleLabel, type InviteState } from "./team-rules";
 
@@ -151,7 +152,7 @@ export async function findInvite(token: string): Promise<InviteForJoining | null
     .from(workspaceInvites)
     .innerJoin(workspaces, eq(workspaces.id, workspaceInvites.workspaceId))
     .leftJoin(authUsers, eq(authUsers.id, workspaceInvites.invitedBy))
-    .where(eq(workspaceInvites.tokenHash, sha256(token)));
+    .where(and(eq(workspaceInvites.tokenHash, sha256(token)), ofRealWorkspace(workspaceInvites.workspaceId)));
   if (!row) return null;
   const [account] = await db
     .select({ id: authUsers.id })
@@ -188,6 +189,7 @@ export async function acceptInvite(
           eq(workspaceInvites.email, user.email.toLowerCase()),
           open(),
           gt(workspaceInvites.expiresAt, new Date()),
+          ofRealWorkspace(workspaceInvites.workspaceId),
         ),
       )
       .returning();

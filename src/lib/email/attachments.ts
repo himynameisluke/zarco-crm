@@ -44,10 +44,10 @@ async function list(graph: GraphClient, providerMessageId: string): Promise<Grap
   return page.value;
 }
 
-/** The files on a message, leaving out the pictures inside it. */
-export async function listAttachments(workspaceId: string, messageId: string): Promise<Attachment[]> {
+/** The files on a message, leaving out the pictures inside it. Null if there is no such message. */
+export async function listAttachments(workspaceId: string, messageId: string): Promise<Attachment[] | null> {
   const message = await findMessage(workspaceId, messageId);
-  if (!message) return [];
+  if (!message) return null;
   const graph = new GraphClient(message.mailboxId, Date.now() + 10_000);
   return (await list(graph, message.providerMessageId))
     .filter((a) => !a.isInline)

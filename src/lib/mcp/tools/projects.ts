@@ -3,6 +3,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { entityInWorkspace, memberReferenceError } from "../scope";
 import { requireMcpWorkspace, textResult } from "../context";
+import { markActivity, OUTSIDE_TEXT_NOTE } from "../outside-text";
+import { dateInput } from "../inputs";
 import {
   getProjectDetail,
   listOverdueProjectWork,
@@ -95,6 +97,7 @@ export function registerProjectTools(server: McpServer) {
       const openRisks = detail.risks.filter((r) => r.status !== "resolved");
 
       return textResult({
+        note: OUTSIDE_TEXT_NOTE,
         project: detail.project,
         organization: detail.organization,
         ownerName: detail.ownerName,
@@ -107,7 +110,7 @@ export function registerProjectTools(server: McpServer) {
           open: openTasks.length,
           done: detail.tasks.filter((t) => t.status === "done").length,
         },
-        recentActivity: detail.recentActivities.slice(0, 10),
+        recentActivity: detail.recentActivities.slice(0, 10).map(markActivity),
       });
     },
   );
@@ -127,14 +130,8 @@ export function registerProjectTools(server: McpServer) {
         projectType: z.enum(PROJECT_TYPES).optional(),
         description: z.string().trim().max(10000).optional(),
         successCriteria: z.string().trim().max(10000).optional(),
-        startDate: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-          .optional(),
-        endDate: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-          .optional(),
+        startDate: dateInput.optional(),
+        endDate: dateInput.optional(),
         notes: z.string().trim().max(5000).optional(),
         templateId: z.string().uuid().optional().describe("A project_templates id in this workspace"),
       },
@@ -193,16 +190,8 @@ export function registerProjectTools(server: McpServer) {
         health: z.enum(PROJECT_HEALTHS).optional(),
         currentPhaseId: z.string().uuid().nullable().optional().describe("Set null to move to Unphased"),
         ownerId: z.string().uuid().nullable().optional(),
-        startDate: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-          .nullable()
-          .optional(),
-        endDate: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-          .nullable()
-          .optional(),
+        startDate: dateInput.nullable().optional(),
+        endDate: dateInput.nullable().optional(),
         description: z.string().trim().max(10000).nullable().optional(),
         successCriteria: z.string().trim().max(10000).nullable().optional(),
         progressManual: z
