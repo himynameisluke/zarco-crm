@@ -27,7 +27,8 @@ export function StatStrip({ stats, className }: { stats: Stat[]; className?: str
       {stats.map((s) => (
         <div
           key={s.label}
-          className={cn("relative bg-surface px-4 py-3", s.href && "hover:bg-canvas")}
+          // On a phone there are two in a row, so the last of an odd number takes the whole of its own.
+          className={cn("relative bg-surface px-4 py-3 max-sm:last:odd:col-span-2", s.href && "hover:bg-canvas")}
         >
           <dt className="text-[13px] text-ink-3">
             {s.href ? (

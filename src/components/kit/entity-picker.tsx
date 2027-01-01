@@ -24,6 +24,8 @@ type EntityPickerProps = {
   /** Adds "Create …" when nothing matches. Returns the new record, or throws to show its message. */
   onCreate?: (name: string) => Promise<EntityOption>;
   placeholder?: string;
+  /** A company's id. Its own contacts, deals or projects are listed before everybody else's. */
+  companyFirst?: string;
   /** Hides the button that clears the choice. */
   required?: boolean;
   disabled?: boolean;
@@ -39,12 +41,14 @@ export function EntityPicker({
   onChange,
   onCreate,
   placeholder,
+  companyFirst,
   required,
   disabled,
   invalid,
 }: EntityPickerProps) {
   const listId = useId();
   const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] = useState<EntityOption | null>(defaultValue);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -69,7 +73,7 @@ export function EntityPicker({
     const timer = setTimeout(
       async () => {
         setLoading(true);
-        const found = await searchEntities(kind, query).catch(() => null);
+        const found = await searchEntities(kind, query, companyFirst).catch(() => null);
         if (!current) return;
         setLoading(false);
         setActive(0);
@@ -82,7 +86,7 @@ export function EntityPicker({
       current = false;
       clearTimeout(timer);
     };
-  }, [open, query, kind]);
+  }, [open, query, kind, companyFirst]);
 
   useEffect(() => {
     if (!open) return;
@@ -98,6 +102,8 @@ export function EntityPicker({
     setOpen(false);
     setQuery("");
     onChange?.(option);
+    // The search box has gone, and the keyboard would be left at the top of the page.
+    trigger.current?.focus();
   }
 
   async function create() {
@@ -139,6 +145,7 @@ export function EntityPicker({
       {name ? <input type="hidden" name={name} value={selected?.id ?? ""} /> : null}
       <div className="flex">
         <button
+          ref={trigger}
           type="button"
           id={id}
           disabled={disabled}

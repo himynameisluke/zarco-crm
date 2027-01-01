@@ -1,277 +1,214 @@
+import type { Metadata } from "next";
 import Link from "next/link";
-import { desc, eq } from "drizzle-orm";
-import { Plus, Sparkles, SquareKanban } from "lucide-react";
+import { Columns3, Download, Plus, SquareKanban, Table2, X } from "lucide-react";
 
-import { db } from "@/lib/db";
-import { contacts, deals, organizations } from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
-import { Topbar } from "@/components/nav/topbar";
+import { DealsBoard } from "@/components/deals/board";
+import { DealFilters } from "@/components/deals/deal-filters";
+import { DealTable, type SortLink } from "@/components/deals/deal-table";
 import { EmptyState } from "@/components/empty-state";
-import { KanbanBoard } from "@/components/deals/kanban-board";
-import { formatMoney } from "@/lib/format";
-import {
-  DEAL_STAGES,
-  DEAL_STAGE_LABELS,
-  type DealStage,
-} from "./schema";
+import { Page } from "@/components/kit/page";
+import { Pagination, parsePage } from "@/components/kit/pagination";
+import { Topbar } from "@/components/nav/topbar";
+import { requireUser } from "@/lib/auth";
+import { boardColumns } from "@/lib/deals/board";
+import { DEAL_SORTS, dealsHref, describeFilters, parseSort, sortDeals, type DealSort } from "@/lib/deals/filters";
+import { dealHealth } from "@/lib/deals/health";
+import { findDeals } from "@/lib/deals/queries";
+import { formatTotals } from "@/lib/deals/totals";
+import { oneParam } from "@/lib/ids";
+import { pipeline, tally } from "@/lib/reports/metrics";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
 
-function isDealStage(v: string | undefined): v is DealStage {
-  return typeof v === "string" && (DEAL_STAGES as readonly string[]).includes(v);
-}
+import { DEAL_STAGES, type DealStage } from "./schema";
 
-/** Builds a /deals href preserving the other filter's state. */
-function filterHref(stage: DealStage | null, owner: "me" | null) {
-  const params = new URLSearchParams();
-  if (stage) params.set("stage", stage);
-  if (owner) params.set("owner", owner);
-  const qs = params.toString();
-  return qs ? `/deals?${qs}` : "/deals";
-}
+export const metadata: Metadata = { title: "Deals" };
+
+const PAGE_SIZE = 50;
+const CARDS = 50;
+
+const plural = (n: number, noun: string) => `${n.toLocaleString("en-GB")} ${noun}${n === 1 ? "" : "s"}`;
 
 export default async function DealsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ stage?: string; owner?: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireUser();
   const workspace = await requireCurrentWorkspace();
-  const sp = await searchParams;
-  const stageFilter = isDealStage(sp.stage) ? sp.stage : null;
-  const ownerFilter = sp.owner === "me" ? ("me" as const) : null;
-
-  const rows = await db
-    .select({
-      id: deals.id,
-      name: deals.name,
-      stage: deals.stage,
-      type: deals.type,
-      valuePence: deals.valuePence,
-      currency: deals.currency,
-      closeDate: deals.closeDate,
-      updatedAt: deals.updatedAt,
-      stageChangedAt: deals.stageChangedAt,
-      ownerId: deals.ownerId,
-      organizationName: organizations.name,
-      primaryContactFirstName: contacts.firstName,
-      primaryContactLastName: contacts.lastName,
-    })
-    .from(deals)
-    .leftJoin(organizations, eq(deals.organizationId, organizations.id))
-    .leftJoin(contacts, eq(deals.primaryContactId, contacts.id))
-    .where(eq(deals.workspaceId, workspace.id))
-    .orderBy(desc(deals.updatedAt))
-    .limit(500);
-
-  // Filters applied in JS — the whole board is already loaded (≤500 rows)
-  // and this keeps column counts/sums consistent with what's shown.
-  const filtered = rows.filter(
-    (d) =>
-      (!stageFilter || d.stage === stageFilter) &&
-      (!ownerFilter || d.ownerId === user.id),
-  );
-
-  const openDeals = filtered.filter(
-    (d) => d.stage !== "won" && d.stage !== "lost",
-  );
-  const totalPipeline = openDeals.reduce(
-    (sum, d) => sum + (d.valuePence ?? 0),
-    0,
-  );
-
-  const chipStyle = (active: boolean): React.CSSProperties => ({
-    padding: "3px 10px",
-    borderRadius: 999,
-    fontSize: 11,
-    textDecoration: "none",
-    border: `1px solid ${active ? "var(--blue)" : "var(--line)"}`,
-    color: active ? "var(--blue)" : "var(--ink-3)",
-    background: active ? "var(--sunken)" : "transparent",
-    whiteSpace: "nowrap" as const,
+  const params = await searchParams;
+  const view = oneParam(params.view) === "table" ? "table" : "board";
+  // The board has a column for each stage, so it has no use for a stage filter.
+  const { all, deals, filters, context } = await findDeals(workspace.id, user.id, {
+    ...params,
+    stage: view === "table" ? params.stage : undefined,
   });
+  const members = await getWorkspaceMembers(workspace.id);
+
+  const owners = members.map((m) => ({ value: m.id, label: m.name }));
+  const tags = [...new Set(all.flatMap((d) => d.tags))].sort((a, b) => a.localeCompare(b));
+  const companyName = all.find((d) => d.organizationId === filters.company)?.organizationName;
+  const described = describeFilters(filters, {
+    owner: members.find((m) => m.id === filters.owner)?.name,
+    company: companyName ?? undefined,
+  });
+  const open = pipeline(deals);
+  const matched = tally(deals);
+
+  const viewParam = view === "table" ? "table" : undefined;
+  const { sort, descending } = parseSort(params);
+  const order = { sort: oneParam(params.sort) ? sort : undefined, dir: descending ? "desc" : undefined };
+  const page = Math.min(parsePage(params.page), Math.max(1, Math.ceil(deals.length / PAGE_SIZE)));
+
+  const filterBar = (
+    <div className="space-y-2.5">
+      <DealFilters
+        owners={[{ value: "me", label: "Mine" }, { value: "none", label: "Nobody's" }, ...owners]}
+        tags={tags}
+        company={filters.company && companyName ? { id: filters.company, label: companyName } : null}
+        showStage={view === "table"}
+        active={described.filter((f) => f.key !== "q").length}
+      />
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px] text-ink-3">
+        <p className="t-num" data-testid="deal-totals">
+          <span className="font-semibold text-ink">{plural(deals.length, open.count === deals.length ? "open deal" : "deal")}</span>{" "}
+          worth <span className="font-semibold text-ink">{formatTotals(matched.value)}</span>
+          {open.count === deals.length
+            ? `, or ${formatTotals(open.weighted)} weighted`
+            : open.count > 0
+              ? `. ${open.count.toLocaleString("en-GB")} open, worth ${formatTotals(open.value)} or ${formatTotals(open.weighted)} weighted`
+              : ""}
+          {matched.unpriced > 0 ? `. ${matched.unpriced.toLocaleString("en-GB")} without a value` : ""}
+        </p>
+        {described.map((f) => (
+          <Link
+            key={f.key}
+            href={dealsHref({ ...filters, [f.key]: undefined }, { view: viewParam, ...order })}
+            aria-label={`Remove filter: ${f.label}`}
+            className="inline-flex h-7 items-center gap-1 rounded-full border border-line bg-surface px-2.5 text-ink-2 hover:bg-sunken pointer-coarse:h-10"
+          >
+            {f.label}
+            <X size={13} aria-hidden />
+          </Link>
+        ))}
+        {described.length > 1 ? (
+          <Link href={dealsHref({}, { view: viewParam })} className="link">
+            Clear all
+          </Link>
+        ) : null}
+      </div>
+    </div>
+  );
+
+  const nothing = (
+    <EmptyState
+      icon={SquareKanban}
+      title={all.length === 0 ? "No deals yet" : "No deals match"}
+      description={
+        all.length === 0
+          ? "A deal is a piece of work you might win. Add the first one and it shows here under its stage."
+          : "Take a filter off to see more."
+      }
+      action={
+        <Link href={all.length === 0 ? "/deals/new" : dealsHref({}, { view: viewParam })} className="btn">
+          {all.length === 0 ? "Add a deal" : "Clear the filters"}
+        </Link>
+      }
+    />
+  );
+
+  const sorted = view === "table" ? sortDeals(deals, sort, descending) : [];
+  const sortLinks = Object.fromEntries(
+    DEAL_SORTS.map((key): [DealSort, SortLink] => {
+      const current = key === sort;
+      return [
+        key,
+        {
+          href: dealsHref(filters, { view: "table", sort: key, dir: current && !descending ? "desc" : undefined }),
+          direction: current ? (descending ? "descending" : "ascending") : undefined,
+        },
+      ];
+    }),
+  ) as Record<DealSort, SortLink>;
 
   return (
     <>
       <Topbar
-        crumbs={[{ icon: SquareKanban, label: "Deals" }]}
+        crumbs={[{ label: "Deals" }]}
+        tabs={[
+          { id: "board", label: "Board", icon: Columns3, href: dealsHref({ ...filters, stage: undefined }), active: view === "board" },
+          { id: "table", label: "Table", icon: Table2, href: dealsHref(filters, { view: "table" }), active: view === "table" },
+        ]}
         actions={
-          <Link href="/deals/new" className="btn btn-primary">
-            <Plus size={13} />
-            New deal
-          </Link>
+          <>
+            {deals.length > 0 ? (
+              <a href={dealsHref(filters, order).replace("/deals", "/deals/export")} download className="btn">
+                <Download size={15} aria-hidden />
+                <span className="max-sm:sr-only">Export</span>
+              </a>
+            ) : null}
+            <Link href="/deals/new" className="btn btn-primary">
+              <Plus size={15} aria-hidden />
+              New deal
+            </Link>
+          </>
         }
       />
-
-      <main className="screen flex flex-1 flex-col" style={{ minWidth: 0 }}>
-        {/* Summary + filter toolbar */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 14,
-            padding: "10px 16px",
-            borderBottom: "1px solid var(--line)",
-            fontSize: 11.5,
-            color: "var(--ink-3)",
-            flexWrap: "wrap",
-          }}
-        >
-          <span>
-            <span className="t-mono" style={{ color: "var(--ink-2)" }}>
-              {filtered.length}
-            </span>{" "}
-            deal{filtered.length === 1 ? "" : "s"} · open pipeline{" "}
-            <span className="t-num" style={{ color: "var(--ink)" }}>
-              {formatMoney(totalPipeline)}
-            </span>
-          </span>
-
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              marginLeft: 8,
-            }}
-          >
-            <Link
-              href={filterHref(stageFilter, null)}
-              style={chipStyle(!ownerFilter)}
-            >
-              All deals
-            </Link>
-            <Link
-              href={filterHref(stageFilter, "me")}
-              style={chipStyle(ownerFilter === "me")}
-            >
-              My deals
-            </Link>
-          </span>
-
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              overflowX: "auto",
-            }}
-          >
-            <Link href={filterHref(null, ownerFilter)} style={chipStyle(!stageFilter)}>
-              All stages
-            </Link>
-            {DEAL_STAGES.map((s) => (
-              <Link
-                key={s}
-                href={filterHref(s, ownerFilter)}
-                style={chipStyle(stageFilter === s)}
-              >
-                {DEAL_STAGE_LABELS[s]}
-              </Link>
-            ))}
-          </span>
-
-          <div style={{ flex: 1 }} />
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 5,
-            }}
-          >
-            <Sparkles size={11} color="var(--blue)" />
-            Claude is watching this board
-          </span>
-        </div>
-
-        {filtered.length === 0 ? (
-          <div style={{ padding: 32 }}>
-            <EmptyState
-              icon={SquareKanban}
-              title={
-                rows.length === 0 ? "No deals yet" : "No deals match this filter"
-              }
-              description={
-                rows.length === 0
-                  ? "Create your first deal to start building your pipeline."
-                  : "Try clearing the stage or owner filter."
-              }
-              action={
-                rows.length === 0 ? (
-                  <Link href="/deals/new" className="btn btn-primary">
-                    <Plus size={13} />
-                    New deal
-                  </Link>
-                ) : (
-                  <Link href="/deals" className="btn">
-                    Clear filters
-                  </Link>
-                )
+      {view === "board" ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {all.length > 0 ? <div className="shrink-0 px-4 pt-4 pb-3 sm:px-6">{filterBar}</div> : null}
+          {deals.length === 0 ? (
+            nothing
+          ) : (
+            <DealsBoard
+              columns={boardColumns(deals, { ...context, limit: CARDS })}
+              tableHrefs={
+                Object.fromEntries(
+                  DEAL_STAGES.map((stage) => [stage, dealsHref({ ...filters, stage }, { view: "table" })]),
+                ) as Record<DealStage, string>
               }
             />
-          </div>
-        ) : (
-          <KanbanBoard deals={filtered} visibleStages={stageFilter ? [stageFilter] : undefined} />
-        )}
-
-        {/* Days-in-stage legend */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 16,
-            padding: "8px 16px",
-            borderTop: "1px solid var(--line)",
-            fontSize: 11,
-            color: "var(--ink-4)",
-            flexShrink: 0,
-          }}
-        >
-          <span className="t-eyebrow" style={{ fontSize: 9.5 }}>
-            Days-in-stage
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <span
-              style={{
-                fontFamily: "var(--mono)",
-                fontSize: 9.5,
-                padding: "1px 5px",
-                borderRadius: 3,
-                background: "var(--sunken)",
-                color: "var(--ink-3)",
-                border: "1px solid var(--line)",
-              }}
-            >
-              0–6d
-            </span>
-            <span
-              style={{
-                fontFamily: "var(--mono)",
-                fontSize: 9.5,
-                padding: "1px 5px",
-                borderRadius: 3,
-                background: "var(--warn-bg)",
-                color: "var(--warn)",
-                border: "1px solid var(--warn-line)",
-              }}
-            >
-              7–13d
-            </span>
-            <span
-              style={{
-                fontFamily: "var(--mono)",
-                fontSize: 9.5,
-                padding: "1px 5px",
-                borderRadius: 3,
-                background: "var(--crit-bg)",
-                color: "var(--crit)",
-                border: "1px solid var(--crit-line)",
-              }}
-            >
-              14d+
-            </span>
-          </span>
+          )}
         </div>
-      </main>
+      ) : (
+        <Page>
+          {all.length > 0 ? <div className="mb-3">{filterBar}</div> : null}
+          {deals.length === 0 ? (
+            nothing
+          ) : (
+            <>
+              <DealTable
+                // A new set of filters is a new list: nothing stays selected out of sight.
+                key={dealsHref(filters)}
+                deals={sorted.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((d) => ({
+                  id: d.id,
+                  name: d.name,
+                  stage: d.stage,
+                  valuePence: d.valuePence,
+                  currency: d.currency,
+                  organizationName: d.organizationName,
+                  ownerName: d.ownerName,
+                  closeDate: d.closeDate,
+                  nextStep: d.nextStep,
+                  nextStepDate: d.nextStepDate,
+                  health: dealHealth(d, context.now, context.staleDays),
+                }))}
+                total={deals.length}
+                query={dealsHref(filters).split("?")[1] ?? ""}
+                sorts={sortLinks}
+                owners={owners}
+              />
+              <Pagination
+                page={page}
+                pageSize={PAGE_SIZE}
+                total={deals.length}
+                noun={deals.length === 1 ? "deal" : "deals"}
+                hrefFor={(n) => dealsHref(filters, { view: "table", ...order, page: n > 1 ? String(n) : undefined })}
+              />
+            </>
+          )}
+        </Page>
+      )}
     </>
   );
 }

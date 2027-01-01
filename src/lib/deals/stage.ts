@@ -1,67 +1,156 @@
 import "server-only";
+import { and, eq } from "drizzle-orm";
 
+import type { DealStage } from "@/app/(app)/deals/schema";
+import { businessDateString } from "@/lib/dates/business";
+import { formatDay } from "@/lib/dates/calendar";
 import { db } from "@/lib/db";
 import { activities, deals } from "@/lib/db/schema";
-import { businessDateString } from "@/lib/dates/business";
-import type { DealStage } from "@/app/(app)/deals/schema";
+import { formatMoney } from "@/lib/format";
+import { unchangedSince } from "@/lib/forms";
+import { notify } from "@/lib/notifications/notify";
 
-/**
- * The column-level semantics of a stage transition, shared by the web
- * actions and the MCP tools so a stage move means the same thing no matter
- * which surface made it:
- *
- *   - stageChangedAt is stamped (powers true days-in-stage on the kanban)
- *   - closing (won/lost) stamps closeDate with the ACTUAL close date —
- *     the expected date it replaces lives on in the status_change activity
- *   - going lost records lostReason; leaving lost clears it (the reason
- *     stays on the timeline via the activity)
- */
-export function stageTransitionValues(
-  to: DealStage,
-  reason?: string | null,
-): Partial<typeof deals.$inferInsert> {
-  const values: Partial<typeof deals.$inferInsert> = {
-    stage: to,
-    stageChangedAt: new Date(),
-    updatedAt: new Date(),
-  };
-  if (to === "won" || to === "lost") {
-    // UK-local date, not UTC — a deal won at 00:30 BST closes "today",
-    // not yesterday.
-    values.closeDate = businessDateString();
-  }
-  values.lostReason = to === "lost" ? (reason?.trim() || null) : null;
-  return values;
+import { isClosed, planStage, stageEntryTitle, type StageMove } from "./transition";
+
+// The only code that sets deals.stage. The website and the MCP server both come
+// through here, so a move always dates the close, keeps the expected date, and
+// writes the timeline entry that the reports are worked out from.
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Deal = typeof deals.$inferSelect;
+/** Columns to save along with the move. Stage and its dates are worked out here instead. */
+type OtherColumns = Partial<
+  Omit<typeof deals.$inferInsert, "id" | "workspaceId" | "stage" | "closeDate" | "expectedCloseDate" | "lostReason">
+>;
+/** `userId` is null when nobody in the CRM did it, such as a client accepting a quote. */
+type Actor = { userId: string | null; source?: "system" | "mcp" };
+
+export type StageResult =
+  | { ok: true; deal: Deal; from: DealStage }
+  /** `gone`: deleted. `moved`: a colleague got there first. `stale`: edited since it was opened. */
+  | { ok: false; problem: "gone" | "moved" | "stale"; stage?: DealStage }
+  | { ok: false; problem: "invalid"; message: string };
+
+async function logMove(
+  tx: Tx,
+  deal: Deal,
+  from: DealStage | null,
+  { userId, source = "system", note }: Actor & { note?: string },
+) {
+  const closed = isClosed(deal.stage) && deal.closeDate ? `Closed on ${formatDay(deal.closeDate)}.` : null;
+  const reason = deal.lostReason ? `Reason: ${deal.lostReason}` : (note ?? null);
+  await tx.insert(activities).values({
+    workspaceId: deal.workspaceId,
+    type: "status_change",
+    source,
+    subjectType: "deal",
+    subjectId: deal.id,
+    subject: stageEntryTitle(from, deal.stage),
+    body: [closed, reason].filter(Boolean).join("\n") || null,
+    metadata: {
+      fromStage: from,
+      toStage: deal.stage,
+      closeDate: deal.closeDate,
+      reason: deal.lostReason ?? undefined,
+    },
+    createdBy: userId,
+  });
 }
 
-/**
- * Writes the status_change activity for a stage move made from the web app.
- * (MCP writes its own via auditMcpWrite, which carries client metadata —
- * both produce type 'status_change' with the same metadata keys.)
- */
-export async function logStageChange(args: {
+/** Tells everybody else about a win. */
+async function announceWin(deal: Deal, userId: string | null) {
+  await notify({
+    workspaceId: deal.workspaceId,
+    exceptUserId: userId,
+    kind: "deal_won",
+    title: `Won: ${deal.name}`,
+    body: deal.valuePence ? formatMoney(deal.valuePence, deal.currency) : null,
+    href: `/deals/${deal.id}`,
+  });
+}
+
+/** Adds a deal at any stage, already won or lost included. */
+export async function createDealRecord(
+  args: Actor & { workspaceId: string; move: StageMove; values: OtherColumns & { name: string } },
+): Promise<{ ok: true; deal: Deal } | { ok: false; message: string }> {
+  const plan = planStage(null, args.move, businessDateString());
+  if (plan.error !== undefined) return { ok: false, message: plan.error };
+  const deal = await db.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(deals)
+      .values({ ...args.values, ...plan.values, workspaceId: args.workspaceId })
+      .returning();
+    if (isClosed(created.stage)) await logMove(tx, created, null, args);
+    return created;
+  });
+  if (deal.stage === "won") await announceWin(deal, args.userId);
+  return { ok: true, deal };
+}
+
+type ChangeStageArgs = Actor & {
   workspaceId: string;
   dealId: string;
-  dealName: string;
-  from: DealStage;
-  to: DealStage;
-  reason?: string | null;
-  userId: string;
-}) {
-  const base = `Deal "${args.dealName}" moved from ${args.from} to ${args.to}`;
-  await db.insert(activities).values({
-    workspaceId: args.workspaceId,
-    type: "status_change",
-    source: "manual",
-    subjectType: "deal",
-    subjectId: args.dealId,
-    subject: `${args.from} → ${args.to}`,
-    body: args.reason ? `${base}\n\nReason: ${args.reason}` : base,
-    metadata: {
-      fromStage: args.from,
-      toStage: args.to,
-      reason: args.reason ?? undefined,
-    },
-    createdBy: args.userId,
-  });
+  from?: DealStage;
+  version?: string | null;
+  move: StageMove;
+  set?: OtherColumns;
+  /** Why, for the timeline, when it is not a reason lost. */
+  note?: string;
+};
+
+/**
+ * Moves a deal to another stage. Pass `from`, the stage the person was looking
+ * at, so that it does not undo a move somebody else has just made; or `version`
+ * from an edit form. Moving a deal to the stage it is already at only saves
+ * `set` and any close date or reason given.
+ */
+export async function changeDealStage({
+  announce = true,
+  ...args
+}: ChangeStageArgs & {
+  /** Off when many deals are moved at once: nobody wants forty notifications. */
+  announce?: boolean;
+}): Promise<StageResult> {
+  const result = await db.transaction((tx) => changeDealStageIn(tx, args));
+  if (announce && result.ok && result.from !== "won" && result.deal.stage === "won") {
+    await announceWin(result.deal, args.userId);
+  }
+  return result;
+}
+
+/** The same, as part of something bigger. Tells nobody: the caller does, once it has all been saved. */
+export async function changeDealStageIn(tx: Tx, args: ChangeStageArgs): Promise<StageResult> {
+  const { workspaceId, dealId, move } = args;
+  const mine = and(eq(deals.id, dealId), eq(deals.workspaceId, workspaceId));
+  const [before] = await tx.select().from(deals).where(mine).for("update");
+  if (!before) return { ok: false, problem: "gone" };
+  const moving = before.stage !== move.to;
+  if (moving && args.from && args.from !== before.stage) {
+    return { ok: false, problem: "moved", stage: before.stage };
+  }
+
+  const now = new Date();
+  let values: Partial<typeof deals.$inferInsert> = { ...args.set, updatedAt: now };
+  if (moving) {
+    const plan = planStage(before, move, businessDateString(now));
+    if (plan.error !== undefined) return { ok: false, problem: "invalid", message: plan.error };
+    values = { ...values, ...plan.values, stageChangedAt: now, lastActivityAt: now };
+  } else {
+    const { closeDate, lostReason } = move;
+    if (isClosed(move.to) && closeDate && closeDate > businessDateString(now)) {
+      return { ok: false, problem: "invalid", message: "The day it closed cannot be in the future" };
+    }
+    // A closed deal always has the day it closed, or it drops out of every report.
+    if (closeDate !== undefined && (closeDate || !isClosed(move.to))) values.closeDate = closeDate;
+    if (lostReason !== undefined && move.to === "lost") values.lostReason = lostReason?.trim() || null;
+  }
+
+  const [deal] = await tx
+    .update(deals)
+    .set(values)
+    .where(and(mine, unchangedSince(deals.updatedAt, args.version)))
+    .returning();
+  if (!deal) return { ok: false, problem: "stale" };
+  if (moving) await logMove(tx, deal, before.stage, args);
+  return { ok: true, deal, from: before.stage };
 }

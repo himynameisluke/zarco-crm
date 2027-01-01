@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { and, desc, eq, gte, ilike, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike } from "drizzle-orm";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { db } from "@/lib/db";
@@ -16,7 +16,12 @@ import { withOwnerName } from "./owner-name";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
 import { entityInWorkspace } from "../scope";
-import { stageTransitionValues } from "@/lib/deals/stage";
+import { businessDateString } from "@/lib/dates/business";
+import { addDays } from "@/lib/dates/calendar";
+import { getDeals } from "@/lib/deals/queries";
+import { changeDealStage, createDealRecord, type StageResult } from "@/lib/deals/stage";
+import { isClosed } from "@/lib/deals/transition";
+import { closedBetween, winRate, worth } from "@/lib/reports/metrics";
 import {
   planDealUpdate,
   STAGE_VALUES,
@@ -29,6 +34,16 @@ import { formatMoney, MONEY_UNITS_NOTE } from "../money";
    for arithmetic. See ../money.ts for why the field name alone was not enough. */
 function withMoney<T extends { valuePence: number | null; currency?: string | null }>(row: T) {
   return { ...row, value: formatMoney(row.valuePence, row.currency ?? "GBP") };
+}
+
+/** What to tell the assistant when a change did not go through. */
+function refusal(result: Extract<StageResult, { ok: false }>, id: string) {
+  if (result.problem === "gone") return { error: "not_found", id };
+  if (result.problem === "invalid") return { error: "invalid", message: result.message };
+  return {
+    error: "conflict",
+    message: `Somebody else has just changed this deal${result.stage ? `, and it is now at ${result.stage}` : ""}. Read it again before changing it.`,
+  };
 }
 
 export function registerDealTools(server: McpServer) {
@@ -251,21 +266,16 @@ export function registerDealTools(server: McpServer) {
         });
       }
 
-      const [inserted] = await db
-        .insert(deals)
-        .values({
-          workspaceId,
-          name: input.name,
-          type: input.type,
-          stage: input.stage,
-          valuePence: input.valuePence ?? null,
-          currency: input.currency,
-          closeDate: input.closeDate ?? null,
-          organizationId: input.organizationId ?? null,
-          primaryContactId: input.primaryContactId ?? null,
-          ownerId: userId,
-        })
-        .returning();
+      const { stage, closeDate, name, type, valuePence, currency, organizationId, primaryContactId } = input;
+      const result = await createDealRecord({
+        workspaceId,
+        userId,
+        source: "mcp",
+        move: { to: stage, closeDate },
+        values: { name, type, valuePence, currency, organizationId, primaryContactId, ownerId: userId },
+      });
+      if (!result.ok) return textResult({ error: "invalid", message: result.message });
+      const inserted = result.deal;
 
       await auditMcpWrite({
         workspaceId,
@@ -285,7 +295,7 @@ export function registerDealTools(server: McpServer) {
     "update_deal_stage",
     {
       description:
-        "Move a deal to a different pipeline stage. Optionally include a `reason` string (e.g. 'they went with a competitor') which is appended to the audit-activity body so the stage change has context on the timeline.",
+        "Move a deal to a different pipeline stage. Optionally include a `reason` string (e.g. 'they went with a competitor') which goes on the timeline, and is kept as the reason lost when the stage is 'lost'. Winning or losing a deal dates it today; to give another day, use update_deal with a closeDate. Returns a conflict if somebody has just moved the deal.",
       inputSchema: {
         id: z.string().uuid(),
         stage: z.enum(STAGE_VALUES),
@@ -297,7 +307,7 @@ export function registerDealTools(server: McpServer) {
       const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
 
       const [before] = await db
-        .select({ name: deals.name, stage: deals.stage })
+        .select({ stage: deals.stage })
         .from(deals)
         .where(and(eq(deals.id, id), eq(deals.workspaceId, workspaceId)))
         .limit(1);
@@ -310,25 +320,17 @@ export function registerDealTools(server: McpServer) {
         return textResult({ unchanged: { id, stage } });
       }
 
-      // Shared transition semantics with the web app: stamps stageChangedAt,
-      // stamps closeDate on won/lost, records/clears lostReason.
-      const [updated] = await db
-        .update(deals)
-        .set(stageTransitionValues(stage, reason ?? null))
-        .where(and(eq(deals.id, id), eq(deals.workspaceId, workspaceId)))
-        .returning();
-
-      const base = `Deal "${before.name}" moved from ${before.stage} to ${stage}`;
-      await auditMcpWrite({
+      const result = await changeDealStage({
         workspaceId,
-        type: "status_change",
-        subjectType: "deal",
-        subjectId: id,
-        subject: `${before.stage} → ${stage}`,
-        body: reason ? `${base}\n\nReason: ${reason}` : base,
         userId,
-        metadata: { fromStage: before.stage, toStage: stage, reason },
+        source: "mcp",
+        dealId: id,
+        from: before.stage,
+        move: { to: stage, lostReason: reason },
+        note: reason,
       });
+      if (!result.ok) return textResult(refusal(result, id));
+      const updated = result.deal;
 
       return textResult({ updated });
     },
@@ -368,30 +370,31 @@ export function registerDealTools(server: McpServer) {
       }
 
       const [before] = await db
-        .select({ name: deals.name, stage: deals.stage })
+        .select({ stage: deals.stage })
         .from(deals)
         .where(and(eq(deals.id, id), eq(deals.workspaceId, workspaceId)))
         .limit(1);
       if (!before) return textResult({ error: "not_found", id });
 
-      const updateValues = { ...plan.values };
-      const stageMove =
-        plan.stageMove && plan.stageMove !== before.stage ? plan.stageMove : null;
-      if (stageMove) Object.assign(updateValues, stageTransitionValues(stageMove));
-
-      if (!stageMove && plan.changedFields.length === 0) {
+      const moving = plan.stageMove !== null && plan.stageMove !== before.stage;
+      if (!moving && plan.changedFields.length === 0) {
         // Only a same-stage "move" was requested; touching the row would
         // recreate the phantom update this handler exists to prevent.
         return textResult({ unchanged: { id, stage: before.stage } });
       }
 
-      const [updated] = await db
-        .update(deals)
-        .set(updateValues)
-        .where(and(eq(deals.id, id), eq(deals.workspaceId, workspaceId)))
-        .returning();
-
-      if (!updated) return textResult({ error: "not_found", id });
+      const { stage, closeDate, ...set } = patch;
+      const result = await changeDealStage({
+        workspaceId,
+        userId,
+        source: "mcp",
+        dealId: id,
+        from: before.stage,
+        move: { to: stage ?? before.stage, closeDate },
+        set,
+      });
+      if (!result.ok) return textResult(refusal(result, id));
+      const updated = result.deal;
 
       if (plan.changedFields.length > 0) {
         await auditMcpWrite({
@@ -402,18 +405,6 @@ export function registerDealTools(server: McpServer) {
           subject: `Updated deal ${updated.name}`,
           body: `Changed: ${plan.changedFields.join(", ")}`,
           userId,
-        });
-      }
-      if (stageMove) {
-        await auditMcpWrite({
-          workspaceId,
-          type: "status_change",
-          subjectType: "deal",
-          subjectId: id,
-          subject: `${before.stage} → ${stageMove}`,
-          body: `Deal "${before.name}" moved from ${before.stage} to ${stageMove}`,
-          userId,
-          metadata: { fromStage: before.stage, toStage: stageMove },
         });
       }
 
@@ -489,75 +480,36 @@ export function registerDealTools(server: McpServer) {
     "get_pipeline_summary",
     {
       description:
-        "Single-call snapshot of the deal pipeline: total open value, weighted forecast (stage-weighted), counts + values per stage, won/lost ratios over the last 90 days. Use this to answer 'how's my pipeline?' style questions in one round-trip instead of fishing through find_deal, and prefer it over summing list_deals rows yourself — the totals here are already computed and already formatted. " +
+        "Single-call snapshot of the deal pipeline: total open value, weighted forecast (each open deal by its own probability when somebody has set one, otherwise by its stage), counts + values per stage, won/lost ratios over the last 90 days by the day each deal closed. Deals in pounds only: use list_deals for deals in other currencies. Use this to answer 'how's my pipeline?' style questions in one round-trip instead of fishing through find_deal, and prefer it over summing list_deals rows yourself — the totals here are already computed and already formatted. " +
         MONEY_UNITS_NOTE,
       inputSchema: {},
       annotations: { destructiveHint: false, idempotentHint: true },
     },
     async (_input, { authInfo }) => {
       const { workspaceId } = await requireMcpWorkspace(authInfo);
-      const breakdown = await db
-        .select({
-          stage: deals.stage,
-          count: sql<number>`count(*)::int`,
-          value: sql<number>`coalesce(sum(${deals.valuePence}), 0)::bigint`,
-        })
-        .from(deals)
-        .where(eq(deals.workspaceId, workspaceId))
-        .groupBy(deals.stage);
-
-      const weights: Record<(typeof STAGE_VALUES)[number], number> = {
-        lead: 0.1,
-        qualified: 0.25,
-        proposal: 0.5,
-        negotiation: 0.75,
-        won: 1,
-        lost: 0,
-      };
-
+      // The same figures as Home and Reports, from the same functions.
+      const pounds = (await getDeals(workspaceId)).filter((d) => d.currency === "GBP");
+      const open = worth(pounds.filter((d) => !isClosed(d.stage)));
       const byStage: Record<string, { count: number; valuePence: number }> = {};
-      let openValue = 0;
-      let openCount = 0;
-      let weightedPence = 0;
-      for (const row of breakdown) {
-        const valuePence = Number(row.value);
-        byStage[row.stage] = { count: row.count, valuePence };
-        if (row.stage !== "won" && row.stage !== "lost") {
-          openValue += valuePence;
-          openCount += row.count;
-        }
-        weightedPence += valuePence * (weights[row.stage] ?? 0);
+      for (const stage of STAGE_VALUES) {
+        const { count, valuePence } = worth(pounds.filter((d) => d.stage === stage));
+        if (count > 0) byStage[stage] = { count, valuePence };
       }
 
-      const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
-      const decided = await db
-        .select({
-          stage: deals.stage,
-          count: sql<number>`count(*)::int`,
-        })
-        .from(deals)
-        .where(
-          and(
-            eq(deals.workspaceId, workspaceId),
-            gte(deals.updatedAt, ninetyDaysAgo),
-            sql`${deals.stage} in ('won', 'lost')`,
-          ),
-        )
-        .groupBy(deals.stage);
-
-      const won = decided.find((r) => r.stage === "won")?.count ?? 0;
-      const lost = decided.find((r) => r.stage === "lost")?.count ?? 0;
-      const winRate90d = won + lost === 0 ? null : won / (won + lost);
+      const today = businessDateString();
+      const last90 = { from: addDays(today, -89), to: today };
+      const won = closedBetween(pounds, last90, "won").length;
+      const lost = closedBetween(pounds, last90, "lost").length;
 
       return textResult({
         pipeline: {
           // Formatted first: these are the figures meant to reach a person, already
           // totalled here so nobody downstream has to sum rows or divide by 100.
-          openValue: formatMoney(openValue),
-          weightedForecast: formatMoney(Math.round(weightedPence)),
-          openValuePence: openValue,
-          openCount,
-          weightedForecastPence: Math.round(weightedPence),
+          openValue: formatMoney(open.valuePence),
+          weightedForecast: formatMoney(open.weightedPence),
+          openValuePence: open.valuePence,
+          openCount: open.count,
+          weightedForecastPence: open.weightedPence,
           currency: "GBP",
         },
         byStage: Object.fromEntries(
@@ -566,7 +518,7 @@ export function registerDealTools(server: McpServer) {
             { ...s, value: formatMoney(s.valuePence) },
           ]),
         ),
-        last90Days: { won, lost, winRate: winRate90d },
+        last90Days: { won, lost, winRate: winRate(won, lost) },
       });
     },
   );

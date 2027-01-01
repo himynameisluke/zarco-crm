@@ -1,114 +1,107 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { db } from "@/lib/db";
-import { activities, tasks } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
+import { formErrors, formValues, idField, requiredText, textField, type FormState } from "@/lib/forms";
+import { isUuid } from "@/lib/ids";
+import { entityInWorkspace } from "@/lib/mcp/scope";
+import { TASK_PRIORITIES } from "@/lib/projects/labels";
+import { dueAtFromText } from "@/lib/tasks/due";
+import * as writes from "@/lib/tasks/writes";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { isWorkspaceMember } from "@/lib/workspace/members";
 
-const quickAddSchema = z.object({
-  title: z.string().trim().min(1, "Title is required").max(500),
-  dueAt: z
-    .string()
-    .trim()
-    .max(40)
-    .optional()
-    .or(z.literal("")),
+const GONE = "This task has been deleted";
+const OPEN = ["todo", "in_progress", "blocked"] as const;
+
+const taskSchema = z.object({
+  title: requiredText("Say what needs doing", 500),
+  description: textField(10_000),
+  due: textField(60),
+  assignedTo: idField,
+  priority: z.enum(TASK_PRIORITIES).optional(),
+  status: z.enum(OPEN).optional(),
+  subjectType: z.preprocess((v) => v || null, z.enum(["contact", "organization", "deal", "project"]).nullable()),
+  subjectId: idField,
 });
 
-export async function createTaskQuick(_: unknown, formData: FormData) {
+async function who() {
   const user = await requireUser();
   const workspace = await requireCurrentWorkspace();
-  const parsed = quickAddSchema.safeParse({
-    title: formData.get("title"),
-    dueAt: formData.get("dueAt"),
-  });
-  if (!parsed.success) {
-    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
-  }
-
-  // Guard against unparseable dates — new Date("garbage") is Invalid Date,
-  // which would throw at insert time instead of returning a form error.
-  let dueAt: Date | null = null;
-  if (parsed.data.dueAt && parsed.data.dueAt.length > 0) {
-    const d = new Date(parsed.data.dueAt);
-    if (Number.isNaN(d.getTime())) {
-      return { error: "Couldn't understand that due date" };
-    }
-    dueAt = d;
-  }
-
-  await db.insert(tasks).values({
-    workspaceId: workspace.id,
-    title: parsed.data.title,
-    status: "todo",
-    dueAt,
-    createdBy: user.id,
-    assignedTo: user.id,
-  });
-
-  revalidatePath("/tasks");
-  revalidatePath("/");
-  return { success: true };
+  return { workspaceId: workspace.id, userId: user.id };
 }
 
-export async function toggleTaskDone(id: string) {
-  const user = await requireUser();
-  const workspace = await requireCurrentWorkspace();
+/** Tasks show on Home, on records and as a count in the sidebar, so refresh the lot. */
+const refresh = () => revalidatePath("/", "layout");
 
-  // Read the row rather than trusting a client-supplied status — a stale
-  // value would flip the task the wrong way.
-  const [task] = await db
-    .select({
-      status: tasks.status,
-      title: tasks.title,
-      subjectType: tasks.subjectType,
-      subjectId: tasks.subjectId,
-    })
-    .from(tasks)
-    .where(and(eq(tasks.id, id), eq(tasks.workspaceId, workspace.id)))
-    .limit(1);
-  if (!task) return;
+type Checked = { values: writes.TaskValues } | { problem: NonNullable<FormState> };
 
-  const nextStatus = task.status === "done" ? "todo" : "done";
-  const completedAt = nextStatus === "done" ? new Date() : null;
-  await db
-    .update(tasks)
-    .set({
-      status: nextStatus,
-      completedAt,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(tasks.id, id), eq(tasks.workspaceId, workspace.id)));
+async function check(workspaceId: string, formData: FormData): Promise<Checked> {
+  const fail = (field: string, error: string): Checked => ({ problem: { error, fieldErrors: { [field]: error } } });
+  const parsed = taskSchema.safeParse(formValues(formData));
+  if (!parsed.success) return { problem: formErrors(parsed.error) };
+  const { due, subjectType, subjectId, assignedTo, ...values } = parsed.data;
 
-  // Completing a task that's attached to a record leaves a trace on that
-  // record's timeline (the task_completed enum existed but was never used).
-  if (nextStatus === "done" && task.subjectType && task.subjectId) {
-    await db.insert(activities).values({
-      workspaceId: workspace.id,
-      type: "task_completed",
-      source: "manual",
-      subjectType: task.subjectType,
-      subjectId: task.subjectId,
-      subject: `Completed: ${task.title}`,
-      metadata: { taskId: id },
-      createdBy: user.id,
-    });
+  const dueAt = due ? dueAtFromText(due) : null;
+  if (due && !dueAt) return fail("due", "That is not a date we know. Try “tomorrow”, “fri” or “3 feb”.");
+  if (assignedTo && !(await isWorkspaceMember(workspaceId, assignedTo))) {
+    return fail("assignedTo", "That person is not in this workspace");
   }
-
-  revalidatePath("/tasks");
-  revalidatePath("/");
+  const subject = subjectType && subjectId ? { type: subjectType, id: subjectId } : null;
+  if (subject && !(await entityInWorkspace(subject.type, subject.id, workspaceId))) {
+    return fail("subjectId", "That record has been deleted. Choose another.");
+  }
+  return { values: { ...values, dueAt, assignedTo: assignedTo ?? null, subject } };
 }
 
-export async function deleteTask(id: string) {
-  await requireUser();
-  const workspace = await requireCurrentWorkspace();
-  await db
-    .delete(tasks)
-    .where(and(eq(tasks.id, id), eq(tasks.workspaceId, workspace.id)));
-  revalidatePath("/tasks");
-  revalidatePath("/");
+export async function createTask(_: FormState, formData: FormData): Promise<FormState> {
+  const me = await who();
+  const checked = await check(me.workspaceId, formData);
+  if ("problem" in checked) return checked.problem;
+  await writes.createTask(me, checked.values);
+  refresh();
+  return null;
+}
+
+export async function updateTask(id: string, _: FormState, formData: FormData): Promise<FormState> {
+  const me = await who();
+  if (!isUuid(id)) return { error: GONE };
+  const checked = await check(me.workspaceId, formData);
+  if ("problem" in checked) return checked.problem;
+  const saved = await writes.updateTask(me, id, checked.values);
+  refresh();
+  return saved ? null : { error: GONE };
+}
+
+/** Ticks or unticks. The list sends the state it wants, and what to put back when undoing. */
+export async function setTaskDone(
+  id: string,
+  done: boolean,
+  reopenAs?: writes.OpenStatus,
+): Promise<{ error?: string }> {
+  const me = await who();
+  if (!isUuid(id)) return { error: GONE };
+  const found = await writes.setTaskDone(me, id, done === true, OPEN.find((s) => s === reopenAs));
+  refresh();
+  return found ? {} : { error: GONE };
+}
+
+/** Moves a task to another day, keeping its time of day. */
+export async function moveTask(id: string, dueAt: string): Promise<{ error?: string }> {
+  const me = await who();
+  const due = new Date(dueAt);
+  if (!isUuid(id)) return { error: GONE };
+  if (Number.isNaN(due.getTime())) return { error: "That is not a date" };
+  const saved = await writes.updateTask(me, id, { dueAt: due });
+  refresh();
+  return saved ? {} : { error: GONE };
+}
+
+export async function deleteTask(id: string): Promise<{ error?: string }> {
+  const me = await who();
+  const deleted = isUuid(id) && (await writes.deleteTask(me, id));
+  refresh();
+  return deleted ? {} : { error: GONE };
 }

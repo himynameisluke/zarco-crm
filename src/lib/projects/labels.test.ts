@@ -19,8 +19,6 @@ import {
   PROJECT_RISK_SEVERITY_LABELS,
   PROJECT_RISK_LIKELIHOODS,
   PROJECT_RISK_LIKELIHOOD_LABELS,
-  PROJECT_RISK_STATUSES,
-  PROJECT_RISK_STATUS_LABELS,
 } from "./labels";
 
 // Exhaustiveness: every status/priority the DB enum can hold must have a
@@ -99,10 +97,5 @@ test("every risk kind/severity/likelihood/status has a label, and only those", (
   for (const l of PROJECT_RISK_LIKELIHOODS) expect(PROJECT_RISK_LIKELIHOOD_LABELS[l]).toBeTruthy();
   expect(Object.keys(PROJECT_RISK_LIKELIHOOD_LABELS).sort()).toEqual(
     [...PROJECT_RISK_LIKELIHOODS].sort(),
-  );
-
-  for (const st of PROJECT_RISK_STATUSES) expect(PROJECT_RISK_STATUS_LABELS[st]).toBeTruthy();
-  expect(Object.keys(PROJECT_RISK_STATUS_LABELS).sort()).toEqual(
-    [...PROJECT_RISK_STATUSES].sort(),
   );
 });

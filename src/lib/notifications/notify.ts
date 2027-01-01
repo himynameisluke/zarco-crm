@@ -22,11 +22,16 @@ type NotifyArgs = {
   dedupeKey?: string;
 };
 
+type Tx = Pick<typeof db, "insert">;
+
 /**
  * Puts a notification in the bell. Never throws: a notification that fails to
  * send must not undo the work it is about.
+ *
+ * Except when it is given a transaction, for work that must not be recorded as
+ * told when nobody was. Then it fails with the rest.
  */
-export async function notify(args: NotifyArgs): Promise<void> {
+export async function notify(args: NotifyArgs, tx?: Tx): Promise<void> {
   try {
     const given = args.userIds?.filter((id): id is string => Boolean(id));
     const recipients =
@@ -43,8 +48,9 @@ export async function notify(args: NotifyArgs): Promise<void> {
         dedupeKey: args.dedupeKey ?? null,
       }));
     if (rows.length === 0) return;
-    await db.insert(notifications).values(rows).onConflictDoNothing();
+    await (tx ?? db).insert(notifications).values(rows).onConflictDoNothing();
   } catch (error) {
+    if (tx) throw error;
     console.error("notify failed", args.kind, error);
   }
 }

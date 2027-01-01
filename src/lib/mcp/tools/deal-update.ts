@@ -52,7 +52,7 @@ export type DealUpdatePlan =
 /* Splits a validated update_deal patch into plain column writes and a stage
    move. Stage never goes into `values` directly — stage transitions carry
    extra semantics (stageChangedAt, closeDate on won/lost, lostReason) that the
-   handler applies via stageTransitionValues. An empty patch is an ERROR: a
+   handler applies via changeDealStage. An empty patch is an ERROR: a
    write tool must never report success while writing nothing, because that is
    exactly how a model ends up telling a user "done" about a no-op. */
 export function planDealUpdate(patch: UpdateDealPatch): DealUpdatePlan {

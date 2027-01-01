@@ -47,12 +47,7 @@ for (const template of SEED_TEMPLATES) {
   });
 
   test(`${template.name}: expands cleanly through expandTemplate with no errors`, () => {
-    const startDate = new Date("2026-08-01T00:00:00Z");
-    const result = expandTemplate(
-      { id: "seed", name: template.name },
-      template.items,
-      { startDate },
-    );
+    const result = expandTemplate(template.items, "2026-08-01");
     expect(result.phases.length).toBe(
       template.items.filter((i) => i.kind === "phase").length,
     );
@@ -62,13 +57,9 @@ for (const template of SEED_TEMPLATES) {
     expect(result.tasks.length).toBe(
       template.items.filter((i) => i.kind === "task").length,
     );
-    // Every resolved milestone/task date should be on or after the start
-    // date — a template shouldn't schedule work before the project starts.
-    for (const m of result.milestones) {
-      expect(m.dueDate && m.dueDate >= startDate).toBe(true);
-    }
-    for (const t of result.tasks) {
-      expect(t.dueAt && t.dueAt >= startDate).toBe(true);
+    // Nothing is due before the project starts.
+    for (const work of [...result.milestones, ...result.tasks]) {
+      expect(work.due && work.due >= "2026-08-01", work.name).toBe(true);
     }
   });
 }

@@ -1,121 +1,66 @@
-import { notFound } from "next/navigation";
-import { and, asc, desc, eq } from "drizzle-orm";
-import { FileText } from "lucide-react";
+import type { Metadata } from "next";
+import { notFound, redirect } from "next/navigation";
 
-import { db } from "@/lib/db";
-import {
-  contacts,
-  deals,
-  organizations,
-  quoteLineItems,
-  quotes,
-} from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { Page } from "@/components/kit/page";
 import { Topbar } from "@/components/nav/topbar";
 import { QuoteForm } from "@/components/quotes/quote-form";
-import { updateQuote } from "../../actions";
+import { contactName } from "@/lib/crm/names";
+import { formVersion } from "@/lib/forms";
+import { idParam } from "@/lib/ids";
+import { getQuote, loadLines } from "@/lib/quotes/queries";
+import { formatQuantity, ratePercent } from "@/lib/quotes/totals";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
 
-function contactName(c: { firstName: string | null; lastName: string | null; email: string | null }) {
-  const name = [c.firstName, c.lastName].filter(Boolean).join(" ");
-  return name || c.email || "Unnamed";
-}
+import { saveQuote } from "../../actions";
 
-export default async function EditQuotePage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
-  await requireUser();
+export const metadata: Metadata = { title: "Edit quote" };
+
+export default async function EditQuotePage({ params }: { params: Promise<{ id: string }> }) {
   const workspace = await requireCurrentWorkspace();
-  const { id } = await params;
-
-  const [quote, lineItems, orgOptions, dealOptions, contactRows] = await Promise.all([
-    db
-      .select()
-      .from(quotes)
-      .where(and(eq(quotes.id, id), eq(quotes.workspaceId, workspace.id)))
-      .limit(1)
-      .then((r) => r[0]),
-    db
-      .select()
-      .from(quoteLineItems)
-      .where(
-        and(
-          eq(quoteLineItems.quoteId, id),
-          eq(quoteLineItems.workspaceId, workspace.id),
-        ),
-      )
-      .orderBy(asc(quoteLineItems.sortOrder)),
-    db
-      .select({ id: organizations.id, name: organizations.name })
-      .from(organizations)
-      .where(eq(organizations.workspaceId, workspace.id))
-      .orderBy(desc(organizations.updatedAt))
-      .limit(200),
-    db
-      .select({ id: deals.id, name: deals.name })
-      .from(deals)
-      .where(eq(deals.workspaceId, workspace.id))
-      .orderBy(desc(deals.updatedAt))
-      .limit(200),
-    db
-      .select({
-        id: contacts.id,
-        firstName: contacts.firstName,
-        lastName: contacts.lastName,
-        email: contacts.email,
-      })
-      .from(contacts)
-      .where(eq(contacts.workspaceId, workspace.id))
-      .orderBy(desc(contacts.updatedAt))
-      .limit(200),
-  ]);
-
-  if (!quote) {
-    notFound();
-  }
-
-  const contactOptions = contactRows.map((c) => ({
-    id: c.id,
-    name: contactName(c),
-  }));
+  const id = idParam((await params).id);
+  const found = await getQuote(workspace.id, id);
+  if (!found) notFound();
+  const { quote, company, deal, contact } = found;
+  // The client may have read it already, so its page says what can be done instead.
+  if (quote.status !== "draft") redirect(`/quotes/${id}`);
+  const lines = await loadLines(id);
+  const percent = ratePercent(quote.taxRate);
 
   return (
     <>
       <Topbar
         crumbs={[
-          { icon: FileText, label: "Quotes" },
+          { label: "Quotes", href: "/quotes" },
           { label: quote.quoteNumber, href: `/quotes/${id}` },
           { label: "Edit" },
         ]}
       />
-      <main className="screen flex-1 overflow-auto" style={{ minWidth: 0 }}>
-        <div className="mx-auto max-w-4xl p-4 lg:p-8">
-          <QuoteForm
-            action={updateQuote.bind(null, id)}
-            defaultValues={{
-              dealId: quote.dealId,
-              organizationId: quote.organizationId,
-              contactId: quote.contactId,
-              taxRate: quote.taxRate,
-              validUntil: quote.validUntil,
-              notes: quote.notes,
-              currency: quote.currency,
-              lineItems: lineItems.map((li) => ({
-                description: li.description,
-                quantity: li.quantity,
-                unitPricePence: li.unitPricePence,
-              })),
-            }}
-            organizationOptions={orgOptions}
-            dealOptions={dealOptions}
-            contactOptions={contactOptions}
-            submitLabel="Save changes"
-            cancelHref={`/quotes/${id}`}
-          />
-        </div>
-      </main>
+      <Page width="narrow" className="max-w-4xl">
+        <QuoteForm
+          action={saveQuote.bind(null, id)}
+          submitLabel="Save draft"
+          cancelHref={`/quotes/${id}`}
+          defaultVatPercent="20"
+          initial={{
+            company: { id: quote.organizationId, label: company },
+            deal: { id: deal.id, label: deal.name, companyId: deal.organizationId },
+            contact: contact?.id
+              ? { id: contact.id, label: contactName(contact), companyId: contact.organizationId }
+              : null,
+            currency: quote.currency,
+            vatPercent: percent > 0 ? String(percent) : null,
+            validUntil: quote.validUntil,
+            notes: quote.notes,
+            terms: quote.terms,
+            lines: lines.map((line) => ({
+              description: line.description,
+              quantity: formatQuantity(line.quantity).replaceAll(",", ""),
+              unitPrice: (line.unitPricePence / 100).toFixed(2),
+            })),
+            version: formVersion(quote.updatedAt),
+          }}
+        />
+      </Page>
     </>
   );
 }

@@ -1,353 +1,378 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { and, desc, eq } from "drizzle-orm";
-import {
-  Calendar,
-  CircleDollarSign,
-  Pencil,
-  User as UserIcon,
-  Building2,
-  Activity as ActivityIcon,
-  FileText,
-  SquareKanban,
-} from "lucide-react";
+import { FileText, Mail, Pencil, Trash2 } from "lucide-react";
 
-import { db } from "@/lib/db";
-import {
-  activities,
-  authUsers,
-  contacts,
-  contracts,
-  deals,
-  organizations,
-  quotes,
-} from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
-import { displayNameFromEmail } from "@/lib/workspace/members";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
+import { SunMark } from "@/components/brand/sun-mark";
+import { DealPeople } from "@/components/deals/deal-people";
+import { DealField } from "@/components/deals/inline-field";
+import { days, DealMarks } from "@/components/deals/marks";
+import { NextStep } from "@/components/deals/next-step";
+import { StagePath } from "@/components/deals/stage-path";
+import { ComposeButton } from "@/components/email/compose-button";
+import { RecordEmails } from "@/components/email/record-emails";
+import { ConfirmButton } from "@/components/kit/confirm-button";
+import { Facts } from "@/components/kit/facts";
+import { Page, Section } from "@/components/kit/page";
+import { Pill, Tag, type Tone } from "@/components/kit/pill";
 import { Topbar } from "@/components/nav/topbar";
-import { PageHeader } from "@/components/page-header";
-import { EmptyState } from "@/components/empty-state";
-import { DealStageSelect } from "@/components/deals/deal-stage-select";
-import { DeleteDealButton } from "@/components/deals/delete-deal-button";
-import { ActivityComposer } from "@/components/timeline/composer";
-import { DEAL_TYPE_LABELS, type DealType } from "../schema";
+import { RecordTasks } from "@/components/tasks/record-tasks";
+import { RecordTimeline } from "@/components/timeline/record-timeline";
+import { requireUser } from "@/lib/auth";
+import { LEAD_SOURCES, term } from "@/lib/crm/vocabulary";
+import { businessDateString } from "@/lib/dates/business";
+import { formatDay } from "@/lib/dates/calendar";
+import { getDeal, getDealLinks, getDealPeople } from "@/lib/deals/detail";
+import { dealHealth, lastTouch } from "@/lib/deals/health";
+import { moneyInput } from "@/lib/deals/totals";
+import { isClosed } from "@/lib/deals/transition";
+import { dealWeight, weightedPence } from "@/lib/deals/weights";
+import { formatDateShort, formatMoney } from "@/lib/format";
+import { idParam, isUuid } from "@/lib/ids";
+import { PROJECT_STATUS_LABELS } from "@/lib/projects/labels";
+import { quoteStatus } from "@/lib/quotes/status";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
+import { getWorkspaceSettings } from "@/lib/workspace/settings";
 
-function formatMoney(pence: number | null, currency: string) {
-  if (pence == null) return "—";
-  return new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(
-    pence / 100,
-  );
+import { CONTRACT_STATUS } from "../../renewals/schema";
+import { deleteDeal } from "../actions";
+import { DEAL_STAGE_LABELS, DEAL_TYPE_LABELS } from "../schema";
+
+type Props = { params: Promise<{ id: string }> };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { id } = await params;
+  const workspace = await requireCurrentWorkspace();
+  const deal = isUuid(id) ? await getDeal(workspace.id, id) : null;
+  return { title: deal?.name ?? "Deal" };
 }
 
-function formatDate(d: string | null) {
-  if (!d) return "—";
-  return new Date(d).toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-}
+const QUOTE_TONES: Record<string, Tone> = { sent: "info", viewed: "petal", accepted: "ok", declined: "crit", expired: "warn" };
 
-function contactName(c: { firstName: string | null; lastName: string | null }) {
-  return [c.firstName, c.lastName].filter(Boolean).join(" ") || "Unnamed";
-}
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-function DetailRow({
-  icon: Icon,
-  label,
-  value,
-}: {
-  icon: typeof CircleDollarSign;
-  label: string;
-  value: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-start gap-3 text-sm">
-      <Icon className="mt-0.5 h-4 w-4 text-muted-foreground" />
-      <div className="flex-1 space-y-0.5">
-        <p className="text-xs text-muted-foreground">{label}</p>
-        <div className="text-foreground">{value}</div>
-      </div>
-    </div>
-  );
-}
-
-export default async function DealDetailPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function DealPage({ params }: Props) {
   await requireUser();
   const workspace = await requireCurrentWorkspace();
-  const { id } = await params;
+  const id = idParam((await params).id);
+  const deal = await getDeal(workspace.id, id);
+  if (!deal) notFound();
 
-  const [deal] = await db
-    .select({
-      id: deals.id,
-      name: deals.name,
-      type: deals.type,
-      stage: deals.stage,
-      valuePence: deals.valuePence,
-      currency: deals.currency,
-      closeDate: deals.closeDate,
-      lostReason: deals.lostReason,
-      stageChangedAt: deals.stageChangedAt,
-      createdAt: deals.createdAt,
-      updatedAt: deals.updatedAt,
-      organizationId: deals.organizationId,
-      organizationName: organizations.name,
-      primaryContactId: deals.primaryContactId,
-      ownerEmail: authUsers.email,
-    })
-    .from(deals)
-    .leftJoin(organizations, eq(deals.organizationId, organizations.id))
-    .leftJoin(authUsers, eq(deals.ownerId, authUsers.id))
-    .where(and(eq(deals.id, id), eq(deals.workspaceId, workspace.id)))
-    .limit(1);
-
-  if (!deal) {
-    notFound();
-  }
-
-  const [primaryContact, dealActivities, dealQuotes, dealContract] = await Promise.all([
-    deal.primaryContactId
-      ? db
-          .select()
-          .from(contacts)
-          .where(
-            and(
-              eq(contacts.id, deal.primaryContactId),
-              eq(contacts.workspaceId, workspace.id),
-            ),
-          )
-          .limit(1)
-          .then((rows) => rows[0] ?? null)
-      : Promise.resolve(null),
-    db
-      .select()
-      .from(activities)
-      .where(
-        and(
-          eq(activities.workspaceId, workspace.id),
-          eq(activities.subjectType, "deal"),
-          eq(activities.subjectId, id),
-        ),
-      )
-      .orderBy(desc(activities.occurredAt))
-      .limit(20),
-    db
-      .select()
-      .from(quotes)
-      .where(
-        and(eq(quotes.workspaceId, workspace.id), eq(quotes.dealId, id)),
-      )
-      .orderBy(desc(quotes.createdAt))
-      .limit(20),
-    db
-      .select({ id: contracts.id, name: contracts.name })
-      .from(contracts)
-      .where(
-        and(eq(contracts.workspaceId, workspace.id), eq(contracts.dealId, id)),
-      )
-      .limit(1)
-      .then((rows) => rows[0] ?? null),
+  const [people, links, members, settings] = await Promise.all([
+    getDealPeople(workspace.id, deal),
+    getDealLinks(workspace.id, id),
+    getWorkspaceMembers(workspace.id),
+    getWorkspaceSettings(workspace.id),
   ]);
+
+  const now = new Date();
+  const lastTouchAt = lastTouch(deal.createdAt, deal.stageChangedAt, deal.lastActivityAt, links.lastActivityAt);
+  const health = dealHealth({ ...deal, lastTouchAt }, now, settings.staleDealDays);
+  const closed = isClosed(deal.stage);
+  const won = deal.stage === "won";
+  const main = people.find((p) => p.main) ?? people[0];
+  const owner = members.find((m) => m.id === deal.ownerId);
+  const newProject = `/projects/new?dealId=${id}${deal.organizationId ? `&organizationId=${deal.organizationId}` : ""}`;
+  const chance = Math.round(dealWeight(deal) * 100);
+
+  const deleted = [
+    links.activityCount > 0 && plural(links.activityCount, "timeline entry", "timeline entries"),
+    links.taskCount > 0 && plural(links.taskCount, "task", "tasks"),
+  ].filter((what) => what !== false);
 
   return (
     <>
       <Topbar
-        crumbs={[
-          { icon: SquareKanban, label: "Deals" },
-          { label: deal.name },
-        ]}
+        crumbs={[{ label: "Deals", href: "/deals" }, { label: deal.name }]}
         actions={
           <>
-            {deal.stage === "won" ? (
-              dealContract ? (
-                <Button variant="outline" size="sm" asChild>
-                  <Link href="/renewals">Contract: {dealContract.name}</Link>
-                </Button>
-              ) : (
-                <Button variant="outline" size="sm" asChild>
-                  {/* Won recurring work should become a contract so the
-                      renewal never sneaks up — prefills from this deal. */}
-                  <Link href={`/renewals/new?dealId=${deal.id}`}>
-                    Track as contract
-                  </Link>
-                </Button>
-              )
-            ) : null}
-            <Button variant="outline" size="sm" asChild>
-              <Link href={`/deals/${deal.id}/edit`}>
-                <Pencil className="h-4 w-4" />
-                Edit
+            <ComposeButton
+              to={main?.email ? { contactId: main.id, name: main.name, email: main.email } : null}
+              dealId={id}
+              subject={deal.name}
+              className="btn"
+            >
+              <Mail size={15} aria-hidden />
+              Email
+            </ComposeButton>
+            <Link href={`/deals/${id}/edit`} className="btn">
+              <Pencil size={14} aria-hidden />
+              Edit
+            </Link>
+            <ConfirmButton
+              action={deleteDeal.bind(null, id)}
+              title={`Delete ${deal.name}?`}
+              description={
+                links.quotes.length > 0
+                  ? `It has ${plural(links.quotes.length, "quote", "quotes")}, which have to be deleted first. If the deal is off, mark it as lost instead.`
+                  : `${deleted.length > 0 ? `This also deletes ${deleted.join(" and ")}. ` : ""}${links.projects.length + links.contracts.length > 0 ? "What came of it stays, but will no longer say where it came from. " : ""}It cannot be undone. If the deal is off, mark it as lost instead.`
+              }
+              confirmLabel="Delete deal"
+              className="btn btn-ghost btn-icon"
+              ariaLabel="Delete deal"
+            >
+              <Trash2 size={15} aria-hidden />
+            </ConfirmButton>
+            {closed ? null : (
+              <Link href={`/quotes/new?dealId=${id}`} className="btn btn-primary">
+                <FileText size={15} aria-hidden />
+                New quote
               </Link>
-            </Button>
-            <DeleteDealButton dealId={deal.id} dealName={deal.name} />
+            )}
           </>
         }
       />
-      <main className="screen flex-1 overflow-auto" style={{ minWidth: 0 }}>
-        <PageHeader
-          title={deal.name}
-          description={DEAL_TYPE_LABELS[deal.type as DealType]}
-        />
-
-      <div className="grid gap-6 p-4 lg:grid-cols-3 lg:p-8">
-        <Card className="lg:col-span-1">
-          <CardHeader>
-            <CardTitle>Details</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <DetailRow
-              icon={CircleDollarSign}
-              label="Stage"
-              value={<DealStageSelect dealId={deal.id} currentStage={deal.stage} />}
-            />
-            {deal.stage === "lost" && deal.lostReason ? (
-              <DetailRow
-                icon={ActivityIcon}
-                label="Reason lost"
-                value={deal.lostReason}
-              />
-            ) : null}
-            <Separator />
-            <DetailRow
-              icon={CircleDollarSign}
-              label="Value"
-              value={formatMoney(deal.valuePence, deal.currency)}
-            />
-            <DetailRow
-              icon={Calendar}
-              label={
-                deal.stage === "won" || deal.stage === "lost"
-                  ? "Closed"
-                  : "Expected close"
-              }
-              value={formatDate(deal.closeDate)}
-            />
-            <DetailRow
-              icon={UserIcon}
-              label="Owner"
-              value={displayNameFromEmail(deal.ownerEmail)}
-            />
-            <DetailRow
-              icon={Building2}
-              label="Organization"
-              value={
-                deal.organizationId && deal.organizationName ? (
-                  <Link
-                    href={`/organizations/${deal.organizationId}`}
-                    className="hover:underline"
-                  >
-                    {deal.organizationName}
-                  </Link>
-                ) : (
-                  "—"
-                )
-              }
-            />
-            <DetailRow
-              icon={UserIcon}
-              label="Primary contact"
-              value={
-                primaryContact ? (
-                  <Link
-                    href={`/contacts/${primaryContact.id}`}
-                    className="hover:underline"
-                  >
-                    {contactName(primaryContact)}
-                  </Link>
-                ) : (
-                  "—"
-                )
-              }
-            />
-          </CardContent>
-        </Card>
-
-        <div className="space-y-6 lg:col-span-2">
-          <ActivityComposer subject={{ type: "deal", id: deal.id }} />
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
-              <CardTitle>Quotes ({dealQuotes.length})</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {dealQuotes.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  No quotes yet.{" "}
-                  <Link href="/quotes/new" className="underline hover:no-underline">
-                    Create one
-                  </Link>{" "}
-                  to send pricing for this deal.
+      <Page>
+        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+          <div className="min-w-0 space-y-5">
+            <div className="card space-y-3 p-4">
+              {/* The bar at the top has no room for a whole name on a phone. */}
+              <p className="font-semibold [overflow-wrap:anywhere] sm:hidden">{deal.name}</p>
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <p className="t-num text-[24px] leading-8 font-semibold">
+                  {deal.valuePence === null ? "No value yet" : formatMoney(deal.valuePence, deal.currency)}
                 </p>
+                <p className="text-ink-3">
+                  {deal.organizationId && deal.organizationName ? (
+                    <Link href={`/organizations/${deal.organizationId}`} className="link">
+                      {deal.organizationName}
+                    </Link>
+                  ) : (
+                    "No company"
+                  )}
+                </p>
+                <DealMarks health={health} />
+              </div>
+              <StagePath
+                deal={{
+                  id,
+                  name: deal.name,
+                  stage: deal.stage,
+                  valuePence: deal.valuePence,
+                  closeDate: deal.closeDate,
+                }}
+              />
+              <p className="text-[13px] text-ink-3">
+                {closed
+                  ? `${DEAL_STAGE_LABELS[deal.stage]} on ${formatDay(deal.closeDate ?? businessDateString(deal.stageChangedAt))}.${deal.lostReason ? ` ${deal.lostReason}` : ""}`
+                  : `${days(health.daysInStage)} in ${DEAL_STAGE_LABELS[deal.stage]}. ${
+                      health.quietDays > 0 ? `Last activity ${days(health.quietDays)} ago.` : "Active today."
+                    }`}
+              </p>
+            </div>
+
+            {won ? (
+              <section className="card flex flex-wrap items-center gap-4 border-petal bg-petal-soft p-4">
+                <SunMark size={40} />
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-[15px] font-semibold">Won. Well done.</h2>
+                  <p className="text-[13.5px] text-ink-2">
+                    {links.projects.length > 0 && links.contracts.length > 0
+                      ? "The project and the contract are both set up."
+                      : "Here is what usually comes next."}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {links.projects.length === 0 ? (
+                    <Link href={newProject} className="btn btn-primary">
+                      Start a project
+                    </Link>
+                  ) : null}
+                  {links.contracts.length === 0 ? (
+                    <Link href={`/renewals/new?dealId=${id}`} className="btn">
+                      Track a contract
+                    </Link>
+                  ) : null}
+                </div>
+              </section>
+            ) : null}
+
+            {closed ? null : (
+              <div className="card p-4">
+                <h2 className="sr-only">Next step</h2>
+                <NextStep
+                  key={`${deal.nextStep}|${deal.nextStepDate}`}
+                  dealId={id}
+                  nextStep={deal.nextStep}
+                  nextStepDate={deal.nextStepDate}
+                  due={health.stepDue}
+                />
+              </div>
+            )}
+
+            {deal.description ? (
+              <Section title="About this deal">
+                <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{deal.description}</p>
+              </Section>
+            ) : null}
+
+            <RecordTasks workspaceId={workspace.id} subject={{ type: "deal", id }} />
+            <RecordEmails workspaceId={workspace.id} subject={{ type: "deal", id }} />
+            <RecordTimeline workspaceId={workspace.id} subject={{ type: "deal", id }} />
+          </div>
+
+          <div className="min-w-0 space-y-5">
+            <Section title="Details">
+              <Facts
+                items={[
+                  {
+                    label: "Value",
+                    value: (
+                      <DealField
+                        dealId={id}
+                        field="value"
+                        label="Value"
+                        value={moneyInput(deal.valuePence)}
+                        placeholder="12500"
+                        hint={deal.currency === "GBP" ? undefined : `In ${deal.currency}`}
+                      >
+                        {deal.valuePence === null ? "Add a value" : formatMoney(deal.valuePence, deal.currency)}
+                      </DealField>
+                    ),
+                  },
+                  closed
+                    ? null
+                    : {
+                        label: "Chance",
+                        value: (
+                          <DealField
+                            dealId={id}
+                            field="probability"
+                            label="Chance of winning"
+                            value={deal.probability === null ? "" : String(deal.probability)}
+                            placeholder={String(chance)}
+                            hint="Per cent. Leave it empty to go by the stage."
+                          >
+                            {chance}%{" "}
+                            <span className="text-ink-3">{deal.probability === null ? "from the stage" : "set by hand"}</span>
+                          </DealField>
+                        ),
+                      },
+                  closed || !deal.valuePence
+                    ? null
+                    : { label: "Weighted", value: formatMoney(weightedPence(deal), deal.currency) },
+                  {
+                    label: closed ? "Closed" : "Expected close",
+                    value: (
+                      <DealField
+                        dealId={id}
+                        field="closeDate"
+                        label={closed ? "Day it closed" : "Expected close"}
+                        type="date"
+                        value={deal.closeDate ?? ""}
+                      >
+                        {deal.closeDate ? formatDay(deal.closeDate) : "Add a date"}
+                      </DealField>
+                    ),
+                  },
+                  closed && deal.expectedCloseDate
+                    ? { label: "Was expected", value: formatDay(deal.expectedCloseDate) }
+                    : null,
+                  {
+                    label: "Owner",
+                    value: (
+                      <DealField
+                        dealId={id}
+                        field="ownerId"
+                        label="Owner"
+                        value={owner?.id ?? ""}
+                        options={members.map((m) => ({ value: m.id, label: m.name }))}
+                      >
+                        {owner?.name ?? (deal.ownerId ? "Someone who has left" : "Nobody")}
+                      </DealField>
+                    ),
+                  },
+                  { label: "Type", value: DEAL_TYPE_LABELS[deal.type] },
+                  deal.leadSource ? { label: "Source", value: term(LEAD_SOURCES, deal.leadSource).label } : null,
+                  deal.tags.length > 0
+                    ? {
+                        label: "Tags",
+                        value: (
+                          <span className="flex flex-wrap gap-1">
+                            {deal.tags.map((t) => (
+                              <Tag key={t}>{t}</Tag>
+                            ))}
+                          </span>
+                        ),
+                      }
+                    : null,
+                  { label: "Added", value: formatDateShort(deal.createdAt) },
+                ]}
+              />
+            </Section>
+
+            <Section title="People" className="overflow-visible">
+              <DealPeople dealId={id} organizationId={deal.organizationId} people={people} />
+            </Section>
+
+            <Section
+              title="Quotes"
+              flush
+              action={
+                closed ? null : (
+                  <Link href={`/quotes/new?dealId=${id}`} className="link text-[13px]">
+                    New quote
+                  </Link>
+                )
+              }
+            >
+              {links.quotes.length > 0 ? (
+                <ul className="divide-y divide-line-soft border-t border-line-soft">
+                  {links.quotes.map((q) => {
+                    const state = quoteStatus(q);
+                    return (
+                      <li key={q.id} className="relative flex items-center gap-3 px-4 py-2.5 hover:bg-canvas">
+                        <div className="min-w-0 flex-1">
+                          <Link href={`/quotes/${q.id}`} className="font-semibold after:absolute after:inset-0">
+                            {q.quoteNumber}
+                          </Link>
+                          <p className="text-[12.5px] text-ink-3">
+                            {q.viewedAt
+                              ? `Opened ${formatDateShort(q.viewedAt)}`
+                              : q.sentAt
+                                ? `Sent ${formatDateShort(q.sentAt)}`
+                                : "Not sent"}
+                          </p>
+                        </div>
+                        <span className="t-num">{formatMoney(q.totalPence, q.currency)}</span>
+                        <Pill tone={QUOTE_TONES[state] ?? "neutral"}>{state.replace(/^./, (c) => c.toUpperCase())}</Pill>
+                      </li>
+                    );
+                  })}
+                </ul>
               ) : (
-                <ul className="space-y-2">
-                  {dealQuotes.map((q) => (
-                    <li
-                      key={q.id}
-                      className="flex items-center justify-between rounded-md border p-2"
-                    >
-                      <span className="flex items-center gap-2 text-sm font-medium">
-                        <FileText className="h-3.5 w-3.5 text-muted-foreground" />
-                        {q.quoteNumber}
-                        <Badge variant="secondary" className="text-xs">
-                          {q.status}
-                        </Badge>
-                      </span>
-                      <span className="text-sm text-muted-foreground">
-                        {formatMoney(q.totalPence, q.currency)}
+                <p className="px-4 pb-4 text-[13.5px] text-ink-3">No quotes yet.</p>
+              )}
+            </Section>
+
+            {links.projects.length + links.contracts.length + links.renewing.length > 0 ? (
+              <Section title="What came of it">
+                <ul className="space-y-2 text-[13.5px]">
+                  {links.projects.map((p) => (
+                    <li key={p.id} className="flex items-center justify-between gap-3">
+                      <Link href={`/projects/${p.id}`} className="link min-w-0 truncate">
+                        {p.name}
+                      </Link>
+                      <span className="shrink-0 text-ink-3">{PROJECT_STATUS_LABELS[p.status]}</span>
+                    </li>
+                  ))}
+                  {[...links.contracts, ...links.renewing].map((c) => (
+                    <li key={c.id} className="flex items-center justify-between gap-3">
+                      <Link href={`/renewals/${c.id}`} className="link min-w-0 truncate">
+                        {c.name}
+                      </Link>
+                      <span className="shrink-0 text-ink-3">
+                        {c.dealId === id ? CONTRACT_STATUS[c.status].label : `This deal renews it from ${formatDay(c.endDate)}`}
                       </span>
                     </li>
                   ))}
                 </ul>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Activity</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {dealActivities.length === 0 ? (
-                <EmptyState
-                  icon={ActivityIcon}
-                  title="No activity yet"
-                  description="Notes, calls, and meetings logged against this deal will appear here."
-                />
-              ) : (
-                <ol className="space-y-4">
-                  {dealActivities.map((event) => (
-                    <li key={event.id} className="rounded-md border p-3">
-                      <p className="text-sm font-medium">{event.subject ?? event.type}</p>
-                      {event.body ? (
-                        <p className="mt-1 text-sm text-muted-foreground line-clamp-3">
-                          {event.body}
-                        </p>
-                      ) : null}
-                      <p className="mt-2 text-xs text-muted-foreground">
-                        {event.type} · {event.occurredAt.toLocaleString("en-GB")}
-                      </p>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </CardContent>
-          </Card>
+              </Section>
+            ) : null}
+          </div>
         </div>
-      </div>
-      </main>
+      </Page>
     </>
   );
 }

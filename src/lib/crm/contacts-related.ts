@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import {
@@ -14,10 +14,8 @@ import {
   organizations,
   projects,
   quotes,
-  tasks,
 } from "@/lib/db/schema";
 
-import type { SubjectRef } from "./subjects";
 
 // What is linked to a contact or a company, for their pages.
 
@@ -159,28 +157,4 @@ export async function getCompanyCounts(workspaceId: string, organizationId: stri
     money: contractCount + licences + bills,
     emails: threads + sends,
   };
-}
-
-/** Open tasks about a record, the soonest due first. */
-export async function getOpenTasks(workspaceId: string, subject: SubjectRef) {
-  return db
-    .select({
-      id: tasks.id,
-      title: tasks.title,
-      status: tasks.status,
-      dueAt: tasks.dueAt,
-      assignedTo: tasks.assignedTo,
-      total: sql<number>`count(*) over ()::int`,
-    })
-    .from(tasks)
-    .where(
-      and(
-        eq(tasks.workspaceId, workspaceId),
-        eq(tasks.subjectType, subject.type),
-        eq(tasks.subjectId, subject.id),
-        notInArray(tasks.status, ["done", "cancelled"]),
-      ),
-    )
-    .orderBy(sql`${tasks.dueAt} asc nulls last`, asc(tasks.createdAt))
-    .limit(RELATED_LIMIT);
 }
