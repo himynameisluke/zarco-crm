@@ -69,7 +69,7 @@ export function RenewButton({
       startOpen={startOpen}
       title={`Renew ${contract.name}`}
       description={`The new term starts on ${formatDateShort(next.start)}. ${
-        next.start > businessDateString() ? "Until then the one running now goes on counting. It" : "The one it replaces"
+        next.start > businessDateString() ? "Until then the current one goes on counting, and it" : "The one it replaces"
       } stays in the contract's history.`}
       submitLabel="Renew contract"
       action={renewContract.bind(null, contract.id, contract.version)}
