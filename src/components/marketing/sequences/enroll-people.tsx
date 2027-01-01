@@ -1,31 +1,23 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import { Loader2 } from "lucide-react";
-import { toast } from "sonner";
 
 import { startContacts, startList } from "@/app/(app)/sequences/actions";
 import { EntityPicker } from "@/components/kit/entity-picker";
+
+import { useStart } from "./use-start";
 
 /** Adds one person, or everybody on a list. */
 export function EnrollPeople({ sequenceId, lists }: { sequenceId: string; lists: Array<{ id: string; name: string }> }) {
   const [person, setPerson] = useState<{ id: string; label: string } | null>(null);
   const [list, setList] = useState("");
   const [round, setRound] = useState(0);
-  const [pending, startTransition] = useTransition();
-
-  const run = (action: () => Promise<{ error?: string; message?: string }>, onDone: () => void) =>
-    startTransition(async () => {
-      const result = await action();
-      if (result.error) toast.error(result.error);
-      else {
-        toast.success(result.message);
-        onDone();
-      }
-    });
+  const { run, pending, question } = useStart();
 
   return (
     <div className="grid gap-4">
+      {question}
       <div className="grid gap-1.5">
         <p className="text-[13px] font-semibold text-ink-2">One person</p>
         <div className="flex gap-2">
@@ -39,7 +31,7 @@ export function EnrollPeople({ sequenceId, lists }: { sequenceId: string; lists:
             // Asked for by name, so having been through it before is no reason to refuse.
             onClick={() =>
               person &&
-              run(() => startContacts(sequenceId, [person.id], true), () => {
+              run((confirmed) => startContacts(sequenceId, [person.id], { again: true, confirmed }), () => {
                 setPerson(null);
                 setRound((n) => n + 1);
               })
@@ -68,7 +60,7 @@ export function EnrollPeople({ sequenceId, lists }: { sequenceId: string; lists:
               type="button"
               className="btn"
               disabled={pending || !list}
-              onClick={() => run(() => startList(sequenceId, list), () => setList(""))}
+              onClick={() => run((confirmed) => startList(sequenceId, list, confirmed), () => setList(""))}
             >
               Add all
             </button>

@@ -7,17 +7,20 @@ import { z } from "zod";
 
 import { db } from "@/lib/db";
 import { sequences } from "@/lib/db/schema";
+import { fieldsWithoutFallback, MERGE_FIELDS } from "@/lib/email/merge";
 import { sanitizeOutgoing } from "@/lib/email/sanitize";
+import { getMyMailbox, type MyMailbox } from "@/lib/email/transports/mailbox";
 import { formErrors, formValues, requiredText, STALE_ERROR, textField, unchangedSince, type FormState } from "@/lib/forms";
 import { isUuid } from "@/lib/ids";
-import { getList, listRecipients, sourceOf } from "@/lib/marketing/audience";
-import { getOwnMailbox } from "@/lib/marketing/campaigns";
+import { countMissingFields, getList, listRecipients, sourceOf } from "@/lib/marketing/audience";
+import { people } from "@/lib/marketing/figures";
 import { getResendConnection } from "@/lib/marketing/resend-settings";
 import {
-  addStep, deleteSequence, deleteStep, describeEnrollment, enrollContacts, getSequence, getSteps, listSequences, moveStep,
-  resumeEnrollment, stopEnrollment, updateStep, type Sequence,
+  addStep, answerUnsure, deleteSequence, deleteStep, describeEnrollment, enrollContacts, getSequence, getSteps, listSequences,
+  moveStep, resumeEnrollment, stopEnrollment, updateStep, type Sequence, type SequenceStep,
 } from "@/lib/marketing/sequences";
 import { sequenceProblem, stepProblem } from "@/lib/marketing/steps";
+import { RESEND_IS_BLIND, type StartAnswer } from "@/lib/marketing/waiting";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
 
@@ -175,19 +178,41 @@ export async function shiftStep(sequenceId: string, stepId: string, by: 1 | -1):
 
 // --- People ----------------------------------------------------------------
 
-/** Starts contacts on a sequence, from the mailbox of whoever asks. */
-export async function startContacts(sequenceId: string, contactIds: string[], again = false): Promise<Done> {
+/**
+ * Starts contacts on a sequence, from the mailbox of whoever asks. If there is
+ * something they should know first, it says so and starts nobody until the same
+ * comes again, `confirmed`.
+ */
+export async function startContacts(
+  sequenceId: string,
+  contactIds: string[],
+  { again = false, confirmed = false }: { again?: boolean; confirmed?: boolean } = {},
+): Promise<StartAnswer> {
   const workspace = await requireCurrentWorkspace();
   const ids = Array.isArray(contactIds) ? contactIds.filter(isUuid) : [];
   if (!isUuid(sequenceId)) return GONE;
   if (ids.length === 0) return { error: "Choose somebody first" };
   const [mailbox, connection, steps] = await Promise.all([
-    getOwnMailbox(workspace.id, workspace.userId),
+    getMyMailbox(workspace.id, workspace.userId),
     getResendConnection(workspace.id),
     getSteps(db, sequenceId),
   ]);
-  if (!mailbox && !connection && steps.some((s) => s.kind === "email")) {
-    return { error: "There is nothing to send from yet. Connect your mailbox in Settings, or ask an admin to connect Resend." };
+  const emails = steps.filter((s) => s.kind === "email");
+  if (emails.length > 0) {
+    if (!mailbox && !connection) {
+      return { error: "There is nothing to send from yet. Connect your mailbox in Settings, or ask an admin to connect Resend." };
+    }
+    // Not quietly through Resend instead: the answers would go where nobody looks for them.
+    if (mailbox?.status === "needs_reconnect") {
+      return { error: "Your mailbox has to be connected again first. Do that in Settings, Connections." };
+    }
+    if (!confirmed) {
+      const points = await whatToKnow(workspace.id, emails, ids, mailbox);
+      if (points.length > 0) {
+        const title = `Before ${ids.length === 1 ? "they" : people(ids.length)} start`;
+        return { ask: { title, points, confirmLabel: "Start anyway" } };
+      }
+    }
   }
   const result = await enrollContacts({
     workspaceId: workspace.id, sequenceId, contactIds: ids, userId: workspace.userId, mailboxId: mailbox?.id ?? null, again,
@@ -199,13 +224,34 @@ export async function startContacts(sequenceId: string, contactIds: string[], ag
   return result.added > 0 ? { message } : { error: message };
 }
 
-export async function startList(sequenceId: string, listId: string): Promise<Done> {
+/** What somebody would want to know before people get these emails. */
+async function whatToKnow(
+  workspaceId: string,
+  emails: SequenceStep[],
+  contactIds: string[],
+  mailbox: MyMailbox | null,
+): Promise<string[]> {
+  const points: string[] = [];
+  if (!mailbox) points.push(RESEND_IS_BLIND);
+  else if (mailbox.status === "paused") points.push("Your mailbox is paused. Nothing goes until you resume it in Settings, Connections.");
+  const gaps = fieldsWithoutFallback(...emails.flatMap((s) => [s.subject ?? "", s.bodyHtml ?? ""]));
+  const missing = await countMissingFields(workspaceId, { contactIds }, gaps);
+  for (const { key, label } of MERGE_FIELDS) {
+    const n = missing[key] ?? 0;
+    if (n === 0) continue;
+    const who = contactIds.length === 1 ? "They have" : `${people(n)} ${n === 1 ? "has" : "have"}`;
+    points.push(`${who} no ${label.toLowerCase()}, so there will be a gap where an email says {{${key}}}. Fill it in, or write {{${key}|something else}} in the step.`);
+  }
+  return points;
+}
+
+export async function startList(sequenceId: string, listId: string, confirmed = false): Promise<StartAnswer> {
   const workspace = await requireCurrentWorkspace();
   const list = isUuid(listId) ? await getList(workspace.id, listId) : null;
   if (!list) return { error: "That list is not there any more" };
   const recipients = await listRecipients(db, workspace.id, sourceOf(list));
   if (recipients.length === 0) return { error: "Nobody on that list can be emailed" };
-  return startContacts(sequenceId, recipients.map((r) => r.contactId));
+  return startContacts(sequenceId, recipients.map((r) => r.contactId), { confirmed });
 }
 
 export async function stopPerson(enrollmentId: string): Promise<Done> {
@@ -214,6 +260,16 @@ export async function stopPerson(enrollmentId: string): Promise<Done> {
   revalidatePath("/sequences", "layout");
   revalidatePath("/contacts/[id]", "page");
   return done ? { message: "Stopped" } : { error: "They are not in it any more" };
+}
+
+/** They looked in Sent Items, and the email is there or it is not. */
+export async function settlePerson(enrollmentId: string, didGo: boolean): Promise<Done> {
+  const workspace = await requireCurrentWorkspace();
+  const done = isUuid(enrollmentId) && (await answerUnsure(workspace.id, enrollmentId, didGo === true));
+  revalidatePath("/sequences", "layout");
+  revalidatePath("/contacts/[id]", "page");
+  if (!done) return { error: "That has been settled already, or they are in it again" };
+  return { message: didGo ? "Carrying on with the next step" : "It will be sent again" };
 }
 
 export async function resumePerson(enrollmentId: string): Promise<Done> {

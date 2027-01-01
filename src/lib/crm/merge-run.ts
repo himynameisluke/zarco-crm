@@ -132,9 +132,18 @@ async function moveReferences(
 /**
  * Two things one person must not have twice, settled while it is still known
  * which was whose. Both records part way through one sequence: the one further
- * along carries on. Both waiting for the same campaign: one email is enough.
+ * along carries on, unless they have answered it as either. Both waiting for
+ * the same campaign: one email is enough.
  */
 async function settleDoubles(tx: Tx, workspaceId: string, keepId: string, goneId: string) {
+  await tx.execute(sql`
+    update sequence_enrollments e
+    set status = 'replied', stopped_reason = 'replied', next_run_at = null, finished_at = now()
+    from sequence_enrollments other
+    where e.workspace_id = ${workspaceId} and e.status = 'active' and other.status = 'replied'
+      and other.sequence_id = e.sequence_id
+      and ((e.contact_id = ${goneId} and other.contact_id = ${keepId})
+        or (e.contact_id = ${keepId} and other.contact_id = ${goneId}))`);
   await tx.execute(sql`
     update sequence_enrollments e
     set status = 'stopped', stopped_reason = 'merged', next_run_at = null, finished_at = now()

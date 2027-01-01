@@ -3,7 +3,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ListChecks, Pause, Pencil, Play, Plus, Square, Trash2, Users } from "lucide-react";
 
-import { pauseSequence, removeSequence, resumePerson, startSequence, stopPerson } from "@/app/(app)/sequences/actions";
+import {
+  pauseSequence, removeSequence, resumePerson, settlePerson, startSequence, stopPerson,
+} from "@/app/(app)/sequences/actions";
 import { EmptyState } from "@/components/empty-state";
 import { ConfirmButton } from "@/components/kit/confirm-button";
 import { SelectFilter } from "@/components/kit/list-filters";
@@ -17,6 +19,7 @@ import { StepList } from "@/components/marketing/sequences/step-list";
 import { Topbar } from "@/components/nav/topbar";
 import { contactName } from "@/lib/crm/names";
 import { db } from "@/lib/db";
+import { UNSURE } from "@/lib/email/unconfirmed";
 import { formatDateTime } from "@/lib/format";
 import { idParam, oneParam } from "@/lib/ids";
 import { listOptions } from "@/lib/marketing/audience";
@@ -27,10 +30,11 @@ import { MAILBOX_LIMITS } from "@/lib/marketing/pacing";
 import { getResendConnection } from "@/lib/marketing/resend-settings";
 import { ENROLLMENT_STATUSES, SEQUENCE_STATUSES, statusOf } from "@/lib/marketing/sequence-status";
 import {
-  countStranded, getSequence, getSteps, listEnrollments, sequenceTotals, stepFigures, type Sequence,
+  getSequence, getSteps, listEnrollments, sendersInUse, sequenceTotals, stepFigures, type Sequence,
 } from "@/lib/marketing/sequences";
 import { sequenceProblem, stoppedBecause } from "@/lib/marketing/steps";
 import { withQuery } from "@/lib/marketing/url";
+import { whyItWaits } from "@/lib/marketing/waiting";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { displayNameFromEmail } from "@/lib/workspace/display-name";
 
@@ -60,7 +64,7 @@ export default async function SequencePage({ params, searchParams }: Props) {
     getOwnMailbox(workspace.id, workspace.userId),
   ]);
   const t = totals.get(sequence.id) ?? { total: 0, active: 0, replied: 0, completed: 0, stopped: 0, failed: 0 };
-  const stranded = t.active > 0 ? await countStranded(sequence.id, connection !== null) : 0;
+  const senders = t.active > 0 ? await sendersInUse(sequence.id) : [];
   const look = statusOf(SEQUENCE_STATUSES, sequence.status);
   const problem = sequenceProblem(steps);
   const ofAll = (n: number) => `${percent(n, t.total)} of ${people(t.total)}`;
@@ -112,14 +116,7 @@ export default async function SequencePage({ params, searchParams }: Props) {
       <Page>
         <div className="grid gap-4">
           {sequence.description ? <p className="text-ink-3">{sequence.description}</p> : null}
-          {stranded > 0 ? (
-            <p role="alert" className="rounded-lg bg-warn-bg px-4 py-3 text-warn-text">
-              {people(stranded)} {stranded === 1 ? "is" : "are"} waiting because what their email goes from is not connected.{" "}
-              <Link href="/settings/integrations" className="link">
-                Open Connections
-              </Link>
-            </p>
-          ) : null}
+          <SenderNotices senders={senders} connection={connection} />
           {t.total > 0 ? (
             <StatStrip
               className="max-sm:[&>:last-child]:col-span-2"
@@ -163,10 +160,18 @@ export default async function SequencePage({ params, searchParams }: Props) {
                     {mailbox
                       ? `From ${mailbox.email} for the people you add. ${MAILBOX_LIMITS}`
                       : connection
-                        ? "Through Resend for the people you add, as you have no mailbox connected. Replies come to you."
+                        ? "Through Resend for the people you add, as you have no mailbox connected."
                         : "From your own mailbox, once it is connected in Settings, or through Resend."}
                   </li>
-                  <li>It stops for somebody when they reply, opt out, bounce or are deleted.</li>
+                  <li>It stops for somebody when they opt out, bounce or are deleted.</li>
+                  <li>
+                    From a mailbox, it also stops when they answer. We look through the whole mailbox before each email, and wait
+                    while it is paused or cannot be read.
+                  </li>
+                  <li>
+                    Through Resend, it does not stop when they answer: replies go to the inbox of whoever added them, and the CRM
+                    cannot see them. Stop it for them under People.
+                  </li>
                   <li>You can change a running sequence. People carry on from where they are.</li>
                 </ul>
                 {problem && steps.length > 0 ? <p className="mt-3 text-[13.5px] text-warn-text">{problem}</p> : null}
@@ -178,6 +183,46 @@ export default async function SequencePage({ params, searchParams }: Props) {
         </div>
       </Page>
     </>
+  );
+}
+
+/** What the people in it should be getting their email from, where that is in trouble or cannot see replies. */
+function SenderNotices({
+  senders,
+  connection,
+}: {
+  senders: Awaited<ReturnType<typeof sendersInUse>>;
+  connection: Awaited<ReturnType<typeof getResendConnection>>;
+}) {
+  const notices = senders.flatMap(({ mailbox, people: n }) => {
+    const waiting = `${people(n)} ${n === 1 ? "is" : "are"} waiting:`;
+    if (mailbox) {
+      const why = whyItWaits(mailbox);
+      return why ? [{ text: `${waiting} the mailbox ${mailbox.email} ${why}. Their emails go once it can be read again.`, isFixable: true }] : [];
+    }
+    if (!connection) return [{ text: `${waiting} Resend is not connected.`, isFixable: true }];
+    return [
+      ...(connection.lastError ? [{ text: `Resend reported a problem: ${connection.lastError}`, isFixable: true }] : []),
+      {
+        text: `${people(n)} ${n === 1 ? "gets" : "get"} this through Resend, where the CRM cannot see replies. Stop it yourself for anybody who answers.`,
+        isFixable: false,
+      },
+    ];
+  });
+  if (notices.length === 0) return null;
+  return (
+    <div role="alert" className="grid gap-1.5 rounded-lg bg-warn-bg px-4 py-3 text-warn-text">
+      {notices.map(({ text, isFixable }) => (
+        <p key={text}>
+          {text}{" "}
+          {isFixable ? (
+            <Link href="/settings/integrations" className="link">
+              Open Connections
+            </Link>
+          ) : null}
+        </p>
+      ))}
+    </div>
   );
 }
 
@@ -241,6 +286,8 @@ async function People({
                     const s = statusOf(ENROLLMENT_STATUSES, e.status);
                     const name = contactName(r);
                     const canCarryOn = e.status === "failed" || (e.status === "stopped" && e.stoppedReason === "stopped");
+                    const isUnsure = e.status === "stopped" && e.stoppedReason === UNSURE;
+                    const isHeldUp = r.mailbox !== null && whyItWaits(r.mailbox) !== null;
                     return (
                       <tr key={e.id}>
                         <td>
@@ -256,7 +303,13 @@ async function People({
                                 Waiting for step {e.nextStep + 1} of {stepCount}
                               </p>
                               <p className="text-[13px] text-ink-3">
-                                {sequence.status === "paused" ? "Paused" : e.nextRunAt ? `Due ${formatDateTime(nextWorkingTime(e.nextRunAt))}` : null}
+                                {sequence.status === "paused"
+                                  ? "Paused"
+                                  : isHeldUp
+                                    ? "Waits for the mailbox"
+                                    : e.nextRunAt
+                                      ? `Due ${formatDateTime(nextWorkingTime(e.nextRunAt))}`
+                                      : null}
                               </p>
                             </>
                           ) : (
@@ -271,7 +324,7 @@ async function People({
                           )}
                         </td>
                         <td className="hidden text-[13.5px] text-ink-3 md:table-cell">
-                          {r.mailboxEmail ?? `Resend, for ${displayNameFromEmail(r.enrolledByEmail)}`}
+                          {r.mailbox?.email ?? (e.status === "active" ? `Resend, for ${displayNameFromEmail(r.enrolledByEmail)}` : "—")}
                         </td>
                         <td className="text-right whitespace-nowrap">
                           {e.status === "active" ? (
@@ -283,6 +336,25 @@ async function People({
                               <Square size={13} aria-hidden />
                               Stop
                             </ActionButton>
+                          ) : isUnsure ? (
+                            <div className="flex flex-wrap justify-end gap-1">
+                              <ActionButton
+                                action={settlePerson.bind(null, e.id, true)}
+                                className="btn btn-sm"
+                                ariaLabel={`The email to ${name} went, so carry on`}
+                                title="It is in Sent Items. They go on to the next step."
+                              >
+                                It went
+                              </ActionButton>
+                              <ActionButton
+                                action={settlePerson.bind(null, e.id, false)}
+                                className="btn btn-sm"
+                                ariaLabel={`The email to ${name} did not go, so send it again`}
+                                title="It is not in Sent Items. The same step is sent again."
+                              >
+                                Send again
+                              </ActionButton>
+                            </div>
                           ) : canCarryOn ? (
                             <ActionButton
                               action={resumePerson.bind(null, e.id)}

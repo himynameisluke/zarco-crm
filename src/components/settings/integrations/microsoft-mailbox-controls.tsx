@@ -48,7 +48,7 @@ export function PauseButton({ paused }: { paused: boolean }) {
         start(async () => {
           const { error } = await pauseMyMailbox(!paused);
           if (error) toast.error(error);
-          else toast.success(paused ? "Syncing again" : "Paused. You can still send email from the CRM.");
+          else toast.success(paused ? "Syncing again" : "Paused. You can still send email from the CRM. Sequences from it wait.");
         })
       }
     >
@@ -115,7 +115,8 @@ export function DisconnectButton({ mailboxId, email, isOwn }: { mailboxId: strin
         <div className="grid gap-3">
           <p>
             New email stops coming in, and {isOwn ? "you" : "they"} cannot send from the CRM. Nothing changes in Outlook.
-            {isOwn ? "" : " The email it has brought in stays."}
+            {isOwn ? "" : " The email it has brought in stays."}{" "}
+            {deleteMail ? "The sequences that go from it end." : "Sequences that go from it wait until it is connected again."}
           </p>
           {isOwn ? (
             <label className="flex items-start gap-2.5 text-ink">

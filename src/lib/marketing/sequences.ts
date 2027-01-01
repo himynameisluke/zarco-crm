@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
@@ -15,6 +15,7 @@ import {
   suppressions,
 } from "@/lib/db/schema";
 import { readyToSend } from "@/lib/email/outbound";
+import { confirmSent, unconfirmed, UNSURE } from "@/lib/email/unconfirmed";
 import { STALE_ERROR, unchangedSince } from "@/lib/forms";
 
 import { sendCountColumns } from "./campaigns";
@@ -416,6 +417,48 @@ export async function resumeEnrollment(workspaceId: string, enrollmentId: string
     });
 }
 
+/**
+ * What somebody found when they looked whether an unconfirmed email went. If it
+ * did, the sequence goes on with the next step. If not, that email is sent again.
+ */
+export async function answerUnsure(workspaceId: string, enrollmentId: string, didGo: boolean): Promise<boolean> {
+  return db
+    .transaction(async (tx) => {
+      const isThis = and(
+        eq(sequenceEnrollments.id, enrollmentId),
+        eq(sequenceEnrollments.workspaceId, workspaceId),
+        eq(sequenceEnrollments.status, "stopped"),
+        eq(sequenceEnrollments.stoppedReason, UNSURE),
+      );
+      const [row] = await tx.select({ id: sequenceEnrollments.id }).from(sequenceEnrollments).where(isThis).for("update");
+      if (!row) return false;
+      const inDoubt = await tx
+        .select({ id: emailSends.id })
+        .from(emailSends)
+        .where(and(eq(emailSends.enrollmentId, enrollmentId), unconfirmed));
+      for (const { id } of inDoubt) {
+        if (didGo) await confirmSent(tx, id);
+        else {
+          await tx
+            .update(emailSends)
+            .set({ status: "failed", sentAt: null, sequenceStep: null, failureReason: "Somebody looked, and it had not gone" })
+            .where(eq(emailSends.id, id));
+        }
+      }
+      // Confirming an email does this too, but there may have been none left to confirm.
+      await tx
+        .update(sequenceEnrollments)
+        .set({ status: "active", stoppedReason: null, finishedAt: null, nextRunAt: afterWorkingDays(new Date(), 0) })
+        .where(isThis);
+      return true;
+    })
+    .catch((error: unknown) => {
+      // They have been added again meanwhile, and nobody is in a sequence twice.
+      if (isUniqueViolation(error)) return false;
+      throw error;
+    });
+}
+
 function isUniqueViolation(error: unknown): boolean {
   const code = (e: unknown) => (e && typeof e === "object" && "code" in e ? e.code : undefined);
   return code(error) === "23505" || code((error as { cause?: unknown })?.cause) === "23505";
@@ -466,6 +509,14 @@ export async function stepFigures(sequenceId: string) {
   };
 }
 
+/** What decides whether steps can go from a mailbox. See waiting.ts. */
+const mailboxState = {
+  email: mailboxes.email,
+  status: mailboxes.status,
+  lastError: mailboxes.lastError,
+  lastSyncedAt: mailboxes.lastSyncedAt,
+};
+
 export async function listEnrollments(
   sequenceId: string,
   { status, limit, offset }: { status?: Enrollment["status"]; limit: number; offset: number },
@@ -483,7 +534,7 @@ export async function listEnrollments(
         email: contacts.email,
         company: organizations.name,
         enrolledByEmail: authUsers.email,
-        mailboxEmail: mailboxes.email,
+        mailbox: mailboxState,
       })
       .from(sequenceEnrollments)
       .innerJoin(contacts, eq(contacts.id, sequenceEnrollments.contactId))
@@ -492,7 +543,8 @@ export async function listEnrollments(
       .leftJoin(mailboxes, eq(mailboxes.id, sequenceEnrollments.mailboxId))
       .where(where)
       .orderBy(
-        sql`${sequenceEnrollments.status} = 'failed' desc`,
+        // Those who need somebody to do something come first.
+        sql`(${sequenceEnrollments.status} = 'failed' or ${sequenceEnrollments.stoppedReason} is not distinct from ${UNSURE}) desc`,
         sql`${sequenceEnrollments.nextRunAt} asc nulls last`,
         desc(sequenceEnrollments.createdAt),
         sequenceEnrollments.id,
@@ -504,20 +556,13 @@ export async function listEnrollments(
   return { rows, total };
 }
 
-/** People whose emails cannot go because what they go through is not connected. */
-export async function countStranded(sequenceId: string, hasResend: boolean): Promise<number> {
-  const [row] = await db
-    .select({ n: count() })
+/** What the people in a sequence get their email from, with how many there are for each. `mailbox` is null for Resend. */
+export async function sendersInUse(sequenceId: string) {
+  return db
+    .select({ mailbox: mailboxState, people: count() })
     .from(sequenceEnrollments)
     .leftJoin(mailboxes, eq(mailboxes.id, sequenceEnrollments.mailboxId))
-    .where(
-      and(
-        eq(sequenceEnrollments.sequenceId, sequenceId),
-        eq(sequenceEnrollments.status, "active"),
-        hasResend
-          ? and(isNotNull(sequenceEnrollments.mailboxId), sql`${mailboxes.status} <> 'active'`)
-          : sql`(${isNull(sequenceEnrollments.mailboxId)} or ${mailboxes.status} <> 'active')`,
-      ),
-    );
-  return row.n;
+    .where(and(eq(sequenceEnrollments.sequenceId, sequenceId), eq(sequenceEnrollments.status, "active")))
+    .groupBy(mailboxes.id)
+    .orderBy(mailboxes.email);
 }

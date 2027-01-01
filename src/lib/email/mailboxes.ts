@@ -8,6 +8,7 @@ import type { TokenSet } from "@/lib/microsoft/oauth";
 import { packTokens } from "@/lib/microsoft/tokens";
 
 import { cleanAddress } from "./addresses";
+import { endSequencesFrom } from "./let-go";
 import { removeTimelineEntries } from "./threads";
 
 // Connecting, pausing and letting go of a person's mailbox.
@@ -92,6 +93,8 @@ export async function disconnectMailbox(who: Who, mailboxId: string, deleteMail:
       .returning({ email: mailboxes.email, userId: mailboxes.userId });
     if (!box) return false;
     if (deleteMail) {
+      // It will not come back as it was. Without a mailbox the next step would go through Resend.
+      await endSequencesFrom(tx, { workspaceId: who.workspaceId, mailboxIds: [mailboxId] }, `The mailbox ${box.email} was disconnected`);
       const gone = await tx.delete(emailMessages).where(eq(emailMessages.mailboxId, mailboxId)).returning({
         workspaceId: emailMessages.workspaceId,
         internetMessageId: emailMessages.internetMessageId,

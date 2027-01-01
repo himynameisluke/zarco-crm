@@ -42,6 +42,8 @@ An owner or admin does this in Settings, Connections, where each card lists its 
 
 Then, in Settings, Workspace, fill in the company's legal name and registered address. They go at the foot of campaigns and on quotes, and campaigns cannot be sent without them.
 
+Sequences go from the mailbox of whoever starts them, and stop when somebody answers. For a person with no mailbox connected they go through Resend, and then the CRM cannot see the answers. So connect the mailboxes of the people who use sequences.
+
 Microsoft client secrets run out after two years at most. Put the date in somebody's tasks.
 
 Before you rely on email, connect one mailbox and try it with an address of your own: send, open, click, reply, and send one to an address that does not exist.

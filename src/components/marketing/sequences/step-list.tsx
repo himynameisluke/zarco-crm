@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, ListChecks, Mail, Pencil, Plus, Trash2 } from "luci
 import { removeStep, shiftStep } from "@/app/(app)/sequences/actions";
 import { ConfirmButton } from "@/components/kit/confirm-button";
 import { ActionButton } from "@/components/marketing/action-button";
+import { OPEN_IS_AN_ESTIMATE } from "@/lib/email/outcome";
 import { htmlToText, snippetOf } from "@/lib/email/sanitize";
 import { people, percent, type SendCounts } from "@/lib/marketing/figures";
 import type { SequenceStep } from "@/lib/marketing/sequences";
@@ -115,7 +116,8 @@ function Figures({ counts }: { counts: SendCounts | undefined }) {
   return (
     <>
       <span>{counts.sent} sent</span>
-      {figure(counts.opened, "opened")}
+      {counts.unconfirmed > 0 ? <span className="text-warn-text">{counts.unconfirmed} not confirmed</span> : null}
+      <span title={OPEN_IS_AN_ESTIMATE}>{figure(counts.opened, "opened (estimate)")}</span>
       {figure(counts.clicked, "clicked")}
       {figure(counts.replied, "replied")}
       {counts.bounced > 0 ? <span className="text-crit-text">{counts.bounced} bounced</span> : null}

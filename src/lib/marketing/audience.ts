@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { contacts, mailingListMembers, mailingLists, organizations, suppressions } from "@/lib/db/schema";
@@ -12,8 +12,8 @@ import { filterConditions, parseFilters, type ListFilters } from "./filters";
 
 export type MailingList = typeof mailingLists.$inferSelect;
 
-/** What decides who is in an audience: the members of a fixed list, or filters. */
-export type AudienceSource = { listId: string } | { filters: ListFilters | null };
+/** What decides who is in an audience: the members of a fixed list, filters, or people chosen one by one. */
+export type AudienceSource = { listId: string } | { filters: ListFilters | null } | { contactIds: string[] };
 
 export type Reach = "ok" | "no_address" | "opted_out" | "bounced";
 
@@ -58,6 +58,7 @@ function inAudience(workspaceId: string, source: AudienceSource): SQL | undefine
         and ${mailingListMembers.contactId} = ${contacts.id})`,
     );
   }
+  if ("contactIds" in source) return and(mine, inArray(contacts.id, source.contactIds));
   // Filters we cannot read match nobody. Never everybody.
   return and(mine, ...(source.filters ? filterConditions(source.filters) : [sql`false`]));
 }

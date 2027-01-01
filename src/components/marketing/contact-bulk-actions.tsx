@@ -8,6 +8,9 @@ import { addContactsToList, fixedLists } from "@/app/(app)/lists/actions";
 import { runningSequences, startContacts } from "@/app/(app)/sequences/actions";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { people } from "@/lib/marketing/figures";
+import type { StartAnswer, StartQuestion } from "@/lib/marketing/waiting";
+
+import { StartPoints } from "./sequences/use-start";
 
 type Choice = { id: string; name: string };
 const NEW = "new";
@@ -19,6 +22,8 @@ export function ContactBulkMarketing({ contactIds, onDone }: { contactIds: strin
   const [chosen, setChosen] = useState("");
   const [newName, setNewName] = useState("");
   const [error, setError] = useState<string>();
+  /** What to know before they start. The same button then goes through with it. */
+  const [ask, setAsk] = useState<StartQuestion>();
   const [pending, startTransition] = useTransition();
   const who = people(contactIds.length);
 
@@ -27,6 +32,7 @@ export function ContactBulkMarketing({ contactIds, onDone }: { contactIds: strin
     setChoices(undefined);
     setChosen("");
     setNewName("");
+    setAsk(undefined);
     setError(undefined);
     const found = await (what === "list" ? fixedLists() : runningSequences()).catch(() => null);
     setChoices(found ?? []);
@@ -38,10 +44,14 @@ export function ContactBulkMarketing({ contactIds, onDone }: { contactIds: strin
   function go() {
     setError(undefined);
     startTransition(async () => {
-      const result =
+      const result: StartAnswer =
         open === "sequence"
-          ? await startContacts(chosen, contactIds)
+          ? await startContacts(chosen, contactIds, { confirmed: ask !== undefined })
           : await addContactsToList(chosen === NEW ? { newName } : { listId: chosen }, contactIds);
+      if (result.ask) {
+        setAsk(result.ask);
+        return;
+      }
       if (result.error) {
         setError(result.error);
         return;
@@ -81,7 +91,10 @@ export function ContactBulkMarketing({ contactIds, onDone }: { contactIds: strin
                 className="input"
                 aria-label={open === "sequence" ? "Sequence" : "List"}
                 value={chosen}
-                onChange={(e) => setChosen(e.target.value)}
+                onChange={(e) => {
+                  setChosen(e.target.value);
+                  setAsk(undefined);
+                }}
               >
                 <option value="">{open === "sequence" ? "Choose a sequence" : "Choose a list"}</option>
                 {choices.map((c) => (
@@ -103,6 +116,11 @@ export function ContactBulkMarketing({ contactIds, onDone }: { contactIds: strin
               ) : null}
             </div>
           )}
+          {ask ? (
+            <div role="alert" className="rounded-md bg-warn-bg px-3 py-2 text-warn-text">
+              <StartPoints points={ask.points} />
+            </div>
+          ) : null}
           {error ? (
             <p role="alert" className="rounded-md bg-crit-bg px-3 py-2 text-crit-text">
               {error}
@@ -120,7 +138,7 @@ export function ContactBulkMarketing({ contactIds, onDone }: { contactIds: strin
                 onClick={go}
               >
                 {pending ? <Loader2 size={15} className="animate-spin" aria-hidden /> : null}
-                {open === "sequence" ? `Start ${who}` : `Add ${who}`}
+                {open === "sequence" ? (ask?.confirmLabel ?? `Start ${who}`) : `Add ${who}`}
               </button>
             )}
           </DialogFooter>

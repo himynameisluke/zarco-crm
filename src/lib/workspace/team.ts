@@ -14,12 +14,12 @@ import {
   projectMilestones,
   projectRisks,
   projects,
-  sequenceEnrollments,
   tasks,
   workspaceInvites,
   workspaceMembers,
   workspaces,
 } from "@/lib/db/schema";
+import { endSequencesFrom } from "@/lib/email/let-go";
 import { disconnectPerson } from "@/lib/oauth/connections";
 
 import type { WorkspaceRole } from "./current";
@@ -149,23 +149,10 @@ export async function removeMember(actor: Actor, targetId: string, heirId: strin
       })
       .where(and(eq(mailboxes.workspaceId, workspaceId), eq(mailboxes.userId, targetId)))
       .returning({ id: mailboxes.id, email: mailboxes.email });
-    if (boxes.length > 0) {
-      const ids = boxes.map((b) => b.id);
-      await tx
-        .update(sequenceEnrollments)
-        .set({
-          status: "stopped",
-          stoppedReason: `${target.name} left the team`,
-          nextRunAt: null,
-          finishedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(sequenceEnrollments.workspaceId, workspaceId),
-            inArray(sequenceEnrollments.mailboxId, ids),
-            eq(sequenceEnrollments.status, "active"),
-          ),
-        );
+    const ids = boxes.map((b) => b.id);
+    // With or without a mailbox: without one they go through Resend, with this person's name on them.
+    await endSequencesFrom(tx, { workspaceId, mailboxIds: ids, userId: targetId }, `${target.name} left the team`);
+    if (ids.length > 0) {
       await tx
         .update(emailSends)
         .set({ status: "failed", failureReason: `Not sent: ${target.name} left the team` })

@@ -48,6 +48,8 @@ const REASONS: Record<string, string> = {
   manual: "They were opted out by hand",
   replied: "They replied",
   stopped: "Stopped by hand",
+  merged: "Merged with a contact who is further along",
+  unsure: "Nobody knows whether the last email went",
 };
 
 /** Why somebody is no longer in a sequence, in words. */

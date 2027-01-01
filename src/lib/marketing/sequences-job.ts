@@ -11,29 +11,42 @@ import {
   mailboxes,
   organizations,
   sequenceEnrollments,
+  sequenceSteps,
   sequences,
   tasks,
 } from "@/lib/db/schema";
+import { findAnswer } from "@/lib/email/answers";
 import { mergeSubject } from "@/lib/email/merge";
 import { buildSendRow, deliverSend } from "@/lib/email/outbound";
+import { isUnconfirmed } from "@/lib/email/outcome";
 import type { EmailTransport } from "@/lib/email/transport";
 import { getMailboxTransport } from "@/lib/email/transports/mailbox";
 import { getResendTransport } from "@/lib/email/transports/resend";
+import { UNSURE } from "@/lib/email/unconfirmed";
 import { setIntegrationStatus } from "@/lib/integrations/store";
 import type { Job } from "@/lib/jobs/types";
+import { GraphError, OUT_OF_TIME } from "@/lib/microsoft/graph";
+import { TokenError } from "@/lib/microsoft/oauth";
+import { MailboxUnavailable } from "@/lib/microsoft/tokens";
 import { notify } from "@/lib/notifications/notify";
 import { displayNameFromEmail } from "@/lib/workspace/display-name";
 
 import { mergeDataFor } from "./audience";
 import { afterWorkingDays, isWorkingTime } from "./hours";
-import { RESEND_GAP_MS, mailboxWait, sleep } from "./pacing";
+import { MAILBOX_GAP_MS, mailboxWait, RESEND_GAP_MS } from "./pacing";
 import { getSteps, type Enrollment, type SequenceStep, type Tx } from "./sequences";
+import { takeTurns, type Turn } from "./turns";
+import { whyItWaits } from "./waiting";
 
 const RUN_MS = 60_000;
 /** How long to leave someone whose email cannot go just now. */
 const POSTPONE_MINUTES = 30;
+/** The most people to take from one line in a run. More than can be sent in the time. */
+const PER_LINE = 300;
 
 type Send = typeof emailSends.$inferSelect;
+/** Where emails go from in this run. Null if they have to wait: see waiting.ts. */
+type Sender = { transport: EmailTransport; mailbox: typeof mailboxes.$inferSelect | null } | null;
 
 export const sequencesJob: Job = {
   name: "sequences",
@@ -42,43 +55,127 @@ export const sequencesJob: Job = {
   async run({ deadline }) {
     if (!isWorkingTime(new Date())) return { closed: true };
     const stopAt = Math.min(deadline, Date.now() + RUN_MS);
-    const transports = new Map<string, EmailTransport | null>();
-    const transportFor = async (e: Enrollment) => {
-      const key = e.mailboxId ?? `resend:${e.workspaceId}`;
-      if (!transports.has(key)) {
-        transports.set(
-          key,
-          e.mailboxId ? await getMailboxTransport(e.workspaceId, e.mailboxId) : await getResendTransport(e.workspaceId),
-        );
-      }
-      return transports.get(key) ?? null;
+    const senders = new Map<string, Promise<Sender>>();
+    const senderFor = (person: Due): Promise<Sender> => {
+      const sender = senders.get(lineOf(person)) ?? openSender(person);
+      senders.set(lineOf(person), sender);
+      return sender;
     };
 
-    const due = await db
-      .select({ id: sequenceEnrollments.id })
-      .from(sequenceEnrollments)
-      .innerJoin(sequences, eq(sequences.id, sequenceEnrollments.sequenceId))
-      .where(
-        and(
-          eq(sequenceEnrollments.status, "active"),
-          eq(sequences.status, "active"),
-          lte(sequenceEnrollments.nextRunAt, new Date()),
-        ),
-      )
-      .orderBy(sequenceEnrollments.nextRunAt)
-      .limit(500);
+    const due = await peopleDue();
+    const lines = new Map<string, Due[]>();
+    for (const person of due) lines.set(lineOf(person), [...(lines.get(lineOf(person)) ?? []), person]);
 
-    let sent = 0;
-    let taskCount = 0;
-    for (const { id } of due) {
-      if (Date.now() >= stopAt) break;
-      const done = await runStep(id, transportFor, stopAt);
-      if (done === "sent") sent += 1;
-      if (done === "task") taskCount += 1;
-    }
-    return { due: due.length, sent, tasks: taskCount };
+    const counts = { sent: 0, tasks: 0, answered: 0, failed: 0 };
+    const work = async (person: Due): Promise<Turn> => {
+      try {
+        if (person.isTask) {
+          if ((await runStep(person.id, null)) === "task") counts.tasks += 1;
+          return { done: true, restMs: 0 };
+        }
+        return await sendNext(person, await senderFor(person), stopAt, counts);
+      } catch (error) {
+        // One person's trouble is not the next one's.
+        console.error("a step of a sequence failed", person.id, error);
+        counts.failed += 1;
+        await postpone(person.id);
+        return isAboutMailbox(error) ? null : { done: true, restMs: 0 };
+      }
+    };
+    await takeTurns([...lines.values()], work, { until: stopAt });
+    return { due: due.length, ...counts };
   },
 };
+
+type Due = Awaited<ReturnType<typeof peopleDue>>[number];
+
+/** Everybody whose next step is due, the longest waiting first, and not too many from one line. */
+async function peopleDue() {
+  const isTask = sql<boolean>`coalesce(${sequenceSteps.kind} = 'task', false)`;
+  const ranked = db
+    .select({
+      id: sequenceEnrollments.id,
+      workspaceId: sequenceEnrollments.workspaceId,
+      contactId: sequenceEnrollments.contactId,
+      mailboxId: sequenceEnrollments.mailboxId,
+      dueAt: sequenceEnrollments.nextRunAt,
+      isTask: isTask.as("is_task"),
+      place: sql<number>`row_number() over (
+        partition by ${sequenceEnrollments.workspaceId}, ${sequenceEnrollments.mailboxId}, ${isTask}
+        order by ${sequenceEnrollments.nextRunAt})`.as("place"),
+    })
+    .from(sequenceEnrollments)
+    .innerJoin(sequences, eq(sequences.id, sequenceEnrollments.sequenceId))
+    .leftJoin(
+      sequenceSteps,
+      and(eq(sequenceSteps.sequenceId, sequences.id), eq(sequenceSteps.position, sequenceEnrollments.nextStep)),
+    )
+    .where(
+      and(
+        eq(sequenceEnrollments.status, "active"),
+        eq(sequences.status, "active"),
+        lte(sequenceEnrollments.nextRunAt, new Date()),
+      ),
+    )
+    .as("ranked");
+  return db.select().from(ranked).where(lte(ranked.place, PER_LINE)).orderBy(ranked.dueAt);
+}
+
+/** People who wait for the same thing: a mailbox, the workspace's Resend account, or nothing at all. */
+const lineOf = (person: Due) => (person.isTask ? "tasks" : (person.mailboxId ?? `resend:${person.workspaceId}`));
+
+async function openSender({ workspaceId, mailboxId }: Due): Promise<Sender> {
+  if (!mailboxId) {
+    const transport = await getResendTransport(workspaceId);
+    return transport && { transport, mailbox: null };
+  }
+  const [mailbox] = await db
+    .select()
+    .from(mailboxes)
+    .where(and(eq(mailboxes.id, mailboxId), eq(mailboxes.workspaceId, workspaceId)));
+  if (!mailbox || whyItWaits(mailbox)) return null;
+  const transport = await getMailboxTransport(workspaceId, mailboxId);
+  return transport && { transport, mailbox };
+}
+
+/** Microsoft does not answer, or not for this mailbox. Then it is no use trying the next person. */
+const isAboutMailbox = (error: unknown) =>
+  error instanceof MailboxUnavailable ||
+  error instanceof TokenError ||
+  (error instanceof GraphError && [0, 401, 429].includes(error.status));
+
+/** One email from a mailbox or through Resend, once everything says that it may go. */
+async function sendNext(
+  person: Due,
+  sender: Sender,
+  stopAt: number,
+  counts: { sent: number; answered: number },
+): Promise<Turn> {
+  // Nobody is moved: they go as soon as it works again.
+  if (!sender) return null;
+  const { transport, mailbox } = sender;
+  const startedAt = Date.now();
+  if (mailbox) {
+    const wait = await mailboxWait(mailbox.id);
+    if (wait === null) return null;
+    if (wait > 0) return { done: false, restMs: wait };
+    const answered = await findAnswer(mailbox, person, stopAt).catch((error: unknown) => {
+      // Our own time was up, which says nothing about this person.
+      if (error instanceof GraphError && error.code === OUT_OF_TIME) return null;
+      throw error;
+    });
+    if (answered === null) return null;
+    if (answered) {
+      counts.answered += 1;
+      return { done: true, restMs: 0 };
+    }
+  }
+  const done = await runStep(person.id, transport);
+  if (done === "blocked") return null;
+  if (done !== "sent") return { done: true, restMs: 0 };
+  counts.sent += 1;
+  return { done: true, restMs: mailbox ? MAILBOX_GAP_MS : Math.max(0, RESEND_GAP_MS - (Date.now() - startedAt)) };
+}
 
 type Locked = { enrollment: Enrollment; steps: SequenceStep[] };
 
@@ -125,11 +222,11 @@ async function advance(tx: Tx, { enrollment, steps }: Locked, done: number | nul
     .where(eq(sequenceEnrollments.id, enrollment.id));
 }
 
+/** Does the step that somebody is at. "blocked" if no more can go the same way just now. */
 async function runStep(
   enrollmentId: string,
-  transportFor: (e: Enrollment) => Promise<EmailTransport | null>,
-  stopAt: number,
-): Promise<"sent" | "task" | "nothing"> {
+  transport: EmailTransport | null,
+): Promise<"sent" | "task" | "nothing" | "blocked"> {
   // First decide, and write down the decision. The email_sends row for this
   // person and step is what stops a second email if we die after sending.
   const plan = await db.transaction(async (tx) => {
@@ -190,27 +287,19 @@ async function runStep(
 
   const { enrollment, send, sender } = plan;
   if (send.status === "queued") {
-    const transport = await transportFor(enrollment);
-    if (!transport) return postpone(enrollment);
-    if (enrollment.mailboxId) {
-      const wait = await mailboxWait(enrollment.mailboxId);
-      if (wait === null) return postpone(enrollment);
-      if (Date.now() + wait >= stopAt) return "nothing";
-      await sleep(wait);
-    }
-    const startedAt = Date.now();
+    // The step was a task when it was this person's turn, and has been changed since.
+    if (!transport) return "nothing";
     const outcome = await deliverSend(send.id, transport, {
       from: { ...transport.defaultFrom, name: sender.name ?? transport.defaultFrom.name },
       // Resend's address is not read by anybody. A mailbox's is.
       replyTo: enrollment.mailboxId ? null : sender.email,
       replyToProviderMessageId: await messageToAnswer(enrollment, send),
     });
-    if (!enrollment.mailboxId) await sleep(RESEND_GAP_MS - (Date.now() - startedAt));
     if (outcome.status === "retry") {
-      if (outcome.blocked === "account" && !enrollment.mailboxId) {
-        await setIntegrationStatus(enrollment.workspaceId, "resend", "error", outcome.error);
-      }
-      return postpone(enrollment);
+      await postpone(enrollment.id);
+      if (!outcome.blocked) return "nothing";
+      if (outcome.blocked === "account" && !enrollment.mailboxId) await setIntegrationStatus(enrollment.workspaceId, "resend", "error", outcome.error);
+      return "blocked";
     }
     if (outcome.status === "skipped") return "nothing";
   }
@@ -225,6 +314,15 @@ async function settle(enrollment: Enrollment, sendId: string): Promise<"sent" | 
     if (!locked) return null;
     const [send] = await tx.select().from(emailSends).where(eq(emailSends.id, sendId));
     if (!send || send.status === "queued") return null;
+    if (isUnconfirmed(send)) {
+      // Neither sent again nor taken for sent: the next step would say "as I wrote" of an
+      // email they may never have had. unconfirmed.ts puts them back in once it is known.
+      await tx
+        .update(sequenceEnrollments)
+        .set({ status: "stopped", stoppedReason: UNSURE, nextRunAt: null, finishedAt: new Date() })
+        .where(eq(sequenceEnrollments.id, enrollment.id));
+      return { title: "Look whether an email in a sequence went", reason: send.failureReason, step: send.sequenceStep, status: "stopped" };
+    }
     if (send.status !== "failed") {
       await advance(tx, locked, send.sequenceStep, send.sentAt ?? new Date());
       return null;
@@ -240,29 +338,30 @@ async function settle(enrollment: Enrollment, sendId: string): Promise<"sent" | 
         finishedAt: new Date(),
       })
       .where(eq(sequenceEnrollments.id, enrollment.id));
-    return suppressed ? null : { reason, step: send.sequenceStep };
+    return suppressed
+      ? null
+      : { title: "Somebody in a sequence did not get their email", reason, step: send.sequenceStep, status: "failed" };
   });
   if (failure) {
     await notify({
       workspaceId: enrollment.workspaceId,
       userIds: [enrollment.enrolledBy],
       kind: "sync_problem",
-      title: "Somebody in a sequence did not get their email",
+      title: failure.title,
       body: failure.reason,
-      href: `/sequences/${enrollment.sequenceId}?tab=people&status=failed`,
-      dedupeKey: `sequence-failed:${enrollment.id}:${failure.step}`,
+      href: `/sequences/${enrollment.sequenceId}?tab=people&status=${failure.status}`,
+      dedupeKey: `sequence-${failure.status}:${enrollment.id}:${failure.step}`,
     });
     return "nothing";
   }
   return "sent";
 }
 
-async function postpone(enrollment: Enrollment): Promise<"nothing"> {
+async function postpone(enrollmentId: string): Promise<void> {
   await db
     .update(sequenceEnrollments)
     .set({ nextRunAt: new Date(Date.now() + POSTPONE_MINUTES * 60_000) })
-    .where(and(eq(sequenceEnrollments.id, enrollment.id), eq(sequenceEnrollments.status, "active")));
-  return "nothing";
+    .where(and(eq(sequenceEnrollments.id, enrollmentId), eq(sequenceEnrollments.status, "active")));
 }
 
 async function loadPerson(tx: Tx, enrollment: Enrollment) {

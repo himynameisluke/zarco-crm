@@ -13,13 +13,23 @@ import { refreshThread, removeTimelineEntries } from "./threads";
 const thisThread = (workspaceId: string, threadId: string) =>
   and(eq(emailThreads.id, threadId), eq(emailThreads.workspaceId, workspaceId));
 
-async function exists(workspaceId: string, threadId: string): Promise<boolean> {
-  const [row] = await db.select({ id: emailThreads.id }).from(emailThreads).where(thisThread(workspaceId, threadId));
-  return Boolean(row);
-}
-
-/** Archives a conversation or brings it back. An answer brings it back by itself. */
-export async function setThreadArchived(workspaceId: string, threadId: string, archived: boolean): Promise<boolean> {
+/**
+ * Archives a conversation or brings it back. An answer brings it back by itself.
+ * Only for whoever's mailbox it is in: it would go from their inbox, and they
+ * would not know that there was something to answer.
+ */
+export async function setThreadArchived(
+  { workspaceId, userId }: { workspaceId: string; userId: string },
+  threadId: string,
+  archived: boolean,
+): Promise<"done" | "gone" | "not yours"> {
+  const [thread] = await db
+    .select({ owner: mailboxes.userId })
+    .from(emailThreads)
+    .innerJoin(mailboxes, eq(mailboxes.id, emailThreads.mailboxId))
+    .where(thisThread(workspaceId, threadId));
+  if (!thread) return "gone";
+  if (thread.owner !== userId) return "not yours";
   await db
     .update(emailThreads)
     .set({ archivedAt: archived ? new Date() : null, updatedAt: new Date() })
@@ -30,7 +40,7 @@ export async function setThreadArchived(workspaceId: string, threadId: string, a
         archived ? isNull(emailThreads.archivedAt) : isNotNull(emailThreads.archivedAt),
       ),
     );
-  return exists(workspaceId, threadId);
+  return "done";
 }
 
 /** Marks everything in a conversation read, or the last email from them unread. */

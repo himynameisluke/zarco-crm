@@ -187,6 +187,21 @@ describe.skipIf(!url)("against a real database", () => {
     expect(optedOut.map((s) => s.email).sort()).toEqual(["ann@acme.test", "anne@old.test"]);
   });
 
+  it.each(["the one that stays", "the one that goes"])("ends a sequence for both when %s had answered it", async (who) => {
+    const keep = await contact({ firstName: "Ann", email: "ann@acme.test" });
+    const gone = await contact({ firstName: "Anne", email: "anne@old.test" });
+    const ws = { workspaceId: viewer.id };
+    const sequence = await one(db.insert(t.sequences).values({ ...ws, name: "New prospect" }).returning());
+    const [answered, waiting] = who === "the one that stays" ? [keep, gone] : [gone, keep];
+    await db.insert(t.sequenceEnrollments).values([
+      { ...ws, sequenceId: sequence.id, contactId: answered.id, status: "replied", stoppedReason: "replied", nextStep: 1 },
+      { ...ws, sequenceId: sequence.id, contactId: waiting.id, status: "active", nextStep: 1, nextRunAt: new Date() },
+    ]);
+    expect(await mergeContacts(viewer, { keepId: keep.id, goneId: gone.id, choices: {}, versions: versions(keep, gone) })).toEqual({ merged: keep.id });
+    const enrolled = await db.select().from(t.sequenceEnrollments).where(eq(t.sequenceEnrollments.contactId, keep.id));
+    expect(enrolled.map((e) => [e.status, e.nextRunAt])).toEqual([["replied", null], ["replied", null]]);
+  });
+
   it("leaves nothing pointing at a merged company", async () => {
     const keep = await company({ name: "Meridian Legal LLP", domain: "meridian.test" });
     const gone = await company({ name: "Meridian Legal", kind: "customer", city: "Leeds", tags: ["law"] });
