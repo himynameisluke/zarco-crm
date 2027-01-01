@@ -49,8 +49,7 @@ export function reasonsFor(account: Account, around: Around, now: Date): Reason[
       rank: 4,
       tone: "crit",
       label: count === 1 ? "Invoice overdue" : `${count} invoices overdue`,
-      // The portal can call one overdue before its due date has passed.
-      detail: daysLate > 0 ? `${daysLate} day${daysLate === 1 ? "" : "s"} late` : "marked as overdue in the portal",
+      detail: `${daysLate} day${daysLate === 1 ? "" : "s"} late`,
     });
   }
   const silent = silentDeployments(account.deployments, now);

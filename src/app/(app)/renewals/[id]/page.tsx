@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { RefreshCw } from "lucide-react";
 
-import { DEAL_STAGE_LABELS, type DealStage } from "@/app/(app)/deals/schema";
+import { DEAL_STAGE_LABELS } from "@/app/(app)/deals/schema";
 import { ConfirmButton } from "@/components/kit/confirm-button";
 import { Facts } from "@/components/kit/facts";
 import { Page, Section, TableWrap } from "@/components/kit/page";
@@ -26,7 +26,7 @@ import { getWorkspaceSettings } from "@/lib/workspace/settings";
 import { setContractStatus } from "../actions";
 import { contractStatus, PER_PERIOD, yearlyPence } from "../schema";
 
-type Params = { params: Promise<{ id: string }>; searchParams: Promise<{ saved?: string | string[] }> };
+type Params = { params: Promise<{ id: string }>; searchParams: Promise<Partial<Record<"saved" | "renew", string | string[]>>> };
 
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const workspace = await requireCurrentWorkspace();
@@ -37,14 +37,15 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
 export default async function ContractPage({ params, searchParams }: Params) {
   const workspace = await requireCurrentWorkspace();
   const id = idParam((await params).id);
-  const saved = oneParam((await searchParams).saved);
+  const { saved: savedParam, renew } = await searchParams;
+  const saved = oneParam(savedParam);
   const [found, members, settings] = await Promise.all([
     getContract(workspace.id, id),
     getWorkspaceMembers(workspace.id),
     getWorkspaceSettings(workspace.id),
   ]);
   if (!found) notFound();
-  const { contract, company, sourceDeal, renewalDeal, history, licence, otherLicences } = found;
+  const { contract, company, sourceDeal, renewalDeal, history, licence, otherLicences, running } = found;
 
   const days = daysUntil(contract.endDate);
   const active = contract.status === "active";
@@ -55,6 +56,8 @@ export default async function ContractPage({ params, searchParams }: Params) {
   const canRenew = !oneOff && contract.status !== "renewed";
   const next = nextTerm({ start: contract.startDate, end: contract.endDate });
   const owner = members.find((m) => m.id === contract.ownerId);
+
+  const starting = running ? ` from ${formatDateShort(contract.startDate)}` : "";
 
   return (
     <>
@@ -70,6 +73,8 @@ export default async function ContractPage({ params, searchParams }: Params) {
               <RenewButton
                 contract={{ ...contract, version: formVersion(contract.updatedAt) }}
                 next={next}
+                deal={renewalDeal}
+                startOpen={oneParam(renew) === "1"}
                 className="btn btn-primary"
               />
             ) : null}
@@ -89,9 +94,11 @@ export default async function ContractPage({ params, searchParams }: Params) {
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-warn-bg px-4 py-3 text-warn-text">
             <p>
               This ended {days === -1 ? "yesterday" : `${-days} days ago`} and no longer counts as recurring revenue.{" "}
-              {renewalDeal
-                ? "Once the renewal deal is settled, renew it or let it lapse."
-                : `If nobody renews it, it lapses by itself ${LAPSE_AFTER_DAYS} days after you were told.`}
+              {renewalDeal?.stage === "won"
+                ? "Its renewal deal is won, so renew it to start the new term."
+                : renewalDeal && renewalDeal.stage !== "lost"
+                  ? "Once the renewal deal is settled, renew it or let it lapse."
+                  : `If nobody renews it, it lapses by itself ${LAPSE_AFTER_DAYS} days after you were told.`}
             </p>
             <LapseButton action={setContractStatus.bind(null, id, "active", "lapsed")} name={contract.name} className="btn btn-sm" />
           </div>
@@ -112,12 +119,16 @@ export default async function ContractPage({ params, searchParams }: Params) {
             {
               label: "Price",
               value: contract.valuePence ? formatMoney(contract.valuePence, contract.currency) : "Not set",
-              hint: contract.valuePence ? (oneOff ? "One payment" : PER_PERIOD[contract.billingPeriod]) : undefined,
+              hint: contract.valuePence ? (oneOff ? "One payment" : `${PER_PERIOD[contract.billingPeriod]}${starting}`) : undefined,
             },
             {
               label: "Over a year",
               value: oneOff ? "—" : formatMoney(yearly, contract.currency),
-              hint: oneOff ? "One-off work does not recur" : undefined,
+              hint: oneOff
+                ? "One-off work does not recur"
+                : running
+                  ? `Until then it counts at ${formatMoney(yearlyPence(running.valuePence, running.billingPeriod), running.currency)}`
+                  : undefined,
             },
           ]}
         />
@@ -170,7 +181,7 @@ export default async function ContractPage({ params, searchParams }: Params) {
                 <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{contract.notes}</p>
               </Section>
             ) : null}
-            <Section title="Past terms" flush={history.length > 0}>
+            <Section title={running ? "Earlier terms" : "Past terms"} flush={history.length > 0}>
               {history.length === 0 ? (
                 <p className="text-ink-3">This is its first term. Each renewal adds the one before it here.</p>
               ) : (
@@ -217,7 +228,16 @@ export default async function ContractPage({ params, searchParams }: Params) {
                     </Link>
                   ),
                 },
-                { label: "Term", value: `${formatDateShort(contract.startDate)} to ${formatDateShort(contract.endDate)}` },
+                running && {
+                  label: "Running now",
+                  value: `${formatDateShort(running.startDate)} to ${formatDateShort(running.endDate)}${
+                    running.valuePence ? `, ${formatMoney(running.valuePence, running.currency)} ${PER_PERIOD[running.billingPeriod]}` : ""
+                  }`,
+                },
+                {
+                  label: running ? "Next term" : "Term",
+                  value: `${formatDateShort(contract.startDate)} to ${formatDateShort(contract.endDate)}`,
+                },
                 { label: "Length", value: termLabel(contract.startDate, contract.endDate) },
                 { label: "Owner", value: owner?.name ?? "Nobody" },
                 sourceDeal && {
@@ -235,7 +255,7 @@ export default async function ContractPage({ params, searchParams }: Params) {
                       <Link className="link" href={`/deals/${renewalDeal.id}`}>
                         {renewalDeal.name}
                       </Link>{" "}
-                      ({DEAL_STAGE_LABELS[renewalDeal.stage as DealStage]})
+                      ({DEAL_STAGE_LABELS[renewalDeal.stage]})
                     </>
                   ),
                 },

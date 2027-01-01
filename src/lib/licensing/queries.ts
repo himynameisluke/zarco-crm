@@ -3,7 +3,8 @@ import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, ne, notIn
 
 import { db } from "@/lib/db";
 import { contacts, deals, invoices, licenceAccounts, licenceAlerts, organizations } from "@/lib/db/schema";
-import { daysLate } from "@/lib/finance/figures";
+import { asShown, daysLate } from "@/lib/finance/figures";
+import { overdueInSql } from "@/lib/finance/overdue";
 
 import { reasonsFor, type Reason } from "./attention";
 import { suggestCompanies, type Company, type Suggestion } from "./match";
@@ -119,7 +120,7 @@ export async function accountsNeedingAttention(workspaceId: string): Promise<Att
         oldest: sql<string>`min(${invoices.dueDate})`,
       })
       .from(invoices)
-      .where(and(eq(invoices.workspaceId, workspaceId), eq(invoices.status, "overdue"), isNotNull(invoices.licenceAccountId)))
+      .where(and(eq(invoices.workspaceId, workspaceId), overdueInSql(), isNotNull(invoices.licenceAccountId)))
       .groupBy(invoices.licenceAccountId),
     openGrowthDeals(workspaceId),
   ]);
@@ -246,7 +247,8 @@ export async function getAccount(workspaceId: string, id: string) {
       .where(and(eq(invoices.workspaceId, workspaceId), eq(invoices.licenceAccountId, id)))
       .orderBy(desc(invoices.issueDate), desc(invoices.number)),
   ]);
-  const overdue = bills.filter((i) => i.status === "overdue");
+  const shown = bills.map(asShown);
+  const overdue = shown.filter((i) => i.status === "overdue");
   const reasons = reasonsFor(
     account,
     {
@@ -260,7 +262,7 @@ export async function getAccount(workspaceId: string, id: string) {
     },
     new Date(),
   );
-  return { ...row, children, parent: parent ?? null, alerts, invoices: bills, reasons };
+  return { ...row, children, parent: parent ?? null, alerts, invoices: shown, reasons };
 }
 
 /** The accounts of one company, for its page. */

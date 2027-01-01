@@ -85,10 +85,18 @@ export type DeliverOptions = {
 
 export type DeliverResult =
   | { status: "sent"; result: Extract<SendResult, { ok: true }> }
-  | { status: "failed"; error: string; /** We refused to send it, rather than the provider. */ refused?: boolean }
+  | {
+      status: "failed";
+      error: string;
+      /** We refused to send it, rather than the provider. */
+      refused?: boolean;
+      /** It may have gone all the same. See SendResult. */
+      unsure?: boolean;
+    }
   | {
       status: "retry";
       error: string;
+      unsure?: boolean;
       /** Set when the next email would be turned away as well. See SendResult. */
       blocked?: "limit" | "account";
       retryAfterMs?: number;
@@ -134,7 +142,7 @@ export async function deliverSend(
     .set({ status: "failed", failureReason: INTERRUPTED })
     .where(and(eq(emailSends.id, sendId), eq(emailSends.status, "queued"), unknown))
     .returning({ id: emailSends.id });
-  if (interrupted.length > 0) return { status: "failed", error: INTERRUPTED };
+  if (interrupted.length > 0) return { status: "failed", error: INTERRUPTED, unsure: true };
   const [send] = await db
     .update(emailSends)
     .set({ claimedAt: new Date(), attempts: sql`${emailSends.attempts} + 1` })
@@ -193,11 +201,12 @@ export async function deliverSend(
       ok: false,
       error: error instanceof Error ? error.message : "Sending failed",
       retryable: transport.idempotent,
+      unsure: true,
     };
   }
 
   if (!result.ok) {
-    const { error, blocked } = result;
+    const { error, blocked, unsure } = result;
     if (blocked) {
       await db
         .update(emailSends)
@@ -220,10 +229,10 @@ export async function deliverSend(
           failureReason: error.slice(0, 500),
         })
         .where(eq(emailSends.id, send.id));
-      return { status: "retry", error };
+      return { status: "retry", error, unsure };
     }
     await fail(send.id, error);
-    return { status: "failed", error };
+    return { status: "failed", error, unsure };
   }
 
   const sent = result;

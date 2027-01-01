@@ -6,7 +6,8 @@ import { db } from "@/lib/db";
 import { invoices, licenceAccounts, organizations } from "@/lib/db/schema";
 import { addDays } from "@/lib/renewals/dates";
 
-import { AGES, invoiceFigures, type InvoiceFigures } from "./figures";
+import { AGES, asShown, invoiceFigures, type InvoiceFigures } from "./figures";
+import { overdueInSql, owedInSql } from "./overdue";
 
 export type Invoice = typeof invoices.$inferSelect;
 export type InvoiceRow = Invoice & { companyName: string | null };
@@ -23,8 +24,7 @@ export type InvoiceView = (typeof INVOICE_VIEWS)[number]["id"];
 
 export type InvoiceFilters = { view: InvoiceView; q?: string; age?: string; companyId?: string; sort?: string; dir?: string };
 
-const balance = sql`case when ${invoices.status} in ('issued', 'partially_paid', 'overdue')
-  then greatest(0, ${invoices.totalPence} - ${invoices.paidPence}) else 0 end`;
+const balance = sql`case when ${owedInSql} then ${invoices.totalPence} - ${invoices.paidPence} else 0 end`;
 
 const SORTS = {
   number: invoices.number,
@@ -38,25 +38,24 @@ export type InvoiceSort = keyof typeof SORTS;
 export const isInvoiceSort = (value: string | undefined): value is InvoiceSort => value !== undefined && value in SORTS;
 
 function whereInvoices(workspaceId: string, f: InvoiceFilters): SQL | undefined {
+  const today = businessDateString();
   const views: Record<InvoiceView, SQL | undefined> = {
     all: undefined,
-    owed: inArray(invoices.status, ["issued", "partially_paid", "overdue"]),
-    overdue: eq(invoices.status, "overdue"),
+    owed: owedInSql,
+    overdue: overdueInSql(today),
     paid: eq(invoices.status, "paid"),
     draft: eq(invoices.status, "draft"),
     void: eq(invoices.status, "void"),
   };
   const age = AGES.find((a) => a.value === f.age);
-  const today = businessDateString();
   const like = f.q ? `%${f.q.replace(/[\\%_]/g, "\\$&")}%` : null;
   return and(
     eq(invoices.workspaceId, workspaceId),
     views[f.view],
     age
       ? and(
-          eq(invoices.status, "overdue"),
-          // The first band takes anything marked overdue before its due date, as ageOf() does.
-          age.from === 1 ? undefined : lte(invoices.dueDate, addDays(today, -age.from)),
+          overdueInSql(today),
+          lte(invoices.dueDate, addDays(today, -age.from)),
           age.to === Infinity ? undefined : gte(invoices.dueDate, addDays(today, -age.to)),
         )
       : undefined,
@@ -102,7 +101,7 @@ export async function listInvoices(
       .offset(paging.offset),
     db.select({ total: count() }).from(invoices).leftJoin(organizations, withCompany(workspaceId)).where(where),
   ]);
-  return { rows: rows.map((r) => ({ ...r.invoice, companyName: r.companyName })), total };
+  return { rows: rows.map((r) => ({ ...asShown(r.invoice), companyName: r.companyName })), total };
 }
 
 /** What is owed, how late it is and how quickly people pay, for everyone or for one company. */
@@ -153,6 +152,7 @@ export async function getInvoice(workspaceId: string, id: string) {
     .where(and(eq(invoices.workspaceId, workspaceId), eq(invoices.source, row.invoice.source)));
   return {
     ...row,
+    invoice: asShown(row.invoice),
     /** False once the system it came from has stopped returning it. */
     stillThere: row.invoice.syncedAt.getTime() >= new Date(newest.at).getTime() - 1,
   };

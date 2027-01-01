@@ -13,8 +13,10 @@ export type MetricsProjectInput = {
   completedAt: Date | null;
 };
 
-export type MetricsTaskInput = { status: TaskStatusValue; dueAt: Date | null };
-export type MetricsRiskInput = { kind: "risk" | "blocker"; status: "open" | "monitoring" | "resolved" };
+/** What somebody left open on a project that is finished is nobody's work any more. */
+type OnProject = { projectFinished?: boolean };
+export type MetricsTaskInput = OnProject & { status: TaskStatusValue; dueAt: Date | null };
+export type MetricsRiskInput = OnProject & { kind: "risk" | "blocker"; status: "open" | "monitoring" | "resolved" };
 
 export type ProjectMetrics = {
   active: number;
@@ -38,7 +40,7 @@ export function computeProjectMetrics(
   let overdueTasks = 0;
   let dueThisWeek = 0;
   for (const task of tasks) {
-    if (task.status === "done" || task.status === "cancelled" || !task.dueAt) continue;
+    if (task.projectFinished || task.status === "done" || task.status === "cancelled" || !task.dueAt) continue;
     const days = daysUntil(task.dueAt, now);
     if (days < 0) overdueTasks++;
     else if (days <= 7) dueThisWeek++;
@@ -50,7 +52,7 @@ export function computeProjectMetrics(
   return {
     active: projects.filter((p) => p.status === "in_progress").length,
     atRisk: unfinished.filter((p) => p.health !== "on_track").length,
-    blocked: risks.filter((r) => r.kind === "blocker" && r.status !== "resolved").length,
+    blocked: risks.filter((r) => !r.projectFinished && r.kind === "blocker" && r.status !== "resolved").length,
     overdueTasks,
     dueThisWeek,
     avgProgress: progress.length ? Math.round(progress.reduce((sum, v) => sum + v, 0) / progress.length) : null,

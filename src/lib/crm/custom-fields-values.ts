@@ -1,4 +1,5 @@
 import { formatDateShort } from "@/lib/format";
+import { plainAmount } from "@/lib/numbers";
 
 // Reading, checking and showing the extra fields a workspace adds to its
 // records. Pure: the database side is in custom-fields.ts.
@@ -34,8 +35,12 @@ export function readCustomValue(field: CustomField, input: string): { value: Cus
   if (field.type === "checkbox") return { value: /^(true|yes|y|1|on)$/i.test(text) };
   if (!text) return { value: null };
   if (field.type === "number") {
-    const number = Number(text.replace(/[£,\s]/g, ""));
-    return Number.isFinite(number) ? { value: number } : { error: "Enter a number" };
+    const size = text.replace(/^([£$€]?)\s*[-\u2212]/, "$1");
+    const minus = size !== text;
+    // Spreadsheets write long numbers as 1.5E+06.
+    const number = /^\d+(\.\d+)?e[+-]?\d+$/i.test(size) ? size : plainAmount(size);
+    if (number === null) return { error: "Enter a number, such as 1250 or 12.5" };
+    return { value: minus ? -Number(number) : Number(number) };
   }
   if (field.type === "date") {
     const date = new Date(`${text}T00:00:00Z`);

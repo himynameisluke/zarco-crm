@@ -14,7 +14,7 @@ import { SendQuoteButton } from "@/components/quotes/send-quote-button";
 import { requireUser } from "@/lib/auth";
 import { contactName } from "@/lib/crm/names";
 import { formatDateShort } from "@/lib/format";
-import { idParam, isUuid } from "@/lib/ids";
+import { idParam, isUuid, oneParam } from "@/lib/ids";
 import { getQuote, loadQuoteDocument } from "@/lib/quotes/queries";
 import { findMailbox, quoteLink } from "@/lib/quotes/send";
 import { isPastValidUntil, quoteActions } from "@/lib/quotes/status";
@@ -23,16 +23,16 @@ import { displayNameFromEmail } from "@/lib/workspace/display-name";
 
 import { duplicate, markSent, remove, revise, sendQuoteByEmail, withdraw } from "../actions";
 
-type Props = { params: Promise<{ id: string }> };
+type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ sent?: string | string[] }> };
 
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
+export async function generateMetadata({ params }: Pick<Props, "params">): Promise<Metadata> {
   const workspace = await requireCurrentWorkspace();
   const { id } = await params;
   const found = isUuid(id) ? await getQuote(workspace.id, id) : null;
   return { title: found ? `${found.quote.quoteNumber}, ${found.company}` : "Quote" };
 }
 
-export default async function QuotePage({ params }: Props) {
+export default async function QuotePage({ params, searchParams }: Props) {
   const [user, workspace] = await Promise.all([requireUser(), requireCurrentWorkspace()]);
   const id = idParam((await params).id);
   const [found, document, mailbox] = await Promise.all([
@@ -45,6 +45,7 @@ export default async function QuotePage({ params }: Props) {
   const { quote, status, company, deal, contact, revisionOf, revisions } = found;
   const can = quoteActions(status);
   const link = quoteLink(quote.publicToken);
+  const unsure = can.share && oneParam((await searchParams).sent) === "unsure";
   const lapsed = quote.status === "draft" && isPastValidUntil(quote.validUntil);
   const revisionDraft = revisions.find((r) => r.status === "draft");
   const newest = revisions.filter((r) => r.status !== "draft").at(-1);
@@ -111,6 +112,12 @@ export default async function QuotePage({ params }: Props) {
       <Page>
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="grid gap-4 max-lg:order-2">
+            {unsure ? (
+              <Notice>
+                Your mailbox did not confirm that the email went. Look in its Sent folder. The client&apos;s link already
+                works, so if the email is not there you can copy the link and send it yourself.
+              </Notice>
+            ) : null}
             {lapsed ? (
               <Notice>
                 This draft was only valid until {formatDateShort(quote.validUntil)}. Edit it and choose a later

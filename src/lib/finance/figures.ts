@@ -1,5 +1,6 @@
 import type { InvoicePayment } from "@/lib/db/schema";
 import { businessDateString, daysUntil } from "@/lib/dates/business";
+import { addUp, type Totals } from "@/lib/deals/totals";
 
 import type { InvoiceStatus } from "./source";
 
@@ -9,18 +10,31 @@ import type { InvoiceStatus } from "./source";
 const OPEN: InvoiceStatus[] = ["issued", "partially_paid", "overdue"];
 export const isOpen = (status: InvoiceStatus) => OPEN.includes(status);
 
-/**
- * The status to store. Systems often take a day or more to call an invoice
- * overdue, so go by the date: from the day after it was due.
- */
-export function statusOn(status: InvoiceStatus, dueDate: string, today: string): InvoiceStatus {
-  return isOpen(status) && dueDate < today ? "overdue" : status;
-}
-
 type Amounts = { status: InvoiceStatus; totalPence: number; paidPence: number };
 
 /** What is still to pay. Nothing on a draft, a void invoice or a paid one. */
 export const balancePence = (i: Amounts) => (isOpen(i.status) ? Math.max(0, i.totalPence - i.paidPence) : 0);
+
+/**
+ * The one rule for what is overdue: there is something left to pay, and the day
+ * it was due is over in the UK. Other systems have rules of their own, or take
+ * a day or more to notice, so what they call it does not count. overdue.ts has
+ * the same rule in SQL.
+ */
+export const isOverdue = (i: Amounts & { dueDate: string }, today: string) => balancePence(i) > 0 && i.dueDate < today;
+
+/** The status to store and to show. */
+export function shownStatus(i: Amounts & { dueDate: string }, today = businessDateString()): InvoiceStatus {
+  if (isOverdue(i, today)) return "overdue";
+  if (i.status !== "overdue") return i.status;
+  return i.paidPence > 0 ? "partially_paid" : "issued";
+}
+
+/** An invoice as it stands today, for any list that is about to be shown. */
+export const asShown = <T extends Amounts & { dueDate: string }>(invoice: T): T => ({
+  ...invoice,
+  status: shownStatus(invoice),
+});
 
 /** Whole days past the due date. Zero if it is not due yet. */
 export const daysLate = (dueDate: string, now: Date = new Date()) => Math.max(0, -daysUntil(dueDate, now));
@@ -33,10 +47,7 @@ export const AGES = [
 ] as const;
 export type Age = (typeof AGES)[number]["value"];
 
-/**
- * How late an overdue invoice is. One that was marked overdue before its due
- * date goes in the first band, so that the bands always add up to the total.
- */
+/** How late an overdue invoice is. */
 export function ageOf(dueDate: string, now: Date = new Date()): Age {
   const days = Math.max(1, daysLate(dueDate, now));
   return AGES.find((a) => days >= a.from && days <= a.to)!.value;
@@ -50,7 +61,8 @@ export type FigureInvoice = Amounts & {
   payments: InvoicePayment[];
 };
 
-type Total = { pence: number; count: number };
+/** Every currency is in `totals`, apart from the others, and every invoice is in `count`. */
+type Total = { totals: Totals; count: number };
 export type InvoiceFigures = {
   owed: Total;
   overdue: Total;
@@ -58,7 +70,6 @@ export type InvoiceFigures = {
   paidThisMonth: Total;
   /** From issue to being paid in full, over the last 12 months. Null when nothing was. */
   averageDaysToPay: number | null;
-  otherCurrencies: { currency: string; owedPence: number; overduePence: number }[];
 };
 
 /** Money that came in on or after a date. An invoice marked paid with no payment recorded counts on the day it was paid. */
@@ -74,57 +85,32 @@ function receivedSince(invoice: FigureInvoice, since: string, until: string): nu
   return invoice.paidAt && within(invoice.paidAt) ? invoice.paidPence : 0;
 }
 
-/** Sterling only. Other currencies are listed beside it, never converted or added in. */
+/** Pounds and euros are never added together, and neither is left out. */
 export function invoiceFigures(all: FigureInvoice[], now: Date = new Date()): InvoiceFigures {
   const today = businessDateString(now);
   const month = `${today.slice(0, 7)}-01`;
   const yearAgo = businessDateString(new Date(now.getTime() - 365 * 86_400_000));
-  const none = (): Total => ({ pence: 0, count: 0 });
-  const add = (total: Total, pence: number) => {
-    total.pence += pence;
-    total.count += 1;
+  const total = (invoices: FigureInvoice[], amount: (i: FigureInvoice) => number): Total => {
+    const counted = invoices.map((i) => ({ currency: i.currency, pence: amount(i) })).filter((a) => a.pence > 0);
+    return { totals: addUp(counted), count: counted.length };
   };
 
-  const figures: InvoiceFigures = {
-    owed: none(),
-    overdue: none(),
-    ages: { "1-30": none(), "31-60": none(), "61-90": none(), "over-90": none() },
-    paidThisMonth: none(),
-    averageDaysToPay: null,
-    otherCurrencies: [],
+  const overdue = all.filter((i) => isOverdue(i, today));
+  const ages = Object.fromEntries(
+    AGES.map(({ value }) => [value, total(overdue.filter((i) => ageOf(i.dueDate, now) === value), balancePence)]),
+  ) as Record<Age, Total>;
+  const daysToPay = all.flatMap((i) => {
+    if (i.status !== "paid" || !i.paidAt || i.totalPence <= 0) return [];
+    const paidOn = businessDateString(i.paidAt);
+    return paidOn >= yearAgo ? [Math.max(0, (Date.parse(paidOn) - Date.parse(i.issueDate)) / 86_400_000)] : [];
+  });
+  return {
+    owed: total(all, balancePence),
+    overdue: total(overdue, balancePence),
+    ages,
+    paidThisMonth: total(all, (i) => receivedSince(i, month, today)),
+    averageDaysToPay: daysToPay.length ? Math.round(daysToPay.reduce((a, b) => a + b, 0) / daysToPay.length) : null,
   };
-  const others = new Map<string, { owedPence: number; overduePence: number }>();
-  const daysToPay: number[] = [];
-
-  for (const invoice of all) {
-    const balance = balancePence(invoice);
-    if (invoice.currency !== "GBP") {
-      if (balance === 0) continue;
-      const other = others.get(invoice.currency) ?? { owedPence: 0, overduePence: 0 };
-      other.owedPence += balance;
-      if (invoice.status === "overdue") other.overduePence += balance;
-      others.set(invoice.currency, other);
-      continue;
-    }
-    if (balance > 0) add(figures.owed, balance);
-    if (balance > 0 && invoice.status === "overdue") {
-      add(figures.overdue, balance);
-      add(figures.ages[ageOf(invoice.dueDate, now)], balance);
-    }
-    const received = receivedSince(invoice, month, today);
-    if (received > 0) add(figures.paidThisMonth, received);
-    if (invoice.status === "paid" && invoice.paidAt && invoice.totalPence > 0) {
-      const paidOn = businessDateString(invoice.paidAt);
-      if (paidOn >= yearAgo) {
-        daysToPay.push(Math.max(0, (Date.parse(paidOn) - Date.parse(invoice.issueDate)) / 86_400_000));
-      }
-    }
-  }
-  if (daysToPay.length) {
-    figures.averageDaysToPay = Math.round(daysToPay.reduce((a, b) => a + b, 0) / daysToPay.length);
-  }
-  figures.otherCurrencies = [...others].map(([currency, o]) => ({ currency, ...o }));
-  return figures;
 }
 
 /**

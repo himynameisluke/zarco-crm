@@ -31,7 +31,14 @@ describe("form fields", () => {
     expect(moneyField.parse("£1,234.50")).toBe(123450);
     expect(moneyField.parse("1.15")).toBe(115);
     expect(moneyField.parse("0")).toBe(0);
-    for (const bad of ["-5", "1.234", "abc", "1e9"]) expect(moneyField.safeParse(bad).success).toBe(false);
+    for (const bad of ["-5", "1.234", "abc", "1e9", "12345678901"]) expect(moneyField.safeParse(bad).success).toBe(false);
+  });
+
+  it("asks rather than guess when a comma stands where the full stop goes", () => {
+    for (const [typed, pence] of [["1,250", 125000], ["1,250.50", 125050], ["1250.5", 125050]]) expect(moneyField.parse(typed)).toBe(pence);
+    for (const typed of ["12,50", "1234,50", "12,5"]) {
+      expect(moneyField.safeParse(typed).error?.issues[0].message).toBe("Enter an amount, such as 12500 or 12,500.50");
+    }
   });
 
   it("refuses dates that do not exist", () => {
@@ -46,7 +53,7 @@ describe("form fields", () => {
     const result = schema.safeParse({ name: "", value: "x" });
     expect(formErrors(result.error as z.ZodError)).toEqual({
       error: "Check the fields marked below.",
-      fieldErrors: { name: "Name it", value: "Enter an amount, such as 12500 or 12500.50" },
+      fieldErrors: { name: "Name it", value: "Enter an amount, such as 12500 or 12,500.50" },
     });
   });
 });

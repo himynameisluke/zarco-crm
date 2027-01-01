@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { businessDateString } from "@/lib/dates/business";
 import { dateField, idField, textField, type FormState } from "@/lib/forms";
+import { plainAmount, plainNumber, readPercent } from "@/lib/numbers";
 
 import { quoteTotals } from "./totals";
 
@@ -23,20 +24,18 @@ export type LineErrors = Partial<Record<keyof LineDraft, string>>;
 /** A line that can be saved. */
 export type QuoteLine = { description: string; quantity: number; unitPricePence: number };
 
-const plainNumber = (text: string) => text.replace(/[£$€,\s]/g, "");
-
 /** "2.5" as 2.5. Null if it is not a quantity we can store. */
 export function readQuantity(text: string): number | null {
   const value = plainNumber(text);
-  if (!/^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(value)) return null;
+  if (value === null || !/^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(value)) return null;
   const quantity = Number(value);
   return quantity <= MAX_QUANTITY ? quantity : null;
 }
 
 /** "£1,200.50" as 120050 pence. Null if it is not an amount. */
 export function readPricePence(text: string): number | null {
-  const value = plainNumber(text);
-  if (!/^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(value)) return null;
+  const value = plainAmount(text);
+  if (value === null || !/^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(value)) return null;
   const pence = Math.round(Number(value) * 100);
   return pence <= MAX_UNIT_PRICE_PENCE ? pence : null;
 }
@@ -54,10 +53,10 @@ export function readLine(draft: LineDraft): { line: QuoteLine; errors?: undefine
     errors.description = `Keep this under ${MAX_DESCRIPTION.toLocaleString("en-GB")} characters`;
   }
   if (quantity === null) {
-    errors.quantity = /\.\d{3,}$/.test(plainNumber(draft.quantity)) ? "At most 2 decimals" : "Enter a number, up to 100,000";
+    errors.quantity = /\.\d{3,}$/.test(plainNumber(draft.quantity) ?? "") ? "At most 2 decimals" : "Enter a number, such as 1.5, up to 100,000";
   }
   if (unitPricePence === null) {
-    errors.unitPrice = draft.unitPrice.trim() ? "Enter an amount, such as 1200 or 1200.50" : "Enter a price, or 0 if it is free";
+    errors.unitPrice = draft.unitPrice.trim() ? "Enter an amount, such as 1200 or 1,200.50" : "Enter a price, or 0 if it is free";
   }
   if (description && quantity !== null && unitPricePence !== null && !errors.description) {
     return { line: { description, quantity, unitPricePence } };
@@ -106,10 +105,8 @@ export function linesProblem(lines: QuoteLine[]): string | null {
 /** "20" per cent as 0.2. */
 const vatPercentField = z
   .string()
-  .trim()
-  .regex(/^\d{1,3}(\.\d{1,2})?$/, "Enter a percentage, such as 20")
-  .refine((v) => Number(v) <= 100, "VAT cannot be more than 100%")
-  .transform((v) => Math.round(Number(v) * 100) / 10_000);
+  .refine((v) => readPercent(v) !== null, "Enter a percentage from 0 to 100, such as 17.5")
+  .transform((v) => Math.round(readPercent(v)! * 100) / 10_000);
 
 const requiredId = (message: string) => z.string({ error: message }).uuid(message);
 

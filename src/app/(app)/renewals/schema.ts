@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { DEAL_STAGES } from "@/app/(app)/deals/schema";
 import type { Tone } from "@/components/kit/pill";
 import { dateField, idField, moneyField, requiredText, textField } from "@/lib/forms";
 
@@ -49,6 +50,13 @@ const PERIODS_PER_YEAR: Record<ContractBillingPeriod, number> = {
 export const yearlyPence = (valuePence: number | null, period: ContractBillingPeriod): number =>
   (valuePence ?? 0) * PERIODS_PER_YEAR[period];
 
+/** The price each time that comes to an amount over a year, to the nearest penny. */
+export const pricePence = (yearly: number, period: Exclude<ContractBillingPeriod, "one_off">): number =>
+  Math.round(yearly / PERIODS_PER_YEAR[period]);
+
+/** What to put after "Price" in a label: "£", or the code of another currency. */
+export const currencySign = (currency: string) => (currency === "GBP" ? "£" : currency);
+
 /**
  * What is wrong with a contract's dates and terms, or null. The form, the
  * "Renew" dialog and the MCP tools all ask here, so none of them can save what
@@ -79,6 +87,7 @@ export const contractFormSchema = z.object({
   // Only on the edit form. A new contract is active.
   status: z.enum(CONTRACT_STATUSES).default("active"),
   valuePence: moneyField,
+  currency: z.string({ error: "Choose a currency" }).regex(/^[A-Z]{3}$/, "Choose a currency"),
   billingPeriod: z.enum(CONTRACT_BILLING_PERIODS, { error: "Choose how often it is billed" }),
   startDate: requiredDate("Enter the start date"),
   endDate: requiredDate("Enter the end date"),
@@ -89,4 +98,6 @@ export const contractFormSchema = z.object({
 export const renewFormSchema = z.object({
   endDate: requiredDate("Enter the new end date"),
   valuePence: moneyField,
+  /** The stage the renewal deal was showing, when it is to be marked as won as well. */
+  winDealFrom: z.enum(DEAL_STAGES).optional(),
 });

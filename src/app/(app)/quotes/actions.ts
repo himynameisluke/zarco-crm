@@ -90,6 +90,8 @@ export async function sendQuoteByEmail(id: string, _: FormState, formData: FormD
   });
   if ("error" in result) return { error: result.error };
   refreshQuote(result.quote);
+  // The button that opened this form goes once the quote is sent, so the page says it.
+  if (result.unsure) redirect(`/quotes/${id}?sent=unsure`);
   return null;
 }
 

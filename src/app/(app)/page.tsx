@@ -17,7 +17,7 @@ import { addMonths, endOfMonth, formatMonth, startOfMonth } from "@/lib/dates/ca
 import { dealsHref, rangeParam, type DealFilters } from "@/lib/deals/filters";
 import { dealHealth, needsAttention } from "@/lib/deals/health";
 import { getDeals } from "@/lib/deals/queries";
-import { formatTotals } from "@/lib/deals/totals";
+import { formatTotals, inWhole } from "@/lib/deals/totals";
 import { getUpcomingMeetings } from "@/lib/email/calendar";
 import { formatAgo, formatMoney } from "@/lib/format";
 import { oneParam } from "@/lib/ids";
@@ -126,7 +126,7 @@ export default async function HomePage({
     },
     {
       label: "Recurring revenue",
-      value: `${formatMoney(Math.round(recurring.mrrPence / 100) * 100)} a month`,
+      value: `${formatTotals(inWhole(recurring.mrr))} a month`,
       hint: `The whole company's, from ${plural(recurring.activeCount, "customer agreement")}${recurring.endingSoon ? `. ${recurring.endingSoon} ending soon.` : ""}`,
       href: "/renewals",
     },

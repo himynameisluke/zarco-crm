@@ -17,6 +17,8 @@ import {
   organizations,
   tasks,
 } from "@/lib/db/schema";
+import { balancePence, shownStatus } from "@/lib/finance/figures";
+import { overdueInSql, owedInSql, statusInSql } from "@/lib/finance/overdue";
 import { OPEN_TASK_STATUSES } from "@/lib/projects/labels";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
 import { requireMcpWorkspace, textResult } from "../context";
@@ -26,16 +28,11 @@ import { fromOutside, OUTSIDE_TEXT_NOTE } from "../outside-text";
 import { withOwnerName } from "./owner-name";
 
 const INVOICE_STATUSES = ["draft", "issued", "partially_paid", "paid", "overdue", "void"] as const;
-const UNPAID = ["issued", "partially_paid", "overdue"] as const;
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");
 
 const INVOICE_MONEY_NOTE =
   "Money is returned as formatted strings for quoting to a person, and in *Pence fields as whole pence for arithmetic only.";
-
-/** Everything still to pay, and the part of it that is late. An invoice is late from the day after it was due. */
-const isUnpaid = inArray(invoices.status, [...UNPAID]);
-const isLate = (today: string) => and(isUnpaid, or(eq(invoices.status, "overdue"), lt(invoices.dueDate, today)));
 
 const invoiceColumns = {
   id: invoices.id,
@@ -57,11 +54,10 @@ type InvoiceRow = Pick<
 >;
 
 function describeInvoice<T extends InvoiceRow>(invoice: T, today: string) {
-  const isOpen = (UNPAID as readonly string[]).includes(invoice.status);
-  const owedPence = isOpen ? Math.max(0, invoice.totalPence - invoice.paidPence) : 0;
+  const owedPence = balancePence(invoice);
   return {
     ...invoice,
-    status: isOpen && invoice.dueDate < today ? ("overdue" as const) : invoice.status,
+    status: shownStatus(invoice, today),
     total: formatMoney(invoice.totalPence, invoice.currency, { exact: true }),
     owed: formatMoney(owedPence, invoice.currency, { exact: true }),
     owedPence,
@@ -75,11 +71,11 @@ async function whatIsOwed(where: SQL | undefined, today: string) {
       currency: invoices.currency,
       unpaidCount: sql<number>`count(*)::int`,
       owedPence: sql<number>`coalesce(sum(greatest(${invoices.totalPence} - ${invoices.paidPence}, 0)), 0)::float8`,
-      overdueCount: sql<number>`(count(*) filter (where ${isLate(today)}))::int`,
-      overduePence: sql<number>`coalesce(sum(greatest(${invoices.totalPence} - ${invoices.paidPence}, 0)) filter (where ${isLate(today)}), 0)::float8`,
+      overdueCount: sql<number>`(count(*) filter (where ${overdueInSql(today)}))::int`,
+      overduePence: sql<number>`coalesce(sum(greatest(${invoices.totalPence} - ${invoices.paidPence}, 0)) filter (where ${overdueInSql(today)}), 0)::float8`,
     })
     .from(invoices)
-    .where(and(where, isUnpaid))
+    .where(and(where, owedInSql))
     .groupBy(invoices.currency);
   return rows.map((r) => ({
     ...r,
@@ -308,15 +304,9 @@ export function registerCommercialTools(server: McpServer) {
     async ({ status, organizationId, issuedFrom, issuedTo, dueBefore, limit }, { authInfo }) => {
       const { workspaceId } = await requireMcpWorkspace(authInfo);
       const today = businessDateString();
-      const byStatus = {
-        unpaid: isUnpaid,
-        overdue: isLate(today),
-        issued: and(eq(invoices.status, "issued"), gte(invoices.dueDate, today)),
-        partially_paid: and(eq(invoices.status, "partially_paid"), gte(invoices.dueDate, today)),
-      };
       const where = and(
         eq(invoices.workspaceId, workspaceId),
-        status && (status in byStatus ? byStatus[status as keyof typeof byStatus] : eq(invoices.status, status as "paid")),
+        status && (status === "unpaid" ? owedInSql : eq(statusInSql(today), status)),
         organizationId ? eq(invoices.organizationId, organizationId) : undefined,
         issuedFrom ? gte(invoices.issueDate, issuedFrom) : undefined,
         issuedTo ? lte(invoices.issueDate, issuedTo) : undefined,

@@ -1,8 +1,7 @@
 import "server-only";
-import { and, count, desc, eq, gte, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { contactName } from "@/lib/crm/names";
-import { businessDateString } from "@/lib/dates/business";
 import { db } from "@/lib/db";
 import {
   contacts,
@@ -19,6 +18,7 @@ import {
   workspaceMembers,
 } from "@/lib/db/schema";
 import { addUp } from "@/lib/deals/totals";
+import { overdueInSql } from "@/lib/finance/overdue";
 
 import { combineEngagement, type Engagement } from "./engagement";
 
@@ -63,24 +63,13 @@ export async function getRepliesWaiting(workspaceId: string, userId: string | un
   };
 }
 
-/**
- * What customers owe on invoices that are past their due date. Goes by the
- * date as well as the status, which is only as fresh as the last sync.
- */
+/** What customers owe on invoices that are past their due date. */
 export async function getOverdueInvoices(workspaceId: string) {
   const rows = await db
     .select({ currency: invoices.currency, total: invoices.totalPence, paid: invoices.paidPence })
     .from(invoices)
-    .where(
-      and(
-        eq(invoices.workspaceId, workspaceId),
-        or(
-          eq(invoices.status, "overdue"),
-          and(inArray(invoices.status, ["issued", "partially_paid"]), lt(invoices.dueDate, businessDateString())),
-        ),
-      ),
-    );
-  const owed = rows.map((r) => ({ currency: r.currency, pence: Math.max(0, r.total - r.paid) }));
+    .where(and(eq(invoices.workspaceId, workspaceId), overdueInSql()));
+  const owed = rows.map((r) => ({ currency: r.currency, pence: r.total - r.paid }));
   return { count: rows.length, owed: addUp(owed) };
 }
 

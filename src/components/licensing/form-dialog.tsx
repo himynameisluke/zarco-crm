@@ -24,6 +24,8 @@ type FormDialogProps = {
   description?: ReactNode;
   submitLabel: string;
   action: FormAction;
+  /** Open from the start, for a link that leads straight to the form. */
+  startOpen?: boolean;
   /** Runs when it worked, after the dialog has closed. */
   onDone?: () => void;
   /** The fields, given the errors from the last try. */
@@ -31,8 +33,8 @@ type FormDialogProps = {
 };
 
 /** A button that opens a short form. It stays open, with what was typed, until the action works. */
-export function FormDialog({ trigger, triggerClassName = "btn", ...dialog }: FormDialogProps) {
-  const [open, setOpen] = useState(false);
+export function FormDialog({ trigger, triggerClassName = "btn", startOpen = false, ...dialog }: FormDialogProps) {
+  const [open, setOpen] = useState(startOpen);
   return (
     <>
       <button type="button" className={triggerClassName} onClick={() => setOpen(true)}>
@@ -56,7 +58,7 @@ function DialogForm({
   onDone,
   close,
   children,
-}: Omit<FormDialogProps, "trigger" | "triggerClassName"> & { close: () => void }) {
+}: Omit<FormDialogProps, "trigger" | "triggerClassName" | "startOpen"> & { close: () => void }) {
   const { state, pending, onSubmit } = useActionForm(action, {
     onSuccess: () => {
       close();

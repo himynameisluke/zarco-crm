@@ -2,6 +2,7 @@ import "server-only";
 import { sql, type SQL } from "drizzle-orm";
 
 import { db } from "@/lib/db";
+import { statusInSql } from "@/lib/finance/overdue";
 
 import { describe, RECORD_KINDS, type RecordKind, type RecordRef, type RecordRow, type SearchHit } from "./records";
 import type { Suggestions } from "./suggestions";
@@ -12,7 +13,8 @@ import type { SearchTerms } from "./text";
 
 /** The columns every kind gives, plus the words to match on and when it last mattered. */
 type Source = {
-  select: SQL;
+  /** A function when it depends on what day it is. */
+  select: SQL | (() => SQL);
   phone?: SQL;
   /** Where in the title a word is says nothing, so the newest comes first. */
   newestFirst?: boolean;
@@ -68,10 +70,10 @@ const SOURCES: Record<RecordKind, Source> = {
       from licence_accounts l left join organizations o on o.id = l.organization_id where l.workspace_id = `,
   },
   invoice: {
-    select: sql`i.id, i.number as title, i.customer_name as company, null as extra, i.status as code, i.total_pence as pence,
-      i.currency, null::timestamptz as day, null as about_type, null::uuid as about_id, i.issue_date::timestamptz as at,
-      concat_ws(' ', i.number, i.customer_name, i.po_number) as words
-      from invoices i where i.workspace_id = `,
+    select: () => sql`id, number as title, customer_name as company, null as extra, ${statusInSql()} as code, total_pence as pence,
+      currency, null::timestamptz as day, null as about_type, null::uuid as about_id, issue_date::timestamptz as at,
+      concat_ws(' ', number, customer_name, po_number) as words
+      from invoices where workspace_id = `,
   },
   task: {
     select: sql`k.id, k.title, null as company, null as extra, k.status::text as code, null::bigint as pence,
@@ -81,13 +83,18 @@ const SOURCES: Record<RecordKind, Source> = {
   },
 };
 
+function columnsOf(kind: RecordKind): SQL {
+  const { select } = SOURCES[kind];
+  return typeof select === "function" ? select() : select;
+}
+
 /**
  * The matches of one kind, each with a rank: 0 the very thing, 1 starts with
  * what was typed, 2 a later word starts with it, 3 it is somewhere in the
  * name, 4 the name has every word of it, 5 only something else about it does.
  */
 function matches(kind: RecordKind, workspaceId: string, { phrase, words, phone }: SearchTerms): SQL {
-  const { select, phone: phoneColumn, newestFirst } = SOURCES[kind];
+  const { phone: phoneColumn, newestFirst } = SOURCES[kind];
   const has = (column: SQL, pattern: string) => sql`${column} ~* ${pattern}`;
   const hasAll = (column: SQL) => sql.join(words.map((w) => has(column, w)), sql` and `);
   const title = sql`s.title`;
@@ -103,7 +110,7 @@ function matches(kind: RecordKind, workspaceId: string, { phrase, words, phone }
         else 5 end`;
   return sql`
     select ${kind}::text as kind, s.*, ${rank} as rank
-    from (select ${byPhone} as by_phone, ${select}${workspaceId}) s
+    from (select ${byPhone} as by_phone, ${columnsOf(kind)}${workspaceId}) s
     where s.by_phone or (${hasAll(sql`s.words`)})`;
 }
 
@@ -153,7 +160,7 @@ export async function findRecords(workspaceId: string, refs: RecordRef[]): Promi
     unionAll(
       kinds.map((kind) => {
         const ids = refs.filter((r) => r.kind === kind).map((r) => sql`${r.id}::uuid`);
-        return sql`select ${kind}::text as kind, s.* from (select ${SOURCES[kind].select}${workspaceId}) s where s.id in (${sql.join(ids, sql`, `)})`;
+        return sql`select ${kind}::text as kind, s.* from (select ${columnsOf(kind)}${workspaceId}) s where s.id in (${sql.join(ids, sql`, `)})`;
       }),
     ),
   )) as unknown as RecordRow[];

@@ -4,6 +4,7 @@ import {
   type ContractStatus,
 } from "@/app/(app)/renewals/schema";
 import { businessDateString } from "@/lib/dates/business";
+import { addUp, type Totals } from "@/lib/deals/totals";
 import type { LicenceSubscription } from "@/lib/db/schema";
 import { addDays } from "@/lib/renewals/dates";
 import { isLiveSubscription, yearlyPence as licenceYearlyPence } from "@/lib/licensing/rules";
@@ -15,16 +16,24 @@ import { isLiveSubscription, yearlyPence as licenceYearlyPence } from "@/lib/lic
 // and the pair is counted once, at the licence's price, because that is what
 // the portal bills.
 
-export type RecurringContract = {
-  id: string;
-  name: string;
-  organizationId: string | null;
+/** One term of a contract: its dates, and what was paid in it. */
+export type ContractTerm = {
+  startDate: string;
+  endDate: string;
   valuePence: number | null;
   currency: string;
   billingPeriod: ContractBillingPeriod;
-  startDate: string;
-  endDate: string;
+};
+export type RecurringContract = ContractTerm & {
+  id: string;
+  name: string;
+  organizationId: string | null;
   autoRenew: boolean;
+  /**
+   * The term in force today, for a contract that has been renewed before it
+   * ran out and so holds the term after this one. See withRunningTerms().
+   */
+  running?: ContractTerm | null;
 };
 
 export type RecurringLicence = LicenceSubscription & {
@@ -49,6 +58,8 @@ export type Standing =
 export type ContractAgreement<C extends RecurringContract> = {
   kind: "contract";
   contract: C;
+  /** The term in force, when that is not yet the one on the contract. */
+  running: ContractTerm | null;
   /** The licence for the same thing, if there is one. */
   licence: RecurringLicence | null;
   /** True when that came from a person rather than from matching the amounts. */
@@ -71,14 +82,57 @@ export type Agreement<C extends RecurringContract = RecurringContract> = Contrac
 export const contractYearlyPence = (c: Pick<RecurringContract, "valuePence" | "billingPeriod">) =>
   yearlyPence(c.valuePence, c.billingPeriod);
 
+/**
+ * Gives contracts that were renewed early the term they are still in, so that
+ * the customer goes on counting, at today's price, until the new one starts.
+ *
+ * That term is in the history that renewing writes. Or, where somebody marked
+ * the old contract as replaced and added a new one, it is the old contract's:
+ * the same company's, ending as the new one starts, and used only once.
+ */
+export function withRunningTerms<C extends RecurringContract>(
+  contracts: C[],
+  {
+    history,
+    replaced,
+    today,
+  }: {
+    /** Terms that contracts have been renewed out of, the latest first. */
+    history: { contractId: string | null; term: ContractTerm }[];
+    /** Contracts marked as replaced by a new one. */
+    replaced: RecurringContract[];
+    today: string;
+  },
+): C[] {
+  const isRunning = (t: ContractTerm) => t.billingPeriod !== "one_off" && t.startDate <= today && t.endDate >= today;
+  const spare = replaced.filter(isRunning);
+  return contracts.map((contract) => {
+    if (contract.startDate <= today || contract.billingPeriod === "one_off") return contract;
+    const before = history.find((h) => h.contractId === contract.id && isRunning(h.term));
+    if (before) return { ...contract, running: before.term };
+    const at = spare.findIndex(
+      (old) =>
+        contract.organizationId !== null &&
+        old.organizationId === contract.organizationId &&
+        (contract.startDate === old.endDate || contract.startDate === addDays(old.endDate, 1)),
+    );
+    return at < 0 ? contract : { ...contract, running: spare.splice(at, 1)[0] };
+  });
+}
+
 /** How unlike a contract and a licence are: 0 is the same money, null is no reason to think so. */
 function difference(contract: RecurringContract, licence: RecurringLicence): number | null {
-  const ours = contractYearlyPence(contract);
   const theirs = licenceYearlyPence(licence);
-  const gap = Math.abs(ours - theirs) / Math.max(ours, theirs, 1);
+  // Renewed early, the licence can be at either price: the portal may not have moved on yet.
+  const gaps = [contract, contract.running].flatMap((term) => {
+    if (!term) return [];
+    const ours = contractYearlyPence(term);
+    return [{ gap: Math.abs(ours - theirs) / Math.max(ours, theirs, 1), currency: term.currency }];
+  });
   // 1% allows for a yearly price that was rounded into months.
-  if (contract.currency === "GBP" && theirs > 0 && gap <= 0.01) return gap;
-  return contract.name.toLowerCase().includes(licence.plan.toLowerCase()) ? 1 + gap : null;
+  const same = gaps.filter((g) => g.currency === "GBP" && g.gap <= 0.01).map((g) => g.gap);
+  if (theirs > 0 && same.length > 0) return Math.min(...same);
+  return contract.name.toLowerCase().includes(licence.plan.toLowerCase()) ? 1 + Math.min(...gaps.map((g) => g.gap)) : null;
 }
 
 /** Each contract's licence for the same thing, by contract id. */
@@ -91,7 +145,7 @@ function pairUp(contracts: RecurringContract[], licences: RecurringLicence[], ov
       licences
         .filter((l) => l.organizationId === contract.organizationId)
         .map((licence) => {
-          const gap = Math.abs(contractYearlyPence(contract) - licenceYearlyPence(licence));
+          const gap = Math.abs(contractYearlyPence(contract.running ?? contract) - licenceYearlyPence(licence));
           // What a person said comes first, then the closest match.
           const score = overlap[contract.id] === "same" ? -1 / (1 + gap) : difference(contract, licence);
           return { contract, licence, score };
@@ -121,6 +175,7 @@ export function agreementsOf<C extends RecurringContract>(input: {
 
   const fromContracts = contracts.map((contract): ContractAgreement<C> => {
     const licence = pairs.get(contract.id) ?? null;
+    const running = (contract.startDate > today && contract.running) || null;
     const standing: Standing =
       contract.billingPeriod === "one_off"
         ? "one-off"
@@ -128,7 +183,7 @@ export function agreementsOf<C extends RecurringContract>(input: {
           ? licence.suspended
             ? "suspended"
             : "in-licence"
-          : contract.startDate > today
+          : contract.startDate > today && !running
             ? "not-started"
             : contract.endDate < today && !contract.autoRenew
               ? "ended"
@@ -136,10 +191,11 @@ export function agreementsOf<C extends RecurringContract>(input: {
     return {
       kind: "contract",
       contract,
+      running,
       licence,
       pairedByHand: overlap[contract.id] === "same",
-      yearlyPence: contractYearlyPence(contract),
-      currency: contract.currency,
+      yearlyPence: contractYearlyPence(running ?? contract),
+      currency: (running ?? contract).currency,
       endsOn: contract.endDate,
       standing,
     };
@@ -165,12 +221,22 @@ export function countedPence(agreement: Agreement): number {
     : 0;
 }
 
-/** Whether somebody has a renewal to think about soon. Monthly licences turn over by themselves. */
-export function endsSoon(agreement: Agreement, today: string, noticeDays: number): boolean {
-  if (agreement.standing !== "counted" && agreement.standing !== "in-licence") return false;
-  if (agreement.kind === "licence" && agreement.licence.interval === "monthly") return false;
-  return agreement.endsOn >= today && agreement.endsOn <= addDays(today, noticeDays);
-}
+/** Whether it starts its next term by itself, as monthly licences do. Its date is then when that happens, not an end. */
+export const renewsItself = (agreement: Agreement): boolean =>
+  agreement.kind === "licence"
+    ? agreement.licence.interval === "monthly"
+    : agreement.contract.autoRenew && agreement.contract.billingPeriod !== "one_off";
+
+/**
+ * Whether it ends within the notice period unless somebody renews it. The
+ * figure at the top of Renewals counts these, and its table lists the same
+ * ones by date: what renews itself and one-off work have groups of their own.
+ */
+export const endsSoon = (agreement: Agreement, today: string, noticeDays: number): boolean =>
+  agreement.standing !== "one-off" &&
+  !renewsItself(agreement) &&
+  agreement.endsOn >= today &&
+  agreement.endsOn <= addDays(today, noticeDays);
 
 export const quarterStart = (today: string) => {
   const month = Math.floor((Number(today.slice(5, 7)) - 1) / 3) * 3 + 1;
@@ -178,18 +244,21 @@ export const quarterStart = (today: string) => {
 };
 
 export type RecurringRevenue = {
+  /** Pounds only. `mrr` and `arr` hold every currency. */
   mrrPence: number;
   arrPence: number;
+  mrr: Totals;
+  arr: Totals;
   /** Agreements in force that recur, each counted once. */
   activeCount: number;
-  /** How many of them end within the workspace's notice period. */
+  /** How many agreements end within the workspace's notice period unless somebody renews them. */
   endingSoon: number;
-  endingSoonArrPence: number;
+  /** What those add to the yearly total. */
+  endingSoonArr: Totals;
   renewedThisQuarter: number;
   lapsedThisQuarter: number;
   /** Yearly value of customers who are suspended, which is left out of the total. */
   suspendedArrPence: number;
-  otherCurrencies: { currency: string; arrPence: number }[];
 };
 
 export function summarise(
@@ -209,23 +278,23 @@ export function summarise(
   },
 ): RecurringRevenue {
   const sum = (list: Agreement[], pence: (a: Agreement) => number) => list.reduce((n, a) => n + pence(a), 0);
+  // What the portal bills is in pounds, whatever the contract beside it says.
+  const yearly = (list: Agreement[]) =>
+    addUp(list.map((a) => ({ currency: a.standing === "in-licence" ? "GBP" : a.currency, pence: countedPence(a) })));
   const inForce = agreements.filter((a) => a.standing === "counted" || a.standing === "in-licence");
-  const sterling = inForce.filter((a) => a.standing === "in-licence" || a.currency === "GBP");
-  const soon = inForce.filter((a) => endsSoon(a, today, noticeDays));
-  const arrPence = sum(sterling, countedPence);
+  const soon = agreements.filter((a) => endsSoon(a, today, noticeDays));
+  const arr = yearly(inForce);
+  const arrPence = arr.find((t) => t.currency === "GBP")?.pence ?? 0;
 
-  const others = new Map<string, number>();
-  for (const a of inForce) {
-    if (sterling.includes(a)) continue;
-    others.set(a.currency, (others.get(a.currency) ?? 0) + countedPence(a));
-  }
   const recurring = changed.filter((c) => c.billingPeriod !== "one_off");
   return {
     mrrPence: Math.round(arrPence / 12),
     arrPence,
+    mrr: arr.map((t) => ({ ...t, pence: Math.round(t.pence / 12) })),
+    arr,
     activeCount: inForce.length,
     endingSoon: soon.length,
-    endingSoonArrPence: sum(soon.filter((a) => sterling.includes(a)), countedPence),
+    endingSoonArr: yearly(soon),
     renewedThisQuarter: new Set([
       ...renewedInPlace,
       ...recurring.filter((c) => c.status === "renewed").map((c) => c.id),
@@ -235,6 +304,5 @@ export function summarise(
       agreements.filter((a) => a.standing === "suspended"),
       (a) => (a.licence ? licenceYearlyPence(a.licence) : 0),
     ),
-    otherCurrencies: [...others].map(([currency, pence]) => ({ currency, arrPence: pence })).sort((a, b) => a.currency.localeCompare(b.currency)),
   };
 }

@@ -80,6 +80,7 @@ export async function getContracts(workspaceId: string, organizationId: string) 
       currency: contracts.currency,
       billingPeriod: contracts.billingPeriod,
       endDate: contracts.endDate,
+      autoRenew: contracts.autoRenew,
       total: sql<number>`count(*) over ()::int`,
     })
     .from(contracts)

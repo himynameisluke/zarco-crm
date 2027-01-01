@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { requiredText, textField, urlField } from "@/lib/forms";
+import { readPercent } from "@/lib/numbers";
 
 const text = (max: number) => textField(max).transform((v) => v ?? "");
 const wholeNumber = (min: number, max: number, message: string) =>
@@ -19,10 +20,8 @@ export const companyDetailsSchema = z.object({
   quoteValidDays: days,
   defaultTaxPercent: z
     .string({ error: "Enter a percentage from 0 to 100" })
-    .trim()
-    .regex(/^\d{1,3}(\.\d{1,2})?$/, "Enter a percentage from 0 to 100")
-    .transform(Number)
-    .refine((n) => n <= 100, "Enter a percentage from 0 to 100"),
+    .refine((v) => readPercent(v) !== null, "Enter a percentage from 0 to 100")
+    .transform((v) => readPercent(v)!),
   staleDealDays: days,
   renewalNoticeDays: days,
 });

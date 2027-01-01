@@ -5,6 +5,7 @@ import { Section } from "@/components/kit/page";
 import { Pill } from "@/components/kit/pill";
 import { AccountStatus, planNames } from "@/components/licensing/account-parts";
 import { UsageBar } from "@/components/licensing/usage-bar";
+import { formatTotals } from "@/lib/deals/totals";
 import { getInvoiceFigures, listInvoices } from "@/lib/finance/queries";
 import { formatDateShort, formatMoney } from "@/lib/format";
 import { accountsOfCompany } from "@/lib/licensing/queries";
@@ -32,8 +33,6 @@ export async function OrganizationLicencePanel({
         : [],
   );
   const lastPayment = payments.sort((a, b) => b.at.getTime() - a.at.getTime())[0];
-  const others = figures.otherCurrencies.map((o) => formatMoney(o.owedPence, o.currency));
-  const owed = [figures.owed.pence || others.length === 0 ? formatMoney(figures.owed.pence) : null, ...others].filter(Boolean).join(" and ");
 
   return (
     <Section
@@ -80,15 +79,15 @@ export async function OrganizationLicencePanel({
         {total > 0 ? (
           <Facts
             items={[
-              { label: "Owed", value: <span className="t-num">{owed}</span> },
-              figures.overdue.pence > 0 && {
+              { label: "Owed", value: <span className="t-num">{formatTotals(figures.owed.totals)}</span> },
+              figures.overdue.count > 0 && {
                 label: "Overdue",
                 value: (
                   <Link
                     href={`/invoices?company=${organizationId}&view=overdue`}
                     className="t-num font-semibold text-crit-text hover:underline"
                   >
-                    {formatMoney(figures.overdue.pence)}
+                    {formatTotals(figures.overdue.totals)}
                   </Link>
                 ),
               },

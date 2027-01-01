@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 
 import { audit } from "@/lib/audit";
 import { businessDateString } from "@/lib/dates/business";
@@ -219,13 +219,17 @@ export type Recipient = { name: string | null; email: string | null };
  * Marks a draft as sent, which is what makes the client's link work. Returns
  * why not if it cannot go. The caller says so on the timeline with
  * recordSent(), in the same transaction unless there is an email to send first.
+ *
+ * The quote that a revision replaces is closed here and not once the email has
+ * gone, or for those seconds a client could accept both. It comes back as
+ * `replaced`, for unpublishQuote() to open again.
  */
 export async function publishQuote(
   tx: Tx,
   actor: Actor,
   id: string,
   recipient: Recipient,
-): Promise<{ quote: Quote } | Refusal> {
+): Promise<{ quote: Quote; replaced: Quote | null } | Refusal> {
   if (actor.via === "mcp" && !(await getWorkspaceSettings(actor.workspaceId)).assistantMaySend) {
     return { error: "This workspace does not let an assistant send quotes. A person can send it from its page." };
   }
@@ -238,6 +242,8 @@ export async function publishQuote(
     };
   }
   if ((await loadLines(id, tx)).length === 0) return { error: "This quote has no lines yet. Add one first." };
+  const now = new Date();
+  let replaced: Quote | null = null;
   if (draft.revisionOfId) {
     const original = await lockQuote(tx, actor.workspaceId, draft.revisionOfId);
     if (original?.status === "accepted") {
@@ -245,8 +251,11 @@ export async function publishQuote(
         error: `${original.quoteNumber} has been accepted since you started this revision, so it cannot be replaced. Duplicate this quote and send the copy if you want both.`,
       };
     }
+    if (original && (original.status === "sent" || original.status === "viewed")) {
+      await tx.update(quotes).set({ status: "expired", updatedAt: now }).where(eq(quotes.id, original.id));
+      replaced = original;
+    }
   }
-  const now = new Date();
   const [quote] = await tx
     .update(quotes)
     .set({
@@ -259,23 +268,30 @@ export async function publishQuote(
     })
     .where(and(eq(quotes.id, id), eq(quotes.status, "draft")))
     .returning();
-  return { quote };
+  return { quote, replaced };
 }
 
-/** What follows from a quote having gone out: the version it replaces is closed, and it is on record. */
+/**
+ * Puts a quote back to a draft when its email certainly did not go, and opens
+ * the one it was to replace again. If the client has already answered it, from
+ * a link somebody gave them, both stay as they are.
+ */
+export async function unpublishQuote(tx: Tx, { quote, replaced }: { quote: Quote; replaced: Quote | null }) {
+  const now = new Date();
+  const [draft] = await tx
+    .update(quotes)
+    .set({ status: "draft", sentAt: null, recipientName: null, recipientEmail: null, updatedAt: now })
+    .where(and(eq(quotes.id, quote.id), eq(quotes.status, "sent"), eq(quotes.publicToken, quote.publicToken)))
+    .returning({ id: quotes.id });
+  if (!draft || !replaced) return;
+  await tx
+    .update(quotes)
+    .set({ status: replaced.status, updatedAt: now })
+    .where(and(eq(quotes.id, replaced.id), eq(quotes.status, "expired")));
+}
+
+/** Puts it on record that a quote has gone out. */
 export async function recordSent(tx: Tx, actor: Actor, quote: Quote, how: string) {
-  if (quote.revisionOfId) {
-    await tx
-      .update(quotes)
-      .set({ status: "expired", updatedAt: new Date() })
-      .where(
-        and(
-          eq(quotes.id, quote.revisionOfId),
-          eq(quotes.workspaceId, actor.workspaceId),
-          inArray(quotes.status, ["sent", "viewed"]),
-        ),
-      );
-  }
   const to = [quote.recipientName, quote.recipientEmail].filter(Boolean).join(", ");
   const total = formatMoneyExact(quote.totalPence, quote.currency);
   await logOnDeal(tx, actor, quote, {
