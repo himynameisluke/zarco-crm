@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 import { Page } from "@/components/kit/page";
 import { Topbar } from "@/components/nav/topbar";
 
+import { ShowCurrentTab } from "./show-current-tab";
+
 /** Every settings page, in the order of their tabs. */
 export const SETTINGS_TABS = [
   { id: "profile", label: "You", href: "/settings/profile" },
@@ -27,8 +29,10 @@ export function SettingsPage({
   actions?: ReactNode;
   children: ReactNode;
 }) {
+  const current = SETTINGS_TABS.find((t) => t.id === tab);
   return (
     <>
+      {current ? <ShowCurrentTab href={current.href} /> : null}
       <Topbar
         crumbs={[{ label: "Settings" }]}
         tabs={SETTINGS_TABS.map((t) => ({ ...t, active: t.id === tab }))}

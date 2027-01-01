@@ -4,7 +4,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { workspaceMembers, workspaces } from "@/lib/db/schema";
 
@@ -18,6 +18,15 @@ import { workspaceMembers, workspaces } from "@/lib/db/schema";
 // counts as no cookie.
 
 export const CURRENT_WORKSPACE_COOKIE = "currentWorkspaceId";
+
+/** How that cookie is set. It lasts a year: the choice stays until they change it. */
+export const workspaceCookie = {
+  httpOnly: true,
+  sameSite: "lax",
+  secure: process.env.NODE_ENV === "production",
+  path: "/",
+  maxAge: 60 * 60 * 24 * 365,
+} as const;
 
 export type WorkspaceRole = "owner" | "admin" | "member";
 
@@ -63,9 +72,10 @@ export const getCurrentWorkspace = cache(async (): Promise<CurrentWorkspace | nu
  * redirect() works by throwing, so do not call this inside a try/catch.
  */
 export async function requireCurrentWorkspace(): Promise<CurrentWorkspace> {
+  await requireUser();
   const workspace = await getCurrentWorkspace();
   if (workspace) return workspace;
-  redirect((await getSessionUser()) ? "/welcome" : "/login");
+  redirect("/welcome");
 }
 
 /** Like requireCurrentWorkspace, for things only an owner or admin may do. */

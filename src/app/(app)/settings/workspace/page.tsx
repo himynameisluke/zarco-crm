@@ -1,134 +1,61 @@
-import Link from "next/link";
-import { Building2, ChevronRight, Info, Settings } from "lucide-react";
+import type { Metadata } from "next";
+import { eq } from "drizzle-orm";
 
-import { Topbar } from "@/components/nav/topbar";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Button } from "@/components/ui/button";
+import { Facts } from "@/components/kit/facts";
+import { Section } from "@/components/kit/page";
+import { SettingsPage } from "@/components/settings/settings-page";
+import { db } from "@/lib/db";
+import { workspaces } from "@/lib/db/schema";
+import { formVersion } from "@/lib/forms";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { parseWorkspaceSettings } from "@/lib/workspace/settings";
 
-export const dynamic = "force-dynamic";
+import { CompanyForm } from "./company-form";
 
-// NOTE: workspace settings aren't yet persisted — there's no `workspaces`
-// table. This is a stub UI matching the design system; wiring it requires:
-//   1. workspaces table (single row for solo, multi-row when team support lands)
-//   2. server action to update name / currency / timezone
-//   3. read those values wherever they're displayed (quote totals, dashboard)
-// For now the form is read-only with the defaults baked into code.
+export const metadata: Metadata = { title: "Company details" };
 
-export default function WorkspaceSettingsPage() {
+export default async function CompanyDetailsPage() {
+  const workspace = await requireCurrentWorkspace();
+  const [row] = await db
+    .select({ name: workspaces.name, settings: workspaces.settings, updatedAt: workspaces.updatedAt })
+    .from(workspaces)
+    .where(eq(workspaces.id, workspace.id));
+  const settings = parseWorkspaceSettings(row.settings);
+
+  if (workspace.role !== "member") {
+    const version = formVersion(row.updatedAt);
+    return (
+      <SettingsPage tab="workspace">
+        {/* A new version means new values: start the form again from them. */}
+        <CompanyForm key={version} name={row.name} settings={settings} version={version} />
+      </SettingsPage>
+    );
+  }
+
   return (
-    <>
-      <Topbar
-        crumbs={[
-          { icon: Settings, label: "Settings", href: "/settings" },
-          { icon: Building2, label: "Workspace" },
-        ]}
-      />
-      <main
-        className="screen flex flex-1 flex-col"
-        style={{ minWidth: 0, overflowY: "auto" }}
-      >
-        <div style={{ padding: 32, maxWidth: 720 }}>
-          <h1
-            className="t-display"
-            style={{ fontSize: 22, margin: 0, color: "var(--ink)" }}
-          >
-            Workspace
-          </h1>
-          <p
-            style={{
-              fontSize: 13,
-              color: "var(--ink-3)",
-              margin: "4px 0 20px",
-            }}
-          >
-            Defaults that apply across your CRM.
-          </p>
-
-          {/* Read-only notice: paper-pure card with a thin hairline. The
-              system avoids tinted info blocks — quietness > color-coding. */}
-          <div
-            style={{
-              display: "flex",
-              alignItems: "flex-start",
-              gap: 8,
-              padding: "12px 14px",
-              borderRadius: 8,
-              background: "var(--surface)",
-              border: "1px solid var(--line)",
-              marginBottom: 20,
-            }}
-          >
-            <Info
-              size={14}
-              color="var(--ink-3)"
-              style={{ marginTop: 2, flexShrink: 0 }}
-            />
-            <p
-              style={{
-                fontSize: 12.5,
-                color: "var(--ink-2)",
-                margin: 0,
-                lineHeight: 1.5,
-              }}
-            >
-              Read-only for now — these aren&apos;t persisted yet. Currency is
-              hard-coded to GBP and timezone follows your browser. Wiring up
-              storage is a small follow-up.
-            </p>
-          </div>
-
-          <form className="card" style={{ padding: 20, display: "grid", gap: 16 }}>
-            <div className="grid gap-2">
-              <Label htmlFor="workspaceName">Workspace name</Label>
-              <Input
-                id="workspaceName"
-                name="workspaceName"
-                defaultValue="Zarco"
-                disabled
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="defaultCurrency">Default currency</Label>
-              <Input
-                id="defaultCurrency"
-                name="defaultCurrency"
-                defaultValue="GBP (£)"
-                disabled
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="timezone">Timezone</Label>
-              <Input
-                id="timezone"
-                name="timezone"
-                defaultValue="Europe/London (system default)"
-                disabled
-              />
-            </div>
-            <div>
-              <Button type="submit" disabled>
-                Save changes
-              </Button>
-            </div>
-          </form>
-
-          <Link
-            href="/settings"
-            style={{
-              marginTop: 24,
-              fontSize: 12.5,
-              color: "var(--ink-3)",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-            }}
-          >
-            <ChevronRight size={12} style={{ transform: "rotate(180deg)" }} />
-            All settings
-          </Link>
-        </div>
-      </main>
-    </>
+    <SettingsPage tab="workspace">
+      <Section title={row.name} description="Only an owner or admin can change these.">
+        <Facts
+          items={[
+            { label: "Legal name", value: settings.legalName },
+            { label: "Company number", value: settings.companyNumber },
+            { label: "VAT number", value: settings.vatNumber },
+            {
+              label: "Registered address",
+              value: settings.registeredAddress ? <span className="whitespace-pre-line">{settings.registeredAddress}</span> : null,
+            },
+            { label: "Website", value: settings.website },
+            { label: "Quotes are valid for", value: `${settings.quoteValidDays} days` },
+            { label: "VAT on quotes", value: `${settings.defaultTaxPercent}%` },
+            {
+              label: "Terms on quotes",
+              value: settings.quoteTerms ? <span className="whitespace-pre-line">{settings.quoteTerms}</span> : null,
+            },
+            { label: "Deals go cold after", value: `${settings.staleDealDays} days` },
+            { label: "Renewals show", value: `${settings.renewalNoticeDays} days ahead` },
+          ]}
+        />
+      </Section>
+    </SettingsPage>
   );
 }
