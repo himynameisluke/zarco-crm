@@ -13,18 +13,25 @@
 
 export const BUSINESS_TIME_ZONE = "Europe/London";
 
+// Making a formatter takes about fifty times longer than using one, and a list
+// of a thousand deals asks for the date several thousand times.
+const dayFormats = new Map<string, Intl.DateTimeFormat>();
+function dayFormat(timeZone: string): Intl.DateTimeFormat {
+  let format = dayFormats.get(timeZone);
+  if (!format) {
+    // en-CA formats as YYYY-MM-DD.
+    format = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+    dayFormats.set(timeZone, format);
+  }
+  return format;
+}
+
 /** YYYY-MM-DD for the given instant in the business timezone. */
 export function businessDateString(
   instant: Date = new Date(),
   timeZone: string = BUSINESS_TIME_ZONE,
 ): string {
-  // en-CA formats as YYYY-MM-DD.
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(instant);
+  return dayFormat(timeZone).format(instant);
 }
 
 /** How far ahead of UTC the zone is at this instant, in milliseconds. */

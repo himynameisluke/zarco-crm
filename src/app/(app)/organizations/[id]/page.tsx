@@ -7,7 +7,6 @@ import { CustomFieldFacts } from "@/components/crm/custom-fields";
 import { DeleteButton } from "@/components/crm/delete-button";
 import { InlineSelect } from "@/components/crm/inline-select";
 import { InlineTags } from "@/components/crm/inline-tags";
-import { RecordTasks } from "@/components/crm/record-tasks";
 import { RelatedContracts, RelatedDeals, RelatedProjects, RelatedQuotes } from "@/components/crm/related";
 import { StepLinks } from "@/components/crm/step-links";
 import { RecordEmails } from "@/components/email/record-emails";
@@ -20,6 +19,7 @@ import { Pill } from "@/components/kit/pill";
 import { StatStrip } from "@/components/kit/stat-strip";
 import { OrganizationLicencePanel } from "@/components/licensing/organization-licence-panel";
 import { Topbar } from "@/components/nav/topbar";
+import { RecordTasks } from "@/components/tasks/record-tasks";
 import { RecordTimeline } from "@/components/timeline/record-timeline";
 import { requireUser } from "@/lib/auth";
 import {

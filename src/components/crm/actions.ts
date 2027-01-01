@@ -6,7 +6,7 @@ import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/lib/db";
-import { contacts, organizations, savedViews, tasks } from "@/lib/db/schema";
+import { contacts, organizations, savedViews } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
 import { contactDeleteImpact, deleteContacts } from "@/lib/crm/contacts-delete";
 import { CONTACT_LIST, readContactList } from "@/lib/crm/contacts-filters";
@@ -19,14 +19,11 @@ import { COMPANY_LIST, readCompanyList } from "@/lib/crm/organizations-filters";
 import { matchingCompanyIds } from "@/lib/crm/organizations-queries";
 import type { Score } from "@/lib/crm/score";
 import { readScores, refreshScores } from "@/lib/crm/score-refresh";
-import { subjectHref, type SubjectRef } from "@/lib/crm/subjects";
 import { cleanListQuery, counted, MAX_SELECTION } from "@/lib/crm/views";
 import { idArray, textArray } from "@/lib/crm/views-sql";
 import { COMPANY_KINDS, isTerm, LIFECYCLE_STAGES, normaliseTags } from "@/lib/crm/vocabulary";
-import { parseBusinessDateTime } from "@/lib/dates/business";
-import { dateField, formErrors, formValues, requiredText, type FormState } from "@/lib/forms";
+import { requiredText } from "@/lib/forms";
 import { isUuid } from "@/lib/ids";
-import { entityInWorkspace } from "@/lib/mcp/scope";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { isWorkspaceMember } from "@/lib/workspace/members";
 
@@ -202,28 +199,6 @@ export async function notDuplicates(entity: Listed, a: string, b: string): Promi
   await dismissPair(me, entity === "contacts" ? "contact" : "organization", a, b);
   revalidatePath(`${LIST[entity].path}/duplicates`);
   return {};
-}
-
-const taskSchema = z.object({ title: requiredText("Say what needs doing", 500), due: dateField });
-
-/** A task about a record, for the person adding it. */
-export async function addTask(subject: SubjectRef, _: FormState, formData: FormData): Promise<FormState> {
-  const me = await viewer();
-  const parsed = taskSchema.safeParse(formValues(formData));
-  if (!parsed.success) return formErrors(parsed.error);
-  if (!(await entityInWorkspace(subject.type, subject.id, me.id))) return { error: "That record no longer exists" };
-  await db.insert(tasks).values({
-    workspaceId: me.id,
-    title: parsed.data.title,
-    dueAt: parseBusinessDateTime(parsed.data.due),
-    subjectType: subject.type,
-    subjectId: subject.id,
-    createdBy: me.userId,
-    assignedTo: me.userId,
-  });
-  revalidatePath(subjectHref(subject));
-  revalidatePath("/tasks");
-  return null;
 }
 
 /** A contact's score worked out now, with the reasons. Saves it if it has moved. */
