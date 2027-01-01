@@ -27,7 +27,8 @@ import {
 import { cleanAddress } from "./addresses";
 import { recordEmailEvent } from "./events";
 import { isUs, matchMessage, strangers, type Match, type Us } from "./matching";
-import { htmlToText } from "./sanitize";
+import { ownWords } from "./message-view";
+import { htmlToText, snippetOf } from "./sanitize";
 import { loadDirectory, sendAnsweredBy, storeMessages, type NewMessage } from "./threads";
 
 // What happens to a batch of messages from a mailbox, however we came by them.
@@ -187,7 +188,8 @@ function toNewMessage(
     to: e.to,
     cc: e.cc,
     subject: e.subject,
-    snippet: e.preview,
+    // Microsoft's own preview runs on into the quoted message.
+    snippet: snippetOf(ownWords({ bodyHtml: details.html, bodyText: details.text }), 250) || e.preview,
     // Our own copy has no tracking in it. The one in Sent Items does.
     bodyText: send ? htmlToText(send.bodyHtml) : details.text,
     bodyHtml: send ? send.bodyHtml : details.html,

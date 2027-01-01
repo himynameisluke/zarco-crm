@@ -4,7 +4,7 @@ import { load, type CheerioAPI } from "cheerio";
 import { appUrl } from "@/lib/app-url";
 
 import { escapeHtml } from "./merge";
-import { sanitizeIncoming } from "./sanitize";
+import { htmlToText, sanitizeIncoming } from "./sanitize";
 
 // Getting a stored message ready to read.
 
@@ -110,6 +110,11 @@ function widen($: CheerioAPI, start: Element): Element {
     top = top.parent as Element;
   }
   return $(top).prev("hr")[0] ?? top;
+}
+
+/** What the author of an email wrote, as text, without the messages quoted under it. */
+export function ownWords(message: { bodyHtml: string | null; bodyText: string | null }): string {
+  return htmlToText(splitQuoted(message.bodyHtml ?? textToHtml(message.bodyText ?? "")).body);
 }
 
 export type ReadableMessage = { body: string; quoted: string | null; blockedImages: number };
