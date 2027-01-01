@@ -29,9 +29,34 @@ On a new project, add the first person in Authentication, Users. They sign in, n
 - Settings, History: the background jobs have run in the last few minutes. If not, check `CRON_SECRET`.
 - Settings, AI access: the address shown is yours.
 
+## 5. Connect the services
+
+An owner or admin does this in Settings, Connections, where each card lists its own steps. The CRM works without any of them; each one adds a part.
+
+| Service | What it adds | What you need |
+| --- | --- | --- |
+| Microsoft 365 | Your email and calendar in the CRM, open and click tracking, sequences, quotes sent by email | An administrator to register an app at entra.microsoft.com. Then each person connects their own mailbox |
+| Licensing portal | Licences, usage, alerts and invoices beside each customer | A key from the portal. Ask for one that can only read: the CRM never changes anything there |
+| Resend | Campaigns to mailing lists | A key with full access, and your domain verified in Resend. Then press "Set up reports" on the card |
+| Companies House | Company numbers, addresses and status | A free live API key from developer.company-information.service.gov.uk |
+
+Then, in Settings, Workspace, fill in the company's legal name and registered address. They go at the foot of campaigns and on quotes, and campaigns cannot be sent without them.
+
+Microsoft client secrets run out after two years at most. Put the date in somebody's tasks.
+
+Before you rely on email, connect one mailbox and try it with an address of your own: send, open, click, reply, and send one to an address that does not exist.
+
+## Background jobs
+
+Syncing mail, sending sequences and campaigns, copying licences and sending reminders all happen when something calls `/api/cron`, which should be every five minutes. `vercel.json` asks Vercel to do it.
+
+Vercel's free Hobby plan allows one run a day, and **refuses to deploy** with the schedule as it is. On that plan, take `crons` out of `vercel.json` and have another scheduler call the address every five minutes with the header `Authorization: Bearer <CRON_SECRET>`.
+
 ## Database changes
 
-`pnpm db:migrate` applies what is pending to the database in `DATABASE_URL`. Run it before deploying code that needs it.
+`pnpm db:migrate` applies what is pending to the database in `DATABASE_URL`. Run it **before** you merge code that needs it, because merging to `main` deploys.
+
+Migrations only add to what is there, so the version that is live keeps working while you do it.
 
 ## When something is wrong
 
