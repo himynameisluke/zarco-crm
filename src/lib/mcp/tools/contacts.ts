@@ -6,12 +6,11 @@ import { db } from "@/lib/db";
 import { activities, contacts, organizations } from "@/lib/db/schema";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
-import { entityInWorkspace } from "../scope";
+import { givenFields, NOTHING_TO_CHANGE, ownerIdInput, webAddress } from "../inputs";
+import { entityInWorkspace, memberReferenceError } from "../scope";
 
 function nullable(value: string | undefined | null): string | null {
-  if (!value) return null;
-  const trimmed = value.trim();
-  return trimmed.length ? trimmed : null;
+  return value?.trim() || null;
 }
 
 function fullName(c: { firstName: string | null; lastName: string | null }) {
@@ -157,8 +156,9 @@ export function registerContactTools(server: McpServer) {
         email: z.string().trim().email().optional(),
         phone: z.string().trim().max(60).optional(),
         title: z.string().trim().max(120).optional(),
-        linkedinUrl: z.string().trim().url().max(500).optional(),
+        linkedinUrl: webAddress.optional(),
         organizationId: z.string().uuid().optional(),
+        ownerId: ownerIdInput,
         notes: z.string().trim().max(5000).optional(),
       },
       annotations: { destructiveHint: false, idempotentHint: false },
@@ -175,6 +175,8 @@ export function registerContactTools(server: McpServer) {
           message: "organizationId does not exist in this workspace",
         });
       }
+      const ownerError = await memberReferenceError(workspaceId, input.ownerId, "ownerId");
+      if (ownerError) return textResult(ownerError);
 
       const [inserted] = await db
         .insert(contacts)
@@ -188,7 +190,7 @@ export function registerContactTools(server: McpServer) {
           linkedinUrl: nullable(input.linkedinUrl),
           organizationId: input.organizationId ?? null,
           notes: nullable(input.notes),
-          ownerId: userId,
+          ownerId: input.ownerId ?? userId,
         })
         .returning();
 
@@ -209,17 +211,18 @@ export function registerContactTools(server: McpServer) {
     "update_contact",
     {
       description:
-        "Update an existing contact. Pass only the fields you want to change. Returns the updated contact. Logs an audit activity.",
+        "Update an existing contact. Pass only the fields you want to change, and null to clear one. Passing none is an error. Returns the updated contact. Logs an audit activity.",
       inputSchema: {
         id: z.string().uuid(),
         firstName: z.string().trim().min(1).max(120).optional(),
-        lastName: z.string().trim().max(120).optional(),
-        email: z.string().trim().email().optional(),
-        phone: z.string().trim().max(60).optional(),
-        title: z.string().trim().max(120).optional(),
-        linkedinUrl: z.string().trim().url().max(500).optional(),
-        organizationId: z.string().uuid().optional(),
-        notes: z.string().trim().max(5000).optional(),
+        lastName: z.string().trim().max(120).nullable().optional(),
+        email: z.string().trim().email().nullable().optional(),
+        phone: z.string().trim().max(60).nullable().optional(),
+        title: z.string().trim().max(120).nullable().optional(),
+        linkedinUrl: webAddress.nullable().optional(),
+        organizationId: z.string().uuid().nullable().optional(),
+        ownerId: z.string().uuid().nullable().optional().describe("An id from list_team_members"),
+        notes: z.string().trim().max(5000).nullable().optional(),
       },
       annotations: { destructiveHint: false, idempotentHint: true },
     },
@@ -236,21 +239,16 @@ export function registerContactTools(server: McpServer) {
         });
       }
 
-      const updateValues: Record<string, unknown> = { updatedAt: new Date() };
-      if (patch.firstName !== undefined) updateValues.firstName = patch.firstName;
-      if (patch.lastName !== undefined) updateValues.lastName = nullable(patch.lastName);
-      if (patch.email !== undefined) updateValues.email = nullable(patch.email);
-      if (patch.phone !== undefined) updateValues.phone = nullable(patch.phone);
-      if (patch.title !== undefined) updateValues.title = nullable(patch.title);
-      if (patch.linkedinUrl !== undefined)
-        updateValues.linkedinUrl = nullable(patch.linkedinUrl);
-      if (patch.organizationId !== undefined)
-        updateValues.organizationId = patch.organizationId;
-      if (patch.notes !== undefined) updateValues.notes = nullable(patch.notes);
+      const ownerError = await memberReferenceError(workspaceId, patch.ownerId, "ownerId");
+      if (ownerError) return textResult(ownerError);
+
+      const changes = givenFields(patch);
+      const changedFields = Object.keys(changes);
+      if (changedFields.length === 0) return textResult(NOTHING_TO_CHANGE);
 
       const [updated] = await db
         .update(contacts)
-        .set(updateValues)
+        .set({ ...changes, updatedAt: new Date() })
         .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId)))
         .returning();
 
@@ -258,20 +256,13 @@ export function registerContactTools(server: McpServer) {
         return textResult({ error: "not_found", id });
       }
 
-      const changedFields = Object.keys(updateValues).filter(
-        (k) => k !== "updatedAt",
-      );
-
       await auditMcpWrite({
         workspaceId,
         type: "note",
         subjectType: "contact",
         subjectId: id,
         subject: `Updated contact ${fullName(updated)}`,
-        body:
-          changedFields.length > 0
-            ? `Changed: ${changedFields.join(", ")}`
-            : undefined,
+        body: `Changed: ${changedFields.join(", ")}`,
         userId,
       });
 

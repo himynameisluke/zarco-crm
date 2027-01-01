@@ -39,3 +39,9 @@ test("the units note names both fields so a tool description can embed it", () =
   expect(MONEY_UNITS_NOTE).toMatch(/valuePence/);
   expect(MONEY_UNITS_NOTE).toMatch(/value/);
 });
+
+test("keeps the pence on an exact amount", () => {
+  expect(formatMoney(123_456, "GBP", { exact: true })).toBe("£1,234.56");
+  expect(formatMoney(123_400, "GBP", { exact: true })).toBe("£1,234.00");
+  expect(formatMoney(15_000, "JPY", { exact: true })).toBe("¥15,000");
+});

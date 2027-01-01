@@ -11,6 +11,7 @@ import {
   projectTemplates,
   projects,
 } from "@/lib/db/schema";
+import { isWorkspaceMember } from "@/lib/workspace/members";
 
 type EntityType =
   | "contact"
@@ -63,4 +64,20 @@ export async function entityInWorkspace(
     .where(and(eq(table.id, id), eq(table.workspaceId, workspaceId)))
     .limit(1);
   return Boolean(row);
+}
+
+/**
+ * The same check the web actions make on an owner or assignee: without it a
+ * record could be given to somebody in another workspace. Returns the tools'
+ * usual invalid_reference answer, or null when there is nothing wrong.
+ */
+export async function memberReferenceError(
+  workspaceId: string,
+  userId: string | null | undefined,
+  field: string,
+): Promise<{ error: "invalid_reference"; message: string } | null> {
+  if (userId && !(await isWorkspaceMember(workspaceId, userId))) {
+    return { error: "invalid_reference", message: `${field} is not a member of this workspace` };
+  }
+  return null;
 }

@@ -1,12 +1,12 @@
 import { z } from "zod";
-import { and, asc, desc, eq, gte, inArray, isNotNull, lt } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lt, ne } from "drizzle-orm";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { db } from "@/lib/db";
 import { tasks } from "@/lib/db/schema";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
-import { entityInWorkspace } from "../scope";
+import { entityInWorkspace, memberReferenceError } from "../scope";
 import { OPEN_TASK_STATUSES, TASK_PRIORITIES, TASK_STATUSES } from "@/lib/projects/labels";
 import { UPDATE_TASK_INPUT, planTaskUpdate } from "./task-update";
 
@@ -29,6 +29,11 @@ export function registerTaskTools(server: McpServer) {
         priority: z.enum(TASK_PRIORITIES).default("normal"),
         subjectType: z.enum(SUBJECT_TYPES).optional(),
         subjectId: z.string().uuid().optional(),
+        assignedTo: z
+          .string()
+          .uuid()
+          .optional()
+          .describe("Who is to do it: an id from list_team_members. The connected person if left out."),
       },
       annotations: { destructiveHint: false, idempotentHint: false },
     },
@@ -52,6 +57,8 @@ export function registerTaskTools(server: McpServer) {
           message: `${input.subjectType} ${input.subjectId} does not exist in this workspace`,
         });
       }
+      const assigneeError = await memberReferenceError(workspaceId, input.assignedTo, "assignedTo");
+      if (assigneeError) return textResult(assigneeError);
 
       const [inserted] = await db
         .insert(tasks)
@@ -64,7 +71,7 @@ export function registerTaskTools(server: McpServer) {
           status: "todo",
           subjectType: input.subjectType ?? null,
           subjectId: input.subjectId ?? null,
-          assignedTo: userId,
+          assignedTo: input.assignedTo ?? userId,
           createdBy: userId,
         })
         .returning();
@@ -89,7 +96,7 @@ export function registerTaskTools(server: McpServer) {
     "complete_task",
     {
       description:
-        "Mark a task as done. Records completedAt timestamp. If the task is linked to an entity, logs a task_completed audit activity on that entity's timeline.",
+        "Mark a task as done. Records completedAt timestamp. If the task is linked to an entity, logs a task_completed audit activity on that entity's timeline. A task that is already done keeps the time it was first completed.",
       inputSchema: {
         id: z.string().uuid(),
       },
@@ -105,11 +112,15 @@ export function registerTaskTools(server: McpServer) {
           completedAt: new Date(),
           updatedAt: new Date(),
         })
-        .where(and(eq(tasks.id, id), eq(tasks.workspaceId, workspaceId)))
+        .where(and(eq(tasks.id, id), eq(tasks.workspaceId, workspaceId), ne(tasks.status, "done")))
         .returning();
 
       if (!updated) {
-        return textResult({ error: "not_found", id });
+        const [done] = await db
+          .select()
+          .from(tasks)
+          .where(and(eq(tasks.id, id), eq(tasks.workspaceId, workspaceId)));
+        return textResult(done ? { updated: done } : { error: "not_found", id });
       }
 
       if (updated.subjectType && updated.subjectId) {

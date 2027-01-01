@@ -1,44 +1,35 @@
+import "server-only";
 import { and, eq, gt, isNull } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { oauthAccessTokens } from "@/lib/db/schema";
-import { hashToken } from "@/lib/oauth/tokens";
+
+import { OAUTH_CONSTANTS } from "./config";
+import { hashToken } from "./tokens";
 
 export type VerifiedToken = {
   userId: string;
   clientId: string;
   scope: string;
-  workspaceId: string | null; // grant-bound workspace; null = legacy token (primary fallback)
+  /** The workspace it was allowed into. Null on tokens from before that was recorded. */
+  workspaceId: string | null;
   expiresAt: Date;
 };
 
-/**
- * Validates a Bearer token from an Authorization header.
- *
- * Returns the bound user + client if the token is live, otherwise null.
- * Side-effect: bumps last_used_at on hit. Token plaintext is never written
- * to logs or stored; only the SHA-256 hash is persisted.
- */
-export async function verifyBearerToken(
-  authorizationHeader: string | null,
-): Promise<VerifiedToken | null> {
-  if (!authorizationHeader) return null;
-
-  const match = authorizationHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match) return null;
-  const plaintext = match[1].trim();
-  if (!plaintext) return null;
-
-  const tokenHash = hashToken(plaintext);
-
-  const rows = await db
+/** Who an access token belongs to, or null if it does not work. Notes when it was last used. */
+export async function verifyAccessToken(token: string): Promise<VerifiedToken | null> {
+  const now = new Date();
+  const oldest = new Date(now.getTime() - OAUTH_CONSTANTS.ACCESS_MAX_AGE_SECONDS * 1000);
+  const [row] = await db
     .update(oauthAccessTokens)
-    .set({ lastUsedAt: new Date() })
+    .set({ lastUsedAt: now })
     .where(
       and(
-        eq(oauthAccessTokens.tokenHash, tokenHash),
+        eq(oauthAccessTokens.tokenHash, hashToken(token)),
+        eq(oauthAccessTokens.kind, "access"),
         isNull(oauthAccessTokens.revokedAt),
-        gt(oauthAccessTokens.expiresAt, new Date()),
+        gt(oauthAccessTokens.expiresAt, now),
+        gt(oauthAccessTokens.createdAt, oldest),
       ),
     )
     .returning({
@@ -48,7 +39,5 @@ export async function verifyBearerToken(
       workspaceId: oauthAccessTokens.workspaceId,
       expiresAt: oauthAccessTokens.expiresAt,
     });
-
-  if (rows.length === 0) return null;
-  return rows[0];
+  return row ?? null;
 }
