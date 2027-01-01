@@ -17,7 +17,8 @@ import { SyncNotice } from "@/components/licensing/sync-notice";
 import { UsageBar } from "@/components/licensing/usage-bar";
 import { Topbar } from "@/components/nav/topbar";
 import { businessDateString, daysUntil } from "@/lib/dates/business";
-import { balancePence } from "@/lib/finance/figures";
+import { formatTotals } from "@/lib/deals/totals";
+import { invoiceFigures } from "@/lib/finance/figures";
 import { formatAgo, formatDateShort, formatMoney } from "@/lib/format";
 import { idParam } from "@/lib/ids";
 import { getIntegration } from "@/lib/integrations/store";
@@ -61,8 +62,7 @@ export default async function LicencePage({ params }: Params) {
   const silent = new Set(silentDeployments(account.deployments, now));
   const trial = trialEnd(account);
   const full = account.products.find((p) => p.state !== "ok");
-  const owed = invoices.filter((i) => i.currency === "GBP").reduce((sum, i) => sum + balancePence(i), 0);
-  const overdue = invoices.filter((i) => i.status === "overdue" && i.currency === "GBP").reduce((sum, i) => sum + balancePence(i), 0);
+  const { owed, overdue } = invoiceFigures(invoices, now);
   const open = alerts.filter((a) => !a.acknowledgedAt);
   const ends = trial ?? account.renewsAt?.toISOString() ?? null;
   const portal = integration?.config.url;
@@ -135,9 +135,9 @@ export default async function LicencePage({ params }: Params) {
             },
             {
               label: "Owed",
-              value: formatMoney(owed),
-              hint: overdue ? `${formatMoney(overdue)} overdue` : owed ? "None of it late" : undefined,
-              tone: overdue ? "crit" : undefined,
+              value: formatTotals(owed.totals),
+              hint: overdue.count ? `${formatTotals(overdue.totals)} overdue` : owed.count ? "None of it late" : undefined,
+              tone: overdue.count ? "crit" : undefined,
             },
             { label: "Last seen", value: formatAgo(lastSeen(account)), hint: `${account.userCount} user${account.userCount === 1 ? "" : "s"}` },
           ]}

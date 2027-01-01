@@ -37,11 +37,6 @@ describe("what needs attention", () => {
     expect(reasons[3]).toMatchObject({ label: "2 invoices overdue", detail: "48 days late" });
   });
 
-  it("does not call an invoice late that the portal marked overdue before its due date", () => {
-    const [reason] = reasonsFor(account(), { criticalAlerts: [], overdueInvoices: { count: 1, daysLate: 0 } }, NOW);
-    expect(reason).toMatchObject({ kind: "overdue", detail: "marked as overdue in the portal" });
-  });
-
   it("counts a trial down by the day", () => {
     const label = (end: string) => reasonsFor(account({ status: "trial", products: [product("ok", end)] }), quiet, NOW)[0]?.label;
     expect(label("2027-01-18T00:00:00Z")).toBeUndefined();

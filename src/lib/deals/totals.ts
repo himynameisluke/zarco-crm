@@ -18,6 +18,16 @@ export function formatTotals(totals: Totals): string {
   return totals.length ? totals.map((t) => formatMoney(t.pence, t.currency)).join(" + ") : formatMoney(0);
 }
 
+/** To whole pounds, euros and so on, for figures where the pence are noise. */
+export const inWhole = (totals: Totals): Totals => totals.map((t) => ({ ...t, pence: Math.round(t.pence / 100) * 100 }));
+
+/** The part that is in pounds. */
+export const poundsOf = (totals: Totals): number => totals.find((t) => t.currency === "GBP")?.pence ?? 0;
+
+/** What is not in pounds, to go under the pounds: "€3,000, US$500". Empty when it is all in pounds. */
+export const otherCurrencies = (totals: Totals): string =>
+  totals.filter((t) => t.currency !== "GBP").map((t) => formatMoney(t.pence, t.currency)).join(", ");
+
 /** Pence as a money box takes it: "12500" or "12500.50". */
 export function moneyInput(pence: number | null): string {
   return pence === null ? "" : (pence / 100).toFixed(pence % 100 === 0 ? 0 : 2);
