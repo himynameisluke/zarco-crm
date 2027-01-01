@@ -7,7 +7,7 @@ import { activities, deals, organizations, quotes } from "@/lib/db/schema";
 import { formatDateShort, formatMoneyExact } from "@/lib/format";
 import { notify } from "@/lib/notifications/notify";
 
-import { documentHash, termsOf } from "./document";
+import { documentHash } from "./document";
 import { loadQuoteDocument } from "./queries";
 import { quoteStatus } from "./status";
 import { winDeal } from "./win-deal";
@@ -103,7 +103,6 @@ export async function decideQuote(
         decidedByName: decision.name || null,
         decidedByEmail: accepted ? decision.email : null,
         decisionEvidence: {
-          ...(termsOf(quote.decisionEvidence) ? { terms: termsOf(quote.decisionEvidence) as string } : {}),
           documentHash: hash,
           document: JSON.stringify(document),
           ip,

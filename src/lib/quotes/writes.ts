@@ -3,14 +3,13 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 
 import { audit } from "@/lib/audit";
 import { businessDateString } from "@/lib/dates/business";
-import { addDays } from "@/lib/dates/days";
+import { addDays } from "@/lib/dates/calendar";
 import { db } from "@/lib/db";
 import { activities, quoteLineItems, quotes } from "@/lib/db/schema";
 import { formatDateShort, formatMoneyExact } from "@/lib/format";
 import { formVersion, STALE_ERROR } from "@/lib/forms";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
 
-import { evidenceWithTerms, termsOf } from "./document";
 import { linesProblem, type QuoteLine, type QuoteValues } from "./input";
 import { nextQuoteNumber } from "./number";
 import { loadLines } from "./queries";
@@ -98,7 +97,7 @@ type Saved = { quote: Quote; lines: Array<typeof quoteLineItems.$inferSelect> };
 
 export async function createQuote(
   actor: Actor,
-  { lines, terms, taxRate, ...values }: QuoteValues,
+  { lines, taxRate, ...values }: QuoteValues,
 ): Promise<Saved | Refusal> {
   const problem = linesProblem(lines);
   if (problem) return { error: problem, field: "lines" };
@@ -112,7 +111,6 @@ export async function createQuote(
         ...totalColumns(lines, taxRate),
         workspaceId: actor.workspaceId,
         quoteNumber: await nextQuoteNumber(actor.workspaceId, tx),
-        decisionEvidence: evidenceWithTerms(terms),
         createdBy: actor.userId,
       })
       .returning();
@@ -127,7 +125,7 @@ export async function createQuote(
 export async function updateQuote(
   actor: Actor,
   id: string,
-  { lines, terms, taxRate, ...values }: Partial<QuoteValues>,
+  { lines, taxRate, ...values }: Partial<QuoteValues>,
   version?: string,
 ): Promise<Saved | Refusal> {
   return db.transaction(async (tx) => {
@@ -167,7 +165,6 @@ export async function updateQuote(
       .set({
         ...values,
         ...totalColumns(saved, taxRate ?? Number(before.taxRate)),
-        ...(terms === undefined ? {} : { decisionEvidence: evidenceWithTerms(terms) }),
         updatedAt: new Date(),
       })
       .where(eq(quotes.id, id))
@@ -398,7 +395,7 @@ export async function copyQuote(
         currency: source.currency,
         validUntil: (await quoteDefaults(source.workspaceId)).validUntil,
         notes: source.notes,
-        decisionEvidence: evidenceWithTerms(termsOf(source.decisionEvidence)),
+        terms: source.terms,
         revisionOfId: kind === "revision" ? source.id : null,
         createdBy: actor.userId,
       })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildQuoteDocument, decidedDocument, documentHash, evidenceWithTerms, termsOf } from "./document";
+import { buildQuoteDocument, decidedDocument, documentHash } from "./document";
 
 const parts = {
   quote: {
@@ -69,11 +69,8 @@ describe("documentHash", () => {
   });
 });
 
-describe("evidence", () => {
-  it("keeps the terms", () => {
-    expect(termsOf(evidenceWithTerms("30 days"))).toBe("30 days");
-    expect(evidenceWithTerms(null)).toBeNull();
-    expect(termsOf(null)).toBeNull();
-    expect(decidedDocument(evidenceWithTerms("30 days"))).toBeNull();
+describe("decidedDocument", () => {
+  it("is nothing until somebody has decided", () => {
+    expect(decidedDocument(null)).toBeNull();
   });
 });

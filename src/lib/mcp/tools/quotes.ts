@@ -15,7 +15,6 @@ import { requireMcpWorkspace, textResult } from "../context";
 import { businessDateString } from "@/lib/dates/business";
 import { formatMoneyExact } from "@/lib/format";
 import { dateField } from "@/lib/forms";
-import { termsOf } from "@/lib/quotes/document";
 import { MAX_DESCRIPTION, MAX_LINES, MAX_UNIT_PRICE_PENCE } from "@/lib/quotes/input";
 import { statusIs } from "@/lib/quotes/queries";
 import { quoteStatus, QUOTE_STATUSES } from "@/lib/quotes/status";
@@ -47,9 +46,9 @@ const validUntilSchema = z
   .refine((v) => dateField.safeParse(v).success, "That date does not exist")
   .refine((v) => v >= businessDateString(), "That day has passed");
 
-/** A quote for an assistant: its status as of today, and its terms rather than the record they are kept in. */
-function describeQuote({ decisionEvidence, ...quote }: Quote) {
-  return { ...quote, status: quoteStatus(quote), terms: termsOf(decisionEvidence) };
+/** A quote for an assistant: its status as of today, without the record of who decided it. */
+function describeQuote({ decisionEvidence: _, ...quote }: Quote) {
+  return { ...quote, status: quoteStatus(quote) };
 }
 
 const refused = ({ error, field }: Refusal) =>

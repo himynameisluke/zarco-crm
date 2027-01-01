@@ -104,15 +104,9 @@ export function documentHash(document: QuoteDocument): string {
   return createHash("sha256").update(canonical(document)).digest("hex");
 }
 
-// `quotes.decision_evidence` holds text by key. Before a decision it has only
-// the quote's terms, which have no column of their own. Recording a decision
-// adds who and what: the document as it was shown, its hash, the IP address
-// and the browser.
+// `quotes.decision_evidence` says who decided and what they saw: the document
+// as it was shown, its hash, the IP address and the browser.
 type Evidence = Record<string, string> | null;
-
-export const termsOf = (evidence: Evidence): string | null => evidence?.terms || null;
-
-export const evidenceWithTerms = (terms: string | null): Evidence => (terms ? { terms } : null);
 
 /** The document as the client saw it when they decided, or null if they have not. */
 export function decidedDocument(evidence: Evidence): QuoteDocument | null {

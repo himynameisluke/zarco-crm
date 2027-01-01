@@ -20,7 +20,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
   const id = idParam((await params).id);
   const found = await getQuote(workspace.id, id);
   if (!found) notFound();
-  const { quote, company, deal, contact, terms } = found;
+  const { quote, company, deal, contact } = found;
   // The client may have read it already, so its page says what can be done instead.
   if (quote.status !== "draft") redirect(`/quotes/${id}`);
   const lines = await loadLines(id);
@@ -51,7 +51,7 @@ export default async function EditQuotePage({ params }: { params: Promise<{ id: 
             vatPercent: percent > 0 ? String(percent) : null,
             validUntil: quote.validUntil,
             notes: quote.notes,
-            terms,
+            terms: quote.terms,
             lines: lines.map((line) => ({
               description: line.description,
               quantity: formatQuantity(line.quantity).replaceAll(",", ""),

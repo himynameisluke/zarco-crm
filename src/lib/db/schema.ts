@@ -801,6 +801,7 @@ export const quotes = pgTable(
     currency: text("currency").notNull().default("GBP"),
     validUntil: date("valid_until"),
     notes: text("notes"),
+    terms: text("terms"),
     publicToken: uuid("public_token").notNull().defaultRandom().unique(),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     viewedAt: timestamp("viewed_at", { withTimezone: true }),

@@ -2,7 +2,7 @@
 // starts with. Milestones and tasks name their phase, because the phases have
 // no ids until they are saved. No database here.
 
-import { addDays } from "@/lib/dates/days";
+import { addDays } from "@/lib/dates/calendar";
 
 export type TemplateItemKind = "phase" | "milestone" | "task";
 

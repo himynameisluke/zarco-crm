@@ -30,6 +30,7 @@ import { dealWeight, weightedPence } from "@/lib/deals/weights";
 import { formatDateShort, formatMoney } from "@/lib/format";
 import { idParam, isUuid } from "@/lib/ids";
 import { PROJECT_STATUS_LABELS } from "@/lib/projects/labels";
+import { quoteStatus } from "@/lib/quotes/status";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
@@ -49,12 +50,6 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 const QUOTE_TONES: Record<string, Tone> = { sent: "info", viewed: "petal", accepted: "ok", declined: "crit", expired: "warn" };
 
-/** An open quote past its last day has run out, whatever its stored status says. */
-function quoteState(quote: { status: string; validUntil: string | null }, today: string): string {
-  const open = quote.status === "sent" || quote.status === "viewed";
-  return open && quote.validUntil && quote.validUntil < today ? "expired" : quote.status;
-}
-
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export default async function DealPage({ params }: Props) {
@@ -72,7 +67,6 @@ export default async function DealPage({ params }: Props) {
   ]);
 
   const now = new Date();
-  const today = businessDateString(now);
   const lastTouchAt = lastTouch(deal.createdAt, deal.stageChangedAt, deal.lastActivityAt, links.lastActivityAt);
   const health = dealHealth({ ...deal, lastTouchAt }, now, settings.staleDealDays);
   const closed = isClosed(deal.stage);
@@ -326,7 +320,7 @@ export default async function DealPage({ params }: Props) {
               {links.quotes.length > 0 ? (
                 <ul className="divide-y divide-line-soft border-t border-line-soft">
                   {links.quotes.map((q) => {
-                    const state = quoteState(q, today);
+                    const state = quoteStatus(q);
                     return (
                       <li key={q.id} className="relative flex items-center gap-3 px-4 py-2.5 hover:bg-canvas">
                         <div className="min-w-0 flex-1">

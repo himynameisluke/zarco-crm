@@ -9,7 +9,7 @@ import { authUsers, contacts, deals, organizations, quoteLineItems, quotes, work
 import { displayNameFromEmail } from "@/lib/workspace/display-name";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
 
-import { buildQuoteDocument, decidedDocument, termsOf, type QuoteDocument } from "./document";
+import { buildQuoteDocument, decidedDocument, type QuoteDocument } from "./document";
 import type { QuoteFilters, QuoteSort } from "./list-params";
 import { quoteStatus, type QuoteStatus } from "./status";
 
@@ -176,7 +176,6 @@ export async function getQuote(workspaceId: string, id: string) {
   return {
     ...row,
     status: quoteStatus(row.quote),
-    terms: termsOf(row.quote.decisionEvidence),
     owner: row.ownerEmail ? displayNameFromEmail(row.ownerEmail) : null,
     revisions,
   };
@@ -213,7 +212,7 @@ export async function loadQuoteDocument(quoteId: string, reader: Reader = db): P
 
   const lines = await loadLines(quoteId, reader);
   return buildQuoteDocument({
-    quote: { ...row.quote, terms: termsOf(row.quote.decisionEvidence) },
+    quote: row.quote,
     lines,
     company: row.company,
     contact: row.contact?.id ? contactName(row.contact) : null,

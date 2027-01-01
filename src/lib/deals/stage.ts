@@ -22,7 +22,8 @@ type Deal = typeof deals.$inferSelect;
 type OtherColumns = Partial<
   Omit<typeof deals.$inferInsert, "id" | "workspaceId" | "stage" | "closeDate" | "expectedCloseDate" | "lostReason">
 >;
-type Actor = { userId: string; source?: "system" | "mcp" };
+/** `userId` is null when nobody in the CRM did it, such as a client accepting a quote. */
+type Actor = { userId: string | null; source?: "system" | "mcp" };
 
 export type StageResult =
   | { ok: true; deal: Deal; from: DealStage }
@@ -57,7 +58,7 @@ async function logMove(
 }
 
 /** Tells everybody else about a win. */
-async function announceWin(deal: Deal, userId: string) {
+async function announceWin(deal: Deal, userId: string | null) {
   await notify({
     workspaceId: deal.workspaceId,
     exceptUserId: userId,
@@ -86,65 +87,70 @@ export async function createDealRecord(
   return { ok: true, deal };
 }
 
+type ChangeStageArgs = Actor & {
+  workspaceId: string;
+  dealId: string;
+  from?: DealStage;
+  version?: string | null;
+  move: StageMove;
+  set?: OtherColumns;
+  /** Why, for the timeline, when it is not a reason lost. */
+  note?: string;
+};
+
 /**
  * Moves a deal to another stage. Pass `from`, the stage the person was looking
  * at, so that it does not undo a move somebody else has just made; or `version`
  * from an edit form. Moving a deal to the stage it is already at only saves
  * `set` and any close date or reason given.
  */
-export async function changeDealStage(
-  args: Actor & {
-    workspaceId: string;
-    dealId: string;
-    from?: DealStage;
-    version?: string | null;
-    move: StageMove;
-    set?: OtherColumns;
-    /** Why, for the timeline, when it is not a reason lost. */
-    note?: string;
-    /** Off when many deals are moved at once: nobody wants forty notifications. */
-    announce?: boolean;
-  },
-): Promise<StageResult> {
-  const { workspaceId, dealId, move } = args;
-  const mine = and(eq(deals.id, dealId), eq(deals.workspaceId, workspaceId));
-
-  const result = await db.transaction(async (tx): Promise<StageResult> => {
-    const [before] = await tx.select().from(deals).where(mine).for("update");
-    if (!before) return { ok: false, problem: "gone" };
-    const moving = before.stage !== move.to;
-    if (moving && args.from && args.from !== before.stage) {
-      return { ok: false, problem: "moved", stage: before.stage };
-    }
-
-    const now = new Date();
-    let values: Partial<typeof deals.$inferInsert> = { ...args.set, updatedAt: now };
-    if (moving) {
-      const plan = planStage(before, move, businessDateString(now));
-      if (plan.error !== undefined) return { ok: false, problem: "invalid", message: plan.error };
-      values = { ...values, ...plan.values, stageChangedAt: now, lastActivityAt: now };
-    } else {
-      const { closeDate, lostReason } = move;
-      if (isClosed(move.to) && closeDate && closeDate > businessDateString(now)) {
-        return { ok: false, problem: "invalid", message: "The day it closed cannot be in the future" };
-      }
-      // A closed deal always has the day it closed, or it drops out of every report.
-      if (closeDate !== undefined && (closeDate || !isClosed(move.to))) values.closeDate = closeDate;
-      if (lostReason !== undefined && move.to === "lost") values.lostReason = lostReason?.trim() || null;
-    }
-
-    const [deal] = await tx
-      .update(deals)
-      .set(values)
-      .where(and(mine, unchangedSince(deals.updatedAt, args.version)))
-      .returning();
-    if (!deal) return { ok: false, problem: "stale" };
-    if (moving) await logMove(tx, deal, before.stage, args);
-    return { ok: true, deal, from: before.stage };
-  });
-
-  if (result.ok && result.from !== "won" && result.deal.stage === "won" && args.announce !== false) {
+export async function changeDealStage({
+  announce = true,
+  ...args
+}: ChangeStageArgs & {
+  /** Off when many deals are moved at once: nobody wants forty notifications. */
+  announce?: boolean;
+}): Promise<StageResult> {
+  const result = await db.transaction((tx) => changeDealStageIn(tx, args));
+  if (announce && result.ok && result.from !== "won" && result.deal.stage === "won") {
     await announceWin(result.deal, args.userId);
   }
   return result;
+}
+
+/** The same, as part of something bigger. Tells nobody: the caller does, once it has all been saved. */
+export async function changeDealStageIn(tx: Tx, args: ChangeStageArgs): Promise<StageResult> {
+  const { workspaceId, dealId, move } = args;
+  const mine = and(eq(deals.id, dealId), eq(deals.workspaceId, workspaceId));
+  const [before] = await tx.select().from(deals).where(mine).for("update");
+  if (!before) return { ok: false, problem: "gone" };
+  const moving = before.stage !== move.to;
+  if (moving && args.from && args.from !== before.stage) {
+    return { ok: false, problem: "moved", stage: before.stage };
+  }
+
+  const now = new Date();
+  let values: Partial<typeof deals.$inferInsert> = { ...args.set, updatedAt: now };
+  if (moving) {
+    const plan = planStage(before, move, businessDateString(now));
+    if (plan.error !== undefined) return { ok: false, problem: "invalid", message: plan.error };
+    values = { ...values, ...plan.values, stageChangedAt: now, lastActivityAt: now };
+  } else {
+    const { closeDate, lostReason } = move;
+    if (isClosed(move.to) && closeDate && closeDate > businessDateString(now)) {
+      return { ok: false, problem: "invalid", message: "The day it closed cannot be in the future" };
+    }
+    // A closed deal always has the day it closed, or it drops out of every report.
+    if (closeDate !== undefined && (closeDate || !isClosed(move.to))) values.closeDate = closeDate;
+    if (lostReason !== undefined && move.to === "lost") values.lostReason = lostReason?.trim() || null;
+  }
+
+  const [deal] = await tx
+    .update(deals)
+    .set(values)
+    .where(and(mine, unchangedSince(deals.updatedAt, args.version)))
+    .returning();
+  if (!deal) return { ok: false, problem: "stale" };
+  if (moving) await logMove(tx, deal, before.stage, args);
+  return { ok: true, deal, from: before.stage };
 }

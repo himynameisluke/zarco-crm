@@ -1,4 +1,4 @@
-import { addDays } from "@/lib/dates/days";
+import { addDays } from "@/lib/dates/calendar";
 
 // Where everything goes on the timeline, in whole days from its left edge. No
 // database and no pixels here.
