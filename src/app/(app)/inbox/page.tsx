@@ -1,265 +1,185 @@
-import { and, desc, eq } from "drizzle-orm";
-import { Inbox, Plus } from "lucide-react";
+import { after } from "next/server";
+import type { Metadata } from "next";
+import Link from "next/link";
+import { Mail, PenLine, Search } from "lucide-react";
 
-import { db } from "@/lib/db";
-import {
-  contacts,
-  deals,
-  inboxItems,
-  organizations,
-  projects,
-} from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
-import { Topbar } from "@/components/nav/topbar";
+import { ComposeButton } from "@/components/email/compose-button";
 import { EmptyState } from "@/components/empty-state";
-import { InboxItemRow } from "@/components/inbox/triage-form";
-import { seedSampleInboxItem } from "./actions";
-import { formatMoney } from "@/lib/format";
+import { FilterBar } from "@/components/inbox/filter-bar";
+import { inboxTabs } from "@/components/inbox/inbox-tabs";
+import { ListKeys } from "@/components/inbox/list-keys";
+import { SyncWatcher } from "@/components/inbox/sync-watcher";
+import { RowArchiveButton } from "@/components/inbox/thread-actions";
+import { ThreadLink } from "@/components/inbox/thread-row";
+import { Page } from "@/components/kit/page";
+import { Pagination } from "@/components/kit/pagination";
+import { Topbar } from "@/components/nav/topbar";
+import { SyncNowButton } from "@/components/settings/integrations/microsoft-mailbox-controls";
+import { filterQuery, readFilters, type InboxFilters } from "@/lib/email/filters";
+import { inboxCounts, listThreads, PAGE_SIZE } from "@/lib/email/inbox";
+import { listMailboxes, syncStamp, type MailboxSummary } from "@/lib/email/mailboxes";
+import { STALE_MINUTES, syncMailboxes } from "@/lib/email/sync";
+import { formatAgo } from "@/lib/format";
+import { oneParam } from "@/lib/ids";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
 
-function contactName(c: { firstName: string | null; lastName: string | null; email: string | null }) {
-  const name = [c.firstName, c.lastName].filter(Boolean).join(" ");
-  return name || c.email || "Unnamed";
-}
+export const metadata: Metadata = { title: "Inbox" };
+/** Long enough for the sync that starts once the page has been sent. */
+export const maxDuration = 60;
 
-export default async function InboxPage() {
-  await requireUser();
+type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
+
+export default async function InboxPage({ searchParams }: Props) {
   const workspace = await requireCurrentWorkspace();
+  const params = await searchParams;
+  const boxes = await listMailboxes(workspace.id);
+  const mine = boxes.find((b) => b.userId === workspace.userId);
+  const filters = readFilters(
+    Object.fromEntries(Object.entries(params).map(([key, value]) => [key, oneParam(value)])),
+    Boolean(mine),
+  );
+  const [{ threads, total }, counts, stamp, members] = await Promise.all([
+    listThreads(workspace.id, workspace.userId, filters),
+    inboxCounts(workspace.id, workspace.userId),
+    syncStamp(workspace.id),
+    getWorkspaceMembers(workspace.id),
+  ]);
 
-  const [pending, processed, contactRows, orgRows, dealRows, projectRows] =
-    await Promise.all([
-      db
-        .select()
-        .from(inboxItems)
-        .where(
-          and(
-            eq(inboxItems.workspaceId, workspace.id),
-            eq(inboxItems.status, "pending"),
-          ),
-        )
-        .orderBy(desc(inboxItems.receivedAt))
-        .limit(100),
-      db
-        .select()
-        .from(inboxItems)
-        .where(
-          and(
-            eq(inboxItems.workspaceId, workspace.id),
-            eq(inboxItems.status, "processed"),
-          ),
-        )
-        .orderBy(desc(inboxItems.processedAt))
-        .limit(10),
-      db
-        .select({
-          id: contacts.id,
-          firstName: contacts.firstName,
-          lastName: contacts.lastName,
-          email: contacts.email,
-        })
-        .from(contacts)
-        .where(eq(contacts.workspaceId, workspace.id))
-        .orderBy(desc(contacts.updatedAt))
-        .limit(200),
-      db
-        .select({ id: organizations.id, name: organizations.name })
-        .from(organizations)
-        .where(eq(organizations.workspaceId, workspace.id))
-        .orderBy(desc(organizations.updatedAt))
-        .limit(200),
-      db
-        .select({
-          id: deals.id,
-          name: deals.name,
-          stage: deals.stage,
-          valuePence: deals.valuePence,
-          currency: deals.currency,
-        })
-        .from(deals)
-        .where(eq(deals.workspaceId, workspace.id))
-        .orderBy(desc(deals.updatedAt))
-        .limit(200),
-      db
-        .select({ id: projects.id, name: projects.name })
-        .from(projects)
-        .where(eq(projects.workspaceId, workspace.id))
-        .orderBy(desc(projects.updatedAt))
-        .limit(200),
-    ]);
+  const staleBefore = new Date(Date.now() - STALE_MINUTES * 60_000);
+  const isStale = boxes.some((b) => b.status === "active" && (!b.lastSyncedAt || b.lastSyncedAt < staleBefore));
+  if (isStale) after(() => syncMailboxes({ workspaceId: workspace.id, staleBefore }, Date.now() + 50_000));
 
-  const contactOptions = contactRows.map((c) => ({
-    id: c.id,
-    label: contactName(c),
-    subtitle: c.email ?? undefined,
-  }));
-  const organizationOptions = orgRows.map((o) => ({
-    id: o.id,
-    label: o.name,
-  }));
-  const dealOptions = dealRows.map((d) => ({
-    id: d.id,
-    label: d.name,
-    subtitle: `${d.stage} · ${formatMoney(d.valuePence, d.currency)}`,
-  }));
-  const projectOptions = projectRows.map((p) => ({
-    id: p.id,
-    label: p.name,
-  }));
+  const nameOf = (userId: string) =>
+    userId === workspace.userId ? "You" : (members.find((m) => m.id === userId)?.name ?? "A former colleague");
 
   return (
     <>
       <Topbar
-        crumbs={[{ icon: Inbox, label: "Inbox" }]}
+        crumbs={[{ label: "Inbox" }]}
+        tabs={inboxTabs("email", counts)}
         actions={
-          <form action={seedSampleInboxItem}>
-            <button type="submit" className="btn">
-              <Plus size={13} />
-              Add sample
-            </button>
-          </form>
+          <>
+            {mine?.status === "active" ? <SyncNowButton /> : null}
+            <ComposeButton className="btn btn-primary">
+              <PenLine size={15} aria-hidden />
+              Write email
+            </ComposeButton>
+          </>
         }
       />
-
-      <main className="screen flex flex-1 flex-col" style={{ minWidth: 0 }}>
-        <div
-          style={{
-            padding: "10px 16px",
-            borderBottom: "1px solid var(--line)",
-            fontSize: 12,
-            color: "var(--ink-3)",
-            display: "flex",
-            alignItems: "center",
-            gap: 14,
-          }}
-        >
-          <span>
-            <span className="t-mono" style={{ color: "var(--ink-2)" }}>
-              {pending.length}
-            </span>{" "}
-            pending · {processed.length} recently processed
-          </span>
-          <div style={{ flex: 1 }} />
-          <span
-            className="t-mono"
-            style={{ fontSize: 10.5, color: "var(--ink-4)" }}
-          >
-            Outlook sync ships in a separate phase
-          </span>
-        </div>
-
-        <div style={{ flex: 1, overflowY: "auto" }}>
-          {pending.length === 0 && processed.length === 0 ? (
-            <div style={{ padding: 32 }}>
-              <EmptyState
-                icon={Inbox}
-                title="Inbox is empty"
-                description="Granola transcripts, Outlook emails, and Resend bounce events will land here for triage. Hit Add sample to see the triage flow with a fake transcript."
-              />
+      <Page>
+        {isStale ? <SyncWatcher stamp={stamp} /> : null}
+        <MailboxNotice mine={mine} />
+        <FilterBar filters={filters} hasMailbox={Boolean(mine)} />
+        {threads.length === 0 ? (
+          <div className="card">
+            <NothingHere filters={filters} boxes={boxes} total={total} />
+          </div>
+        ) : (
+          <>
+            <ul className="card divide-y divide-line-soft overflow-hidden">
+              {threads.map((t) => (
+                <li key={t.id} className="group flex hover:bg-canvas focus-within:bg-link-soft">
+                  <ThreadLink
+                    thread={t}
+                    href={`/inbox/${t.id}${filterQuery(filters)}`}
+                    mailboxOf={filters.who === "everyone" ? nameOf(t.mailboxUserId) : undefined}
+                  />
+                  <RowArchiveButton threadId={t.id} archived={Boolean(t.archivedAt)} who={t.who} />
+                </li>
+              ))}
+            </ul>
+            <Pagination
+              page={filters.page}
+              pageSize={PAGE_SIZE}
+              total={total}
+              hrefFor={(page) => filterQuery(filters, { page })}
+              noun={total === 1 ? "conversation" : "conversations"}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-[12.5px] text-ink-4">
+              <ListKeys />
+              {mine?.lastSyncedAt ? <p>Your mailbox was last synced {formatAgo(mine.lastSyncedAt)}</p> : null}
             </div>
-          ) : (
-            <>
-              {pending.length > 0 ? (
-                <section>
-                  <div
-                    style={{
-                      padding: "12px 16px 6px",
-                      display: "flex",
-                      alignItems: "baseline",
-                      gap: 8,
-                    }}
-                  >
-                    <span className="t-eyebrow" style={{ fontSize: 10 }}>
-                      Pending
-                    </span>
-                    <span
-                      className="t-mono"
-                      style={{ fontSize: 10.5, color: "var(--ink-4)" }}
-                    >
-                      {pending.length}
-                    </span>
-                  </div>
-                  <ul
-                    style={{ listStyle: "none", margin: 0, padding: 0 }}
-                  >
-                    {pending.map((item) => (
-                      <InboxItemRow
-                        key={item.id}
-                        item={item}
-                        contactOptions={contactOptions}
-                        organizationOptions={organizationOptions}
-                        dealOptions={dealOptions}
-                        projectOptions={projectOptions}
-                      />
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
-
-              {processed.length > 0 ? (
-                <section style={{ marginTop: 20 }}>
-                  <div
-                    style={{
-                      padding: "12px 16px 6px",
-                      display: "flex",
-                      alignItems: "baseline",
-                      gap: 8,
-                    }}
-                  >
-                    <span className="t-eyebrow" style={{ fontSize: 10 }}>
-                      Recently processed
-                    </span>
-                    <span
-                      className="t-mono"
-                      style={{ fontSize: 10.5, color: "var(--ink-4)" }}
-                    >
-                      {processed.length}
-                    </span>
-                  </div>
-                  <ul
-                    style={{ listStyle: "none", margin: 0, padding: 0 }}
-                  >
-                    {processed.map((item) => (
-                      <li
-                        key={item.id}
-                        style={{
-                          padding: "10px 16px",
-                          borderBottom: "1px solid var(--line)",
-                          opacity: 0.65,
-                          display: "flex",
-                          gap: 10,
-                          alignItems: "baseline",
-                        }}
-                      >
-                        <span
-                          style={{
-                            fontSize: 12.5,
-                            color: "var(--ink-2)",
-                            flex: 1,
-                          }}
-                        >
-                          {item.title}
-                        </span>
-                        <span
-                          className="t-mono"
-                          style={{ fontSize: 10, color: "var(--ink-4)" }}
-                        >
-                          {item.type} · {item.source} · processed{" "}
-                          {item.processedAt
-                            ? new Date(item.processedAt).toLocaleDateString(
-                                "en-GB",
-                                { day: "numeric", month: "short" },
-                              )
-                            : ""}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
-            </>
-          )}
-        </div>
-      </main>
+          </>
+        )}
+      </Page>
     </>
   );
 }
+
+/** Says so when this person's own mail is not coming in. */
+function MailboxNotice({ mine }: { mine: MailboxSummary | undefined }) {
+  const message = !mine
+    ? "Connect your mailbox to see your own email with customers here, and to send from the CRM."
+    : mine.status === "needs_reconnect"
+      ? "Microsoft has signed the CRM out of your mailbox, so new email is not coming in."
+      : mine.status === "paused"
+        ? "Your mailbox is paused, so new email is not coming in."
+        : (mine.lastError ?? null);
+  if (!message) return null;
+  return (
+    <p className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-warn-bg px-4 py-2.5 text-[13.5px] text-warn-text">
+      {message}
+      <Link className="link" href="/settings/integrations#microsoft">
+        {!mine ? "Connect it" : mine.status === "needs_reconnect" ? "Reconnect" : "Open its settings"}
+      </Link>
+    </p>
+  );
+}
+
+function NothingHere({ filters, boxes, total }: { filters: InboxFilters; boxes: MailboxSummary[]; total: number }) {
+  if (total > 0) {
+    return (
+      <EmptyState
+        icon={Mail}
+        title="There is no such page"
+        action={<Link className="btn" href={filterQuery(filters, { page: 1 })}>Go to the first page</Link>}
+      />
+    );
+  }
+  if (filters.q || filters.show) {
+    return (
+      <EmptyState
+        icon={Search}
+        title={filters.q ? `Nothing matches “${filters.q}”` : EMPTY[filters.show ?? "unread"]}
+        description={filters.q ? "The search looks at subjects, names, addresses and the text of each email." : undefined}
+        action={<Link className="btn" href={filterQuery({ ...filters, q: "", show: null, page: 1 })}>Show all email</Link>}
+      />
+    );
+  }
+  if (boxes.length === 0) {
+    return (
+      <EmptyState
+        icon={Mail}
+        title="No mailbox is connected yet"
+        description="Connect your Microsoft 365 mailbox and your email with contacts and companies shows here, beside their deals. Private email is never copied."
+        action={<Link className="btn" href="/settings/integrations#microsoft">Connect your mailbox</Link>}
+      />
+    );
+  }
+  if (boxes.some((b) => b.status === "active" && !b.lastSyncedAt)) {
+    return (
+      <EmptyState
+        icon={Mail}
+        title="Fetching the last 90 days"
+        description="The first time takes a few minutes. This page fills in by itself."
+      />
+    );
+  }
+  return (
+    <EmptyState
+      icon={Mail}
+      title="No email with your contacts yet"
+      description="Only email with people and companies in the CRM is kept here. Others you write to are under Suggested people."
+      action={<Link className="btn" href="/inbox/people">See suggested people</Link>}
+    />
+  );
+}
+
+const EMPTY = {
+  unread: "You have read everything",
+  ours: "Nobody is waiting for a reply",
+  theirs: "You are not waiting for anyone",
+  archived: "Nothing is archived",
+};

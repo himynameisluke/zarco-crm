@@ -20,6 +20,7 @@ export type GraphMessage = {
   toRecipients?: Recipient[];
   ccRecipients?: Recipient[];
   bccRecipients?: Recipient[];
+  replyTo?: Recipient[];
   receivedDateTime?: string;
   sentDateTime?: string;
   isRead?: boolean;

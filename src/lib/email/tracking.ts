@@ -30,7 +30,14 @@ export function trackLinks(html: string, token: string): string {
 }
 
 const MACHINE =
-  /bot|crawl|spider|scanner|preview|prefetch|barracuda|proofpoint|mimecast|symantec|trendmicro|forcepoint|fireeye|cloudmark|urldefense|safelinks|ms-office|python-requests|curl|wget|go-http-client|headless|okhttp|java\//i;
+  /bot|crawl|spider|scanner|preview|prefetch|barracuda|proofpoint|mimecast|symantec|trendmicro|forcepoint|fireeye|cloudmark|urldefense|safelinks|python-requests|curl|wget|go-http-client|headless|okhttp|java\//i;
+
+/**
+ * How Outlook for Windows names itself when it loads the pictures in an email
+ * somebody has open. Office also asks for a link by this name, to look at it
+ * before it hands it to the browser, so there it is not a person.
+ */
+const OFFICE = /ms-office/i;
 
 /**
  * True when an open or click was probably a security scanner and not a person:
@@ -41,7 +48,9 @@ export function looksAutomated(
   userAgent: string | null,
   sentAt: Date | null,
   now: Date = new Date(),
+  what: "open" | "click" = "click",
 ): boolean {
   if (!userAgent || MACHINE.test(userAgent)) return true;
+  if (what === "click" && OFFICE.test(userAgent)) return true;
   return sentAt !== null && now.getTime() - sentAt.getTime() < 5_000;
 }

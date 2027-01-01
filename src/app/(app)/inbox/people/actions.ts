@@ -18,7 +18,7 @@ const idList = z.array(z.uuid()).min(1).max(200);
 const refresh = () => revalidatePath("/inbox", "layout");
 
 /** Looks for the earlier mail of new contacts once the page has gone back, as it can take a while. */
-function fetchPastMail(workspaceId: string, contactIds: string[]) {
+function fetchPastMailLater(workspaceId: string, contactIds: string[]) {
   after(async () => {
     const deadline = Date.now() + 45_000;
     for (const id of contactIds) {
@@ -60,7 +60,7 @@ export async function addSuggestion(suggestionId: string, _: FormState, formData
     { workspaceId: workspace.id, userId: workspace.userId },
     { email, firstName, lastName: lastName ?? null, company },
   );
-  if (formData.get("pastMail") === "on") fetchPastMail(workspace.id, [contactId]);
+  if (formData.get("pastMail") === "on") fetchPastMailLater(workspace.id, [contactId]);
   refresh();
   return null;
 }
@@ -81,7 +81,7 @@ export async function addSuggestions(ids: string[]): Promise<{ error?: string; a
       ),
     );
   const contactIds = await addPeopleAsGuessed({ workspaceId: workspace.id, userId: workspace.userId }, people);
-  fetchPastMail(workspace.id, contactIds);
+  fetchPastMailLater(workspace.id, contactIds);
   refresh();
   return { added: contactIds.length };
 }
@@ -93,4 +93,13 @@ export async function ignoreSuggestions(ids: string[], ignored: boolean): Promis
   await setIgnored(workspace.id, parsed.data, ignored);
   refresh();
   return {};
+}
+
+/** Looks for a contact's earlier mail while somebody waits. */
+export async function fetchPastMail(contactId: string): Promise<{ found: number } | { error: string }> {
+  const workspace = await requireCurrentWorkspace();
+  if (!z.uuid().safeParse(contactId).success) return { error: "That contact no longer exists." };
+  const result = await findPastMail(workspace.id, contactId, Date.now() + 45_000);
+  if ("found" in result && result.found > 0) revalidatePath("/", "layout");
+  return result;
 }

@@ -28,6 +28,8 @@ const syncState = z.object({
   /** Meetings that ended before this are in the timeline already. */
   calendarLoggedTo: z.iso.datetime().optional().catch(undefined),
   upcoming: z.array(meeting).catch([]).default([]),
+  /** Conversations somebody took out of the CRM, by Microsoft's id. They stay out. */
+  removed: z.array(z.string()).catch([]).default([]),
   /** Held by whichever run is syncing the mailbox, so that no two do it at once. */
   lockedUntil: z.iso.datetime().optional().catch(undefined),
   /** Microsoft asked us to leave the mailbox alone until then. */
@@ -38,5 +40,5 @@ export type Folder = "inbox" | "sentitems";
 
 export function readSyncState(stored: unknown): SyncState {
   const parsed = syncState.safeParse(stored ?? {});
-  return parsed.success ? parsed.data : { upcoming: [] };
+  return parsed.success ? parsed.data : { upcoming: [], removed: [] };
 }

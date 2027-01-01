@@ -15,6 +15,7 @@ import {
   type EmailAddress,
 } from "@/lib/db/schema";
 import { GraphClient } from "@/lib/microsoft/graph";
+import type { GraphMessage } from "@/lib/microsoft/message";
 import { displayNameFromEmail } from "@/lib/workspace/members";
 
 import { cleanAddress } from "./addresses";
@@ -149,6 +150,16 @@ async function inMailbox(mailboxId: string, message: typeof emailMessages.$infer
     })
     .catch(() => null);
   return found?.value[0]?.id ?? null;
+}
+
+/** Where a sender asked for answers to go, if not to the address they wrote from. We do not keep it, so ask Microsoft. */
+export async function replyToOf(message: typeof emailMessages.$inferSelect): Promise<EmailAddress[]> {
+  const found = await new GraphClient(message.mailboxId, Date.now() + 5_000)
+    .get<GraphMessage>(`/me/messages/${encodeURIComponent(message.providerMessageId)}`, { query: { $select: "replyTo" } })
+    .catch(() => null);
+  return (found?.replyTo ?? []).flatMap(({ emailAddress: a }) =>
+    a?.address ? [{ email: cleanAddress(a.address), name: a.name ?? null }] : [],
+  );
 }
 
 export async function sendMessage(who: Who, message: OutgoingMessage, confirmed: boolean): Promise<SendOutcome> {

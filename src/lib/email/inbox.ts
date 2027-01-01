@@ -55,6 +55,7 @@ function matching(workspaceId: string, userId: string, { who, show, q }: InboxFi
           contains(emailThreads.subject, q),
           contains(sql`concat_ws(' ', ${contacts.firstName}, ${contacts.lastName}, ${contacts.email})`, q),
           contains(organizations.name, q),
+          contains(deals.name, q),
           sql`exists (select 1 from ${emailMessages} where ${emailMessages.threadId} = ${emailThreads.id}
             and (${contains(emailMessages.bodyText, q)}
               or ${contains(sql`concat_ws(' ', ${emailMessages.fromName}, ${emailMessages.fromEmail})`, q)}
@@ -102,9 +103,9 @@ const withJoins = () =>
 type Row = Awaited<ReturnType<typeof withJoins>>[number];
 export type ThreadRow = ReturnType<typeof toThreadRow>;
 
-const toThreadRow = ({ firstName, lastName, contactEmail, ...row }: Row) => ({
+const toThreadRow = ({ firstName, lastName, ...row }: Row) => ({
   ...row,
-  who: row.contactId ? contactName({ firstName, lastName, email: contactEmail }) : (row.otherPerson ?? "Unknown"),
+  who: row.contactId ? contactName({ firstName, lastName, email: row.contactEmail }) : (row.otherPerson ?? "Unknown"),
 });
 
 /** One page of the inbox, newest first. */
@@ -122,6 +123,7 @@ export async function listThreads(workspaceId: string, userId: string, filters: 
       .innerJoin(mailboxes, eq(mailboxes.id, emailThreads.mailboxId))
       .leftJoin(contacts, eq(contacts.id, emailThreads.contactId))
       .leftJoin(organizations, eq(organizations.id, emailThreads.organizationId))
+      .leftJoin(deals, eq(deals.id, emailThreads.dealId))
       .where(where),
   ]);
   return { threads: rows.map(toThreadRow), total: total.n };
@@ -304,4 +306,13 @@ export async function inboxCounts(workspaceId: string, userId: string) {
       .where(and(eq(inboxItems.workspaceId, workspaceId), eq(inboxItems.status, "pending"))),
   ]);
   return { email: email.n, people: people.n, triage: triage.n };
+}
+
+/** One message, if it is in this workspace. */
+export async function getMessage(workspaceId: string, messageId: string) {
+  const [message] = await db
+    .select()
+    .from(emailMessages)
+    .where(and(eq(emailMessages.id, messageId), eq(emailMessages.workspaceId, workspaceId)));
+  return message ?? null;
 }

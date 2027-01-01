@@ -29,6 +29,7 @@ import { recordEmailEvent } from "./events";
 import { isUs, matchMessage, strangers, type Match, type Us } from "./matching";
 import { ownWords } from "./message-view";
 import { htmlToText, snippetOf } from "./sanitize";
+import { readSyncState } from "./sync-state";
 import { loadDirectory, sendAnsweredBy, storeMessages, type NewMessage } from "./threads";
 
 // What happens to a batch of messages from a mailbox, however we came by them.
@@ -91,7 +92,8 @@ export async function ingest(
   envelopes: Envelope[],
   us: Us,
 ): Promise<{ stored: number; strangers: Stranger[] }> {
-  const fresh = await withoutKnown(mailbox.id, envelopes);
+  const removed = new Set(readSyncState(mailbox.syncState).removed);
+  const fresh = (await withoutKnown(mailbox.id, envelopes)).filter((e) => !removed.has(e.conversationId));
   if (fresh.length === 0) return { stored: 0, strangers: [] };
 
   const bounces = fresh.filter(looksLikeBounce);
