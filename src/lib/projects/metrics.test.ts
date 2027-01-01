@@ -131,3 +131,16 @@ test("the month is the UK's", () => {
   expect(computeProjectMetrics([project], [], [], NOW).completedThisMonth).toBe(0);
   expect(computeProjectMetrics([project], [], [], new Date("2026-08-02T12:00:00Z")).completedThisMonth).toBe(1);
 });
+
+test("what was left open on a finished project is nobody's work any more", () => {
+  const tasks = [
+    { status: "todo" as const, dueAt: past(1), projectFinished: true },
+    { status: "todo" as const, dueAt: future(3), projectFinished: true },
+    { status: "todo" as const, dueAt: past(1), projectFinished: false },
+  ];
+  const risks = [
+    { kind: "blocker" as const, status: "open" as const, projectFinished: true },
+    { kind: "blocker" as const, status: "open" as const, projectFinished: false },
+  ];
+  expect(computeProjectMetrics([], tasks, risks, NOW)).toMatchObject({ overdueTasks: 1, dueThisWeek: 0, blocked: 1 });
+});
