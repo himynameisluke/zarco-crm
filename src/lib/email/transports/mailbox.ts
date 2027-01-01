@@ -15,6 +15,7 @@ import { GraphClient, GraphError } from "@/lib/microsoft/graph";
 import type { GraphMessage } from "@/lib/microsoft/message";
 import { TokenError } from "@/lib/microsoft/oauth";
 import { MailboxUnavailable } from "@/lib/microsoft/tokens";
+import { ofRealWorkspace } from "@/lib/workspace/real";
 
 type Mailbox = typeof mailboxes.$inferSelect;
 
@@ -45,6 +46,7 @@ export async function getMailboxTransport(workspaceId: string, mailboxId: string
       and(
         eq(mailboxes.id, mailboxId),
         eq(mailboxes.workspaceId, workspaceId),
+        ofRealWorkspace(mailboxes.workspaceId),
         inArray(mailboxes.status, ["active", "paused"]),
       ),
     );

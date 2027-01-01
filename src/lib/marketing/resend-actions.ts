@@ -10,7 +10,7 @@ import { sendEmail } from "@/lib/email/outbound";
 import { getResendTransport } from "@/lib/email/transports/resend";
 import { formErrors, formValues, requiredText, textField, type FormState } from "@/lib/forms";
 import { deleteIntegration } from "@/lib/integrations/store";
-import { requireWorkspaceAdmin, type CurrentWorkspace } from "@/lib/workspace/current";
+import { requireRealWorkspaceAdmin, requireWorkspaceAdmin, type CurrentWorkspace } from "@/lib/workspace/current";
 
 import { createWebhook, listDomains } from "./resend-api";
 import { getResendConnection, getResendSender, refreshDomains, saveResendConnection, webhookUrl } from "./resend-settings";
@@ -35,7 +35,7 @@ const record = (workspace: CurrentWorkspace, action: string, summary: string) =>
 
 /** Saves the key and the sender. Tries the key first, so a wrong one is never kept. */
 export async function saveResend(_: FormState, formData: FormData): Promise<FormState> {
-  const workspace = await requireWorkspaceAdmin();
+  const workspace = await requireRealWorkspaceAdmin();
   if (!hasEncryptionKey()) return { error: "APP_ENCRYPTION_KEY is not set on the server, so a key cannot be kept safely." };
   const parsed = resendSchema.safeParse(formValues(formData));
   if (!parsed.success) return formErrors(parsed.error);
@@ -65,7 +65,7 @@ export async function saveResend(_: FormState, formData: FormData): Promise<Form
 
 /** Tells Resend where to report deliveries and bounces, and keeps the secret it answers with. */
 export async function setUpWebhook(): Promise<Done> {
-  const workspace = await requireWorkspaceAdmin();
+  const workspace = await requireRealWorkspaceAdmin();
   const sender = await getResendSender(workspace.id);
   if (!sender) return { error: "Save the API key first" };
   const created = await createWebhook(sender.apiKey, webhookUrl(workspace.id));

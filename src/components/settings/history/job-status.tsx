@@ -3,12 +3,16 @@ import { Pill } from "@/components/kit/pill";
 import { db } from "@/lib/db";
 import { jobRuns } from "@/lib/db/schema";
 import { formatAgo } from "@/lib/format";
-import { everyLabel, jobHealth } from "@/lib/jobs/health";
+import { everyLabel, JOB_FAILED, jobHealth } from "@/lib/jobs/health";
 import { JOBS } from "@/lib/jobs/registry";
 
 import { RunNowButton } from "./run-now-button";
 
-/** What the CRM does by itself, when it last did it, and whether it worked. Folded away while all is well. */
+/**
+ * What the CRM does by itself, when it last did it, and whether it worked.
+ * Folded away while all is well. It is the same work for every workspace, so
+ * only show it to those who look after a real one.
+ */
 export async function JobStatus() {
   const runs = new Map((await db.select().from(jobRuns)).map((r) => [r.name, r]));
   const jobs = JOBS.map((job) => {
@@ -41,9 +45,7 @@ export async function JobStatus() {
                 <p className="text-[13px] text-ink-3">
                   Runs {everyLabel(everyMinutes)}. Last run: {formatAgo(run?.lastStartedAt)}
                 </p>
-                {run?.lastStatus === "failed" && run.lastError ? (
-                  <p className="text-[13px] text-crit-text [overflow-wrap:anywhere]">{run.lastError}</p>
-                ) : null}
+                {run?.lastStatus === "failed" ? <p className="text-[13px] text-crit-text">{JOB_FAILED}</p> : null}
               </div>
               <RunNowButton name={name} description={description} />
             </li>

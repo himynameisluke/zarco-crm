@@ -27,7 +27,7 @@ export default async function TeamPage() {
 
   return (
     <SettingsPage tab="team">
-      {isAdmin ? (
+      {isAdmin && workspace.type === "real" ? (
         <Section title="Invite somebody" description="You get a link to send them. The CRM does not email it for you.">
           {canCreateAccounts() ? null : (
             <p role="alert" className="mb-3 rounded-lg bg-warn-bg px-3 py-2 text-[13.5px] text-warn-text">
@@ -41,7 +41,13 @@ export default async function TeamPage() {
 
       <Section
         title="Team"
-        description={isAdmin ? undefined : "Ask an owner or admin to invite somebody or change a role."}
+        description={
+          workspace.type === "demo"
+            ? "A demo workspace is for you alone. Invite people to your own one."
+            : isAdmin
+              ? undefined
+              : "Ask an owner or admin to invite somebody or change a role."
+        }
         flush
       >
         <ul>

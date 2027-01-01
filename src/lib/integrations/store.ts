@@ -4,17 +4,22 @@ import { and, eq } from "drizzle-orm";
 import { decryptSecret, encryptSecret } from "@/lib/crypto/secrets";
 import { db } from "@/lib/db";
 import { integrations, type IntegrationProvider } from "@/lib/db/schema";
+import { ofRealWorkspace } from "@/lib/workspace/real";
 
 // Connections to other services, one per provider per workspace, entered in
 // Settings → Integrations. `config` is fine to show on a page. `secret` is
-// encrypted at rest and must stay on the server.
+// encrypted at rest and must stay on the server. A demo workspace has none.
 
 export type Integration = Omit<typeof integrations.$inferSelect, "secretEnc"> & {
   hasSecret: boolean;
 };
 
 const mine = (workspaceId: string, provider: IntegrationProvider) =>
-  and(eq(integrations.workspaceId, workspaceId), eq(integrations.provider, provider));
+  and(
+    eq(integrations.workspaceId, workspaceId),
+    eq(integrations.provider, provider),
+    ofRealWorkspace(integrations.workspaceId),
+  );
 
 /** Everything about a connection except its secret. Safe to pass to a client component. */
 export async function getIntegration(
@@ -108,6 +113,6 @@ export async function workspacesWith(provider: IntegrationProvider): Promise<str
   const rows = await db
     .select({ workspaceId: integrations.workspaceId, status: integrations.status })
     .from(integrations)
-    .where(eq(integrations.provider, provider));
+    .where(and(eq(integrations.provider, provider), ofRealWorkspace(integrations.workspaceId)));
   return rows.filter((r) => r.status !== "disabled").map((r) => r.workspaceId);
 }

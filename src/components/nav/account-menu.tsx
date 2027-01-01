@@ -15,9 +15,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { createDemoWorkspace, switchWorkspace } from "@/lib/workspace/actions";
+import { canMakeDemo } from "@/lib/workspace/team-rules";
 import { getInitials } from "@/lib/format";
 
-export type WorkspaceOption = { id: string; name: string; type: "real" | "demo" };
+export type WorkspaceOption = { id: string; name: string; type: "real" | "demo"; role: string };
 
 type AccountMenuProps = {
   user: { name: string; email: string };
@@ -30,7 +31,6 @@ export function AccountMenu({ user, workspaces, currentWorkspaceId }: AccountMen
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const current = workspaces.find((w) => w.id === currentWorkspaceId);
-  const hasDemo = workspaces.some((w) => w.type === "demo");
 
   return (
     <DropdownMenu>
@@ -73,11 +73,11 @@ export function AccountMenu({ user, workspaces, currentWorkspaceId }: AccountMen
               {w.id === currentWorkspaceId ? <Check size={15} /> : null}
             </DropdownMenuItem>
           ))}
-          {hasDemo ? null : (
+          {canMakeDemo(workspaces) ? (
             <DropdownMenuItem onClick={() => startTransition(() => createDemoWorkspace())}>
               <FlaskConical size={15} /> Create a demo workspace
             </DropdownMenuItem>
-          )}
+          ) : null}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>

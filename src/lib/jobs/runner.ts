@@ -4,6 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { jobRuns } from "@/lib/db/schema";
 
+import { JOB_FAILED } from "./health";
 import { JOBS } from "./registry";
 import type { Job } from "./types";
 
@@ -55,7 +56,7 @@ export async function runJob(
     outcome = {
       name: job.name,
       status: "failed",
-      error: error instanceof Error ? error.message.slice(0, 500) : "Unknown error",
+      error: JOB_FAILED,
     };
   }
   await db

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { canManage, grantableRoles, inviteState, roleLabel } from "./team-rules";
+import { canMakeDemo, canManage, grantableRoles, inviteState, roleLabel } from "./team-rules";
 
 describe("roles", () => {
   it("lets owners manage everybody, and admins everybody but owners", () => {
@@ -34,5 +34,20 @@ describe("inviteState", () => {
     const later = new Date("2027-01-01");
     expect(inviteState({ ...invite, acceptedAt: now }, later)).toBe("accepted");
     expect(inviteState({ ...invite, revokedAt: now }, later)).toBe("revoked");
+  });
+});
+
+describe("canMakeDemo", () => {
+  const real = (role: string) => ({ type: "real" as const, role });
+
+  it("is for an owner or admin of a real workspace", () => {
+    expect(canMakeDemo([real("owner")])).toBe(true);
+    expect(canMakeDemo([real("member"), real("admin")])).toBe(true);
+    expect(canMakeDemo([real("member")])).toBe(false);
+    expect(canMakeDemo([])).toBe(false);
+  });
+
+  it("is once for each person", () => {
+    expect(canMakeDemo([real("owner"), { type: "demo", role: "owner" }])).toBe(false);
   });
 });

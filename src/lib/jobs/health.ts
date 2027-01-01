@@ -1,6 +1,9 @@
 /** How a background job is doing, in words for somebody who did not write it. */
 export type JobHealth = { tone: "ok" | "warn" | "crit" | "neutral"; label: string; isProblem: boolean };
 
+/** What people are told about a job that failed. Why is in the server log, for whoever runs the server. */
+export const JOB_FAILED = "It stopped because of a problem. It will try again by itself, and the server log says what went wrong.";
+
 export type JobRun = {
   lockedUntil: Date | null;
   lastStartedAt: Date | null;

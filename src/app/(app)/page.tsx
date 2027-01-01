@@ -64,7 +64,7 @@ export default async function HomePage({
       getEngagement(workspace.id, who, SHOWN),
       getRecurringRevenue(workspace.id),
       getOverdueInvoices(workspace.id),
-      getSetupSteps(workspace.id, user.id),
+      workspace.type === "demo" ? [] : getSetupSteps(workspace.id, user.id),
       cookies(),
     ]);
 

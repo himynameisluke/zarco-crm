@@ -68,7 +68,7 @@ export default async function HistoryPage({
 
   return (
     <SettingsPage tab="history">
-      <JobStatus />
+      {workspace.type === "real" ? <JobStatus /> : null}
       <Section
         title="History"
         description="What was deleted or sent, and every change to who has access."
