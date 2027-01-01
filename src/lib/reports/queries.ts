@@ -2,18 +2,16 @@ import "server-only";
 import { and, eq, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db";
-import { contracts, deals } from "@/lib/db/schema";
+import { deals } from "@/lib/db/schema";
 import type {
   ForecastResult,
   FunnelResult,
-  RecurringResult,
   ReportPeriod,
   WinLossResult,
 } from "./types";
 import { computeForecast } from "./forecast";
 import { computeWinLoss, type WinLossDealRow } from "./win-loss";
 import { computeFunnel } from "./funnel";
-import { computeRecurring, type ContractRow } from "./recurring";
 
 export async function forecastByMonth(workspaceId: string): Promise<ForecastResult> {
   const rows = await db
@@ -41,21 +39,4 @@ export async function pipelineFunnel(workspaceId: string): Promise<FunnelResult>
     .from(deals)
     .where(eq(deals.workspaceId, workspaceId));
   return computeFunnel(rows);
-}
-
-export async function recurringRevenue(
-  workspaceId: string,
-  period: ReportPeriod,
-): Promise<RecurringResult> {
-  const rows = await db
-    .select({
-      status: contracts.status,
-      valuePence: contracts.valuePence,
-      billingPeriod: contracts.billingPeriod,
-      endDate: contracts.endDate,
-      updatedAt: contracts.updatedAt,
-    })
-    .from(contracts)
-    .where(eq(contracts.workspaceId, workspaceId));
-  return computeRecurring(rows as ContractRow[], new Date(), period);
 }

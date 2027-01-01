@@ -37,12 +37,3 @@ export type FunnelResult = {
   lostCount: number;
   biggestDrop: { from: string; to: string; conversion: number } | null;
 };
-
-export type RecurringResult = {
-  mrrPence: number;
-  arrPence: number;
-  renewingSoonCount: number;
-  renewingSoonMrrPence: number;
-  renewedInPeriod: number;
-  lapsedInPeriod: number;
-};

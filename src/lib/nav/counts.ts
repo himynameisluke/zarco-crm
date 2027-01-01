@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import type { SidebarCounts } from "@/components/nav/nav-items";
 import { db } from "@/lib/db";
 import { businessDateString } from "@/lib/dates/business";
+import { getWorkspaceSettings } from "@/lib/workspace/settings";
 
 /**
  * The numbers beside the sidebar's links. Each one counts things that need
@@ -11,14 +12,16 @@ import { businessDateString } from "@/lib/dates/business";
  *
  *   inbox     conversations waiting on a reply from us, and items to triage
  *   tasks     this person's open tasks that are due today or late
- *   renewals  contracts that end in the next 60 days with no renewal deal yet
+ *   renewals  contracts that have ended or end within the workspace's notice
+ *             period, that somebody has to renew and nobody has started on
  *   invoices  overdue invoices
  *   licences  customers over a licence limit, and unacknowledged alerts
  *
- * One query, because it runs on every page.
+ * As few queries as possible, because it runs on every page.
  */
 export async function getSidebarCounts(workspaceId: string, userId: string): Promise<SidebarCounts> {
   const today = businessDateString();
+  const { renewalNoticeDays } = await getWorkspaceSettings(workspaceId);
   const [row] = await db.execute<Record<keyof SidebarCounts, number>>(sql`
     select
       (select count(*)::int from email_threads
@@ -31,7 +34,8 @@ export async function getSidebarCounts(workspaceId: string, userId: string): Pro
           and (due_at at time zone 'Europe/London')::date <= ${today}::date) as tasks,
       (select count(*)::int from contracts
         where workspace_id = ${workspaceId} and status = 'active' and renewal_deal_id is null
-          and end_date <= ${today}::date + 60) as renewals,
+          and not auto_renew and billing_period <> 'one_off'
+          and end_date <= ${today}::date + ${renewalNoticeDays}::int) as renewals,
       (select count(*)::int from invoices
         where workspace_id = ${workspaceId} and status = 'overdue') as invoices,
       (select count(*)::int from licence_accounts

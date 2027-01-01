@@ -14,8 +14,8 @@ import {
   forecastByMonth,
   winLoss,
   pipelineFunnel,
-  recurringRevenue,
 } from "@/lib/reports/queries";
+import { getRecurringRevenue } from "@/lib/reports/recurring";
 import type { ReportPeriod } from "@/lib/reports/types";
 
 function parsePeriod(v: string | undefined): ReportPeriod {
@@ -35,7 +35,7 @@ export default async function ReportsPage({
     forecastByMonth(workspace.id),
     winLoss(workspace.id, period),
     pipelineFunnel(workspace.id),
-    recurringRevenue(workspace.id, period),
+    getRecurringRevenue(workspace.id),
   ]);
 
   const totalDeals = funnel.stages.reduce((n, s) => n + s.count, 0) + funnel.lostCount;
@@ -67,7 +67,7 @@ export default async function ReportsPage({
               <ReportCard title="Pipeline funnel" hint="deals by stage right now">
                 <FunnelChart data={funnel} />
               </ReportCard>
-              <ReportCard title="Recurring revenue" hint="active contracts book">
+              <ReportCard title="Recurring revenue" hint="contracts and licences, each counted once">
                 <RecurringSummary data={recurring} />
               </ReportCard>
             </>
