@@ -3,12 +3,14 @@ import { and, eq } from "drizzle-orm";
 
 import { appUrl } from "@/lib/app-url";
 import { db } from "@/lib/db";
-import { emailSends, mailboxes, quotes } from "@/lib/db/schema";
+import { emailSends, mailboxes } from "@/lib/db/schema";
 import { escapeHtml } from "@/lib/email/merge";
 import { sendEmail } from "@/lib/email/outbound";
 import { getMailboxTransport } from "@/lib/email/transports/mailbox";
 
-import { publishQuote, recordSent, type Actor, type Quote, type Refusal } from "./writes";
+import { publishQuote, recordSent, unpublishQuote, type Actor, type Quote, type Refusal } from "./writes";
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** The client's link. It does nothing until the quote has been sent. */
 export const quoteLink = (publicToken: string) => appUrl(`/q/${publicToken}`);
@@ -61,13 +63,15 @@ export function quoteEmailHtml(message: string, link: string, label: string, sig
  *
  * The quote is marked as sent first, so that two people pressing Send at once
  * cannot email the client twice, and so that the link works when it arrives.
- * If the email does not go, the quote is put back to a draft.
+ * If the email does not go, the quote is put back to a draft. If nobody knows
+ * whether it went, the quote stays live, since the client may be looking at it,
+ * and `unsure` says what to check.
  */
 export async function emailQuote(
   actor: Actor,
   quoteId: string,
   email: QuoteEmail,
-): Promise<{ quote: Quote } | Refusal> {
+): Promise<{ quote: Quote; unsure?: string } | Refusal> {
   const mailbox = await findMailbox(actor.workspaceId, actor.userId);
   const transport = mailbox && (await getMailboxTransport(actor.workspaceId, mailbox.id));
   if (!mailbox || !transport) return { error: NO_MAILBOX };
@@ -99,33 +103,33 @@ export async function emailQuote(
       mailboxId: mailbox.id,
     },
     transport,
-  ).catch((error: unknown) => ({
-    status: "failed" as const,
-    error: error instanceof Error ? error.message : "Sending failed",
-    sendId: null,
-  }));
-
-  if (result.status !== "sent") {
-    await unpublish(quote, result.sendId);
-    const why = "error" in result ? result.error : "Sending failed";
-    return { error: `The email did not go, so the quote is still a draft. ${why}` };
-  }
-  await db.transaction((tx) => recordSent(tx, actor, quote, `Emailed from ${mailbox.email}`));
-  return { quote };
-}
-
-async function unpublish(quote: Quote, sendId: string | null) {
-  await db.transaction(async (tx) => {
-    // So that nothing picks it up later and sends a link to a draft.
-    if (sendId) {
-      await tx
-        .update(emailSends)
-        .set({ status: "failed" })
-        .where(and(eq(emailSends.id, sendId), eq(emailSends.status, "queued")));
-    }
-    await tx
-      .update(quotes)
-      .set({ status: "draft", sentAt: null, recipientName: null, recipientEmail: null, updatedAt: new Date() })
-      .where(and(eq(quotes.id, quote.id), eq(quotes.status, "sent"), eq(quotes.publicToken, quote.publicToken)));
+  ).catch((error: unknown) => {
+    // It can have gone and then failed to be saved.
+    console.error("could not tell whether a quote was sent", quote.id, error);
+    return { status: "failed" as const, error: "", sendId: null, unsure: true };
   });
+
+  const { sendId } = result;
+  // So that nothing picks it up later and sends it again, or sends a link to a draft.
+  const giveUp = (tx: Tx) =>
+    sendId
+      ? tx.update(emailSends).set({ status: "failed" }).where(and(eq(emailSends.id, sendId), eq(emailSends.status, "queued")))
+      : undefined;
+
+  if (result.status === "sent") {
+    await db.transaction((tx) => recordSent(tx, actor, quote, `Emailed from ${mailbox.email}`));
+    return { quote };
+  }
+  if (result.status === "skipped" || result.unsure) {
+    await db.transaction(async (tx) => {
+      await giveUp(tx);
+      await recordSent(tx, actor, quote, `Emailed from ${mailbox.email}, which did not confirm that it went`);
+    });
+    return { quote, unsure: `Your mailbox did not confirm that ${quote.quoteNumber} went. Look in its Sent folder. The client's link works, so if it is not there you can copy the link and send it yourself.` };
+  }
+  await db.transaction(async (tx) => {
+    await giveUp(tx);
+    await unpublishQuote(tx, published);
+  });
+  return { error: `The email did not go, so the quote is still a draft. ${result.error}` };
 }

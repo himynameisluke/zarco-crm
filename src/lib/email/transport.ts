@@ -46,6 +46,8 @@ export type SendResult =
       blocked?: "limit" | "account";
       /** With "limit": how long until it is worth asking again. */
       retryAfterMs?: number;
+      /** True when nobody knows whether it went: the provider was asked and did not answer. */
+      unsure?: boolean;
     };
 
 export interface EmailTransport {
