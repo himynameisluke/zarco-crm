@@ -7,12 +7,12 @@
 -- 4. Backfill every existing CRM row with the Zarco workspace id
 -- 5. Make every workspace_id column NOT NULL and add the FK + index
 --
--- The single user on the project is hardcoded by id below — this migration is
--- a one-time bootstrap, not portable.
+-- The Zarco workspace and its one member are only seeded where that user exists
+-- (the live project). A fresh database has no CRM rows to backfill, so it skips
+-- the seed and the app creates the first workspace at sign-in.
 --
--- Wrapped in a transaction so the DB never sits in a half-migrated state.
-
-BEGIN;
+-- The migrator runs every migration in one transaction, so there is no
+-- BEGIN/COMMIT here: a COMMIT would end the migrator's own transaction.
 
 -- -- Enum + base tables --------------------------------------------------------
 CREATE TYPE "public"."workspace_type" AS ENUM('real', 'demo');
@@ -50,20 +50,12 @@ CREATE INDEX "workspace_members_user_idx" ON "workspace_members" USING btree ("u
 -- -- Seed: the Zarco workspace owned by the current user ----------------------
 -- Deterministic IDs so we can reference them in the backfill below.
 INSERT INTO "workspaces" ("id", "name", "slug", "type", "owner_id")
-VALUES (
-	'01234567-aaaa-aaaa-aaaa-000000000001'::uuid,
-	'Zarco',
-	'zarco',
-	'real',
-	'189fddbb-cec2-4261-ae84-4687548a1fdc'::uuid
-);
+SELECT '01234567-aaaa-aaaa-aaaa-000000000001'::uuid, 'Zarco', 'zarco', 'real', "id"
+FROM "auth"."users" WHERE "id" = '189fddbb-cec2-4261-ae84-4687548a1fdc'::uuid;
 
 INSERT INTO "workspace_members" ("workspace_id", "user_id", "role")
-VALUES (
-	'01234567-aaaa-aaaa-aaaa-000000000001'::uuid,
-	'189fddbb-cec2-4261-ae84-4687548a1fdc'::uuid,
-	'owner'
-);
+SELECT '01234567-aaaa-aaaa-aaaa-000000000001'::uuid, "id", 'owner'
+FROM "auth"."users" WHERE "id" = '189fddbb-cec2-4261-ae84-4687548a1fdc'::uuid;
 
 -- -- Add workspace_id columns NULLABLE first so we can backfill --------------
 ALTER TABLE "activities"       ADD COLUMN "workspace_id" uuid;
@@ -129,5 +121,3 @@ CREATE INDEX "projects_workspace_idx"         ON "projects"         USING btree 
 CREATE INDEX "quote_line_items_workspace_idx" ON "quote_line_items" USING btree ("workspace_id");
 CREATE INDEX "quotes_workspace_idx"           ON "quotes"           USING btree ("workspace_id");
 CREATE INDEX "tasks_workspace_idx"            ON "tasks"            USING btree ("workspace_id");
-
-COMMIT;

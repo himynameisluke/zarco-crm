@@ -1,0 +1,188 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { and, asc, eq, isNotNull, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { requireUser } from "@/lib/auth";
+import { contactName } from "@/lib/crm/names";
+import type { EntityOption } from "@/lib/crm/search";
+import { db } from "@/lib/db";
+import { contacts, deals, emailTemplates, organizations, type EmailAddress } from "@/lib/db/schema";
+import { cleanAddress, isAddress } from "@/lib/email/addresses";
+import { fillTemplate, replyRecipients, replySubject, type ReplyMode } from "@/lib/email/compose";
+import { getMessage } from "@/lib/email/inbox";
+import { identify, mergeDataFor, replyToOf, sendMessage, type Recipient, type SendOutcome } from "@/lib/email/send-mail";
+import { getMyMailbox } from "@/lib/email/transports/mailbox";
+import { isUuid } from "@/lib/ids";
+import { entityInWorkspace } from "@/lib/mcp/scope";
+import { canConnectMailbox } from "@/lib/microsoft/config";
+import { hasEveryWord, matchRank, textOf } from "@/lib/search/match";
+import { rankText, searchTerms } from "@/lib/search/text";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { displayNameFromEmail, getWorkspaceMembers } from "@/lib/workspace/members";
+
+// What the window for writing an email asks for.
+
+export type ComposeSetup = {
+  /** Keeps one person's draft from the next to sign in on the same computer. */
+  userId: string;
+  mailbox: { email: string; name: string; signatureHtml: string | null } | null;
+  /** Why there is no mailbox to send from. */
+  problem: "none" | "reconnect" | "not_set_up" | null;
+  templates: { id: string; name: string }[];
+  deal: EntityOption | null;
+};
+
+export async function openComposer(dealId: string | null): Promise<ComposeSetup> {
+  const workspace = await requireCurrentWorkspace();
+  const [mailbox, templates, deal] = await Promise.all([
+    getMyMailbox(workspace.id, workspace.userId),
+    db
+      .select({ id: emailTemplates.id, name: emailTemplates.name })
+      .from(emailTemplates)
+      .where(eq(emailTemplates.workspaceId, workspace.id))
+      .orderBy(asc(emailTemplates.name)),
+    dealId && isUuid(dealId)
+      ? db
+          .select({ id: deals.id, label: deals.name })
+          .from(deals)
+          .where(and(eq(deals.id, dealId), eq(deals.workspaceId, workspace.id)))
+      : [],
+  ]);
+  const usable = mailbox && mailbox.status !== "needs_reconnect" ? mailbox : null;
+  const waiting = !mailbox && !(await canConnectMailbox(workspace));
+  return {
+    userId: workspace.userId,
+    mailbox: usable && {
+      email: usable.email,
+      name: usable.displayName || displayNameFromEmail(usable.email),
+      signatureHtml: usable.signatureHtml,
+    },
+    problem: usable ? null : mailbox ? "reconnect" : waiting ? "not_set_up" : "none",
+    templates,
+    deal: deal[0] ?? null,
+  };
+}
+
+/** Contacts with an address, and colleagues, whose name, address or company has the text in it. */
+export async function findRecipients(query: string): Promise<Recipient[]> {
+  const workspace = await requireCurrentWorkspace();
+  const terms = searchTerms(query);
+  if (!terms) return [];
+  const name = sql`coalesce(nullif(trim(concat_ws(' ', ${contacts.firstName}, ${contacts.lastName})), ''), ${contacts.email})`;
+  const [people, members] = await Promise.all([
+    db
+      .select({
+        firstName: contacts.firstName,
+        lastName: contacts.lastName,
+        email: contacts.email,
+        company: organizations.name,
+        rank: sql<number>`${matchRank(name, terms, contacts.email)}`.as("rank"),
+      })
+      .from(contacts)
+      .leftJoin(organizations, eq(organizations.id, contacts.organizationId))
+      .where(
+        and(
+          eq(contacts.workspaceId, workspace.id),
+          isNotNull(contacts.email),
+          hasEveryWord(textOf(contacts.firstName, contacts.lastName, contacts.email, organizations.name), terms),
+        ),
+      )
+      .orderBy(sql`rank`, sql`${contacts.lastContactedAt} desc nulls last`, asc(contacts.firstName))
+      .limit(8),
+    getWorkspaceMembers(workspace.id),
+  ]);
+  const found: Array<Recipient & { rank: number }> = people.map((p) => ({
+    email: cleanAddress(p.email as string),
+    name: contactName(p),
+    kind: "contact",
+    detail: p.company ?? undefined,
+    rank: p.rank,
+  }));
+  for (const m of members) {
+    const email = m.id === workspace.userId ? "" : cleanAddress(m.email ?? "");
+    const rank = email ? rankText(query, m.name, { also: email, exact: [email] }) : null;
+    if (rank !== null) found.push({ email, name: m.name, kind: "colleague", detail: "Colleague", rank });
+  }
+  // "Sam" means Sam before it means Samira.
+  return found.sort((a, b) => a.rank - b.rank).map(({ rank: _rank, ...recipient }) => recipient);
+}
+
+/** Who some typed addresses belong to. */
+export async function recognise(addresses: EmailAddress[]): Promise<Recipient[]> {
+  const workspace = await requireCurrentWorkspace();
+  return identify(workspace.id, addresses.slice(0, 100).filter((a) => isAddress(a.email)));
+}
+
+/** A template with the recipient's details filled in. */
+export async function filledTemplate(
+  templateId: string,
+  toEmail: string | null,
+): Promise<{ subject: string; bodyHtml: string } | { error: string }> {
+  const workspace = await requireCurrentWorkspace();
+  const [template] = isUuid(templateId)
+    ? await db
+        .select()
+        .from(emailTemplates)
+        .where(and(eq(emailTemplates.id, templateId), eq(emailTemplates.workspaceId, workspace.id)))
+    : [];
+  if (!template) return { error: "That template has been deleted." };
+  if (!toEmail) return { subject: template.subject, bodyHtml: template.bodyHtml };
+  const who = { workspaceId: workspace.id, userId: workspace.userId };
+  const mailbox = await getMyMailbox(workspace.id, workspace.userId);
+  return fillTemplate(template, await mergeDataFor(who, toEmail, mailbox));
+}
+
+const person = z.object({ email: z.string().refine(isAddress, "That is not an email address"), name: z.string().max(200).nullish() });
+const people = z.array(person).max(100, "Send to at most 100 people at once. For more, use a campaign.");
+
+const messageSchema = z
+  .object({
+    to: people.min(1, "Choose who it is to"),
+    cc: people,
+    bcc: people,
+    subject: z.string().max(500, "Keep the subject under 500 characters"),
+    bodyHtml: z.string().max(500_000, "This email is too long to send"),
+    withSignature: z.boolean(),
+    track: z.boolean(),
+    dealId: z.uuid().nullable(),
+    addToContacts: z.boolean(),
+    answering: z.object({ mode: z.enum(["reply", "replyAll", "forward"]), messageId: z.uuid() }).nullable(),
+  })
+  // A forward can speak for itself.
+  .refine((m) => m.bodyHtml.trim() !== "" || m.answering?.mode === "forward", "Write something first");
+export type ComposedMessage = z.input<typeof messageSchema>;
+
+/** Sends what was written. Things that look like a mistake come back as warnings first, unless `confirmed`. */
+export async function sendComposed(message: ComposedMessage, confirmed: boolean): Promise<SendOutcome> {
+  const workspace = await requireCurrentWorkspace();
+  const parsed = messageSchema.safeParse(message);
+  if (!parsed.success) return { status: "error", error: parsed.error.issues[0].message };
+  const { dealId } = parsed.data;
+  if (dealId && !(await entityInWorkspace("deal", dealId, workspace.id))) {
+    return { status: "error", error: "That deal no longer exists. Choose another, or none." };
+  }
+  const outcome = await sendMessage({ workspaceId: workspace.id, userId: workspace.userId }, parsed.data, confirmed);
+  if (outcome.status === "sent") revalidatePath("/", "layout");
+  return outcome;
+}
+
+export type Answer = { to: Recipient[]; cc: Recipient[]; subject: string };
+
+/** Who an answer goes to, and its subject. Null if the email is no longer there. */
+export async function startAnswer(messageId: string, mode: ReplyMode): Promise<Answer | null> {
+  const workspace = await requireCurrentWorkspace();
+  const message = isUuid(messageId) ? await getMessage(workspace.id, messageId) : null;
+  if (!message) return null;
+  const [mailbox, user] = await Promise.all([getMyMailbox(workspace.id, workspace.userId), requireUser()]);
+  const wantsReplyTo = mode !== "forward" && message.direction === "in";
+  const { to, cc } = replyRecipients(
+    message,
+    mode,
+    mailbox?.email ?? user.email ?? "",
+    wantsReplyTo ? await replyToOf(message) : [],
+  );
+  const [knownTo, knownCc] = await Promise.all([recognise(to), recognise(cc)]);
+  return { to: knownTo, cc: knownCc, subject: replySubject(message.subject, mode) };
+}

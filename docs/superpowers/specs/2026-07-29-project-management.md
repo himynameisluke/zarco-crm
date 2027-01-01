@@ -203,5 +203,5 @@ green. Gates: `pnpm test` → `tsc --noEmit` → `pnpm build`.
    against live (additive; existing prod data untouched; org backfill runs).
 2. Apply updated `supabase/policies.sql` for new tables.
 3. Build code on branch `feat/project-management`; gates green; merge to main;
-   push (Vercel auto-deploys, ~2 min); live verify on zarco-crm.vercel.app
+   push (Vercel auto-deploys, ~2 min); live verify
    using the Demo workspace.

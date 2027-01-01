@@ -3,64 +3,71 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
-import { db } from "@/lib/db";
-import { activities } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { subjectHref, type SubjectRef } from "@/lib/crm/subjects";
+import { parseBusinessDateTime } from "@/lib/dates/business";
+import { formErrors, formValues, requiredText, textField, type FormState } from "@/lib/forms";
+import { isUuid } from "@/lib/ids";
 import { entityInWorkspace } from "@/lib/mcp/scope";
+import { deleteLogged, isInFuture, logActivity } from "@/lib/timeline/log";
+import { getTimeline } from "@/lib/timeline/queries";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
 
-const SUBJECT_TYPES = ["contact", "organization", "deal", "project"] as const;
-const LOGGABLE_TYPES = ["note", "call", "meeting", "email"] as const;
-
-const composerSchema = z.object({
-  subjectType: z.enum(SUBJECT_TYPES),
-  subjectId: z.string().uuid(),
-  type: z.enum(LOGGABLE_TYPES),
-  subject: z.string().trim().min(1, "Add a brief headline").max(500),
-  body: z.string().trim().max(50000).optional().or(z.literal("")),
+const activitySchema = z.object({
+  subjectType: z.enum(["contact", "organization", "deal", "project"]),
+  subjectId: z.uuid(),
+  type: z.enum(["note", "call", "meeting", "email"]),
+  subject: requiredText("Say what happened in a few words", 500),
+  body: textField(50_000),
+  occurredAt: textField(30),
 });
 
-export async function logManualActivity(_: unknown, formData: FormData) {
+/** Saves a note, call, meeting or email that somebody typed in. */
+export async function logManualActivity(_: FormState, formData: FormData): Promise<FormState> {
   const user = await requireUser();
   const workspace = await requireCurrentWorkspace();
-  const parsed = composerSchema.safeParse({
-    subjectType: formData.get("subjectType"),
-    subjectId: formData.get("subjectId"),
-    type: formData.get("type"),
-    subject: formData.get("subject"),
-    body: formData.get("body"),
-  });
+  const parsed = activitySchema.safeParse(formValues(formData));
+  if (!parsed.success) return formErrors(parsed.error);
+  const { subjectType, subjectId, type, subject, body, occurredAt } = parsed.data;
 
-  if (!parsed.success) {
-    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  const at = occurredAt ? parseBusinessDateTime(occurredAt) : new Date();
+  if (!at) return { error: "Enter a real date and time", fieldErrors: { occurredAt: "Enter a real date and time" } };
+  if (isInFuture(at)) {
+    return { error: "That is in the future. Add a task instead.", fieldErrors: { occurredAt: "This is in the future" } };
+  }
+  // subject_id has no foreign key, so nothing else would stop it pointing at
+  // another workspace's record.
+  if (!(await entityInWorkspace(subjectType, subjectId, workspace.id))) {
+    return { error: "That record no longer exists" };
   }
 
-  // The subject must belong to this workspace — activities.subjectId has no
-  // FK, and RLS is bypassed, so an unchecked id would let a forged request
-  // pin an activity onto another tenant's record.
-  const subjectOk = await entityInWorkspace(
-    parsed.data.subjectType,
-    parsed.data.subjectId,
-    workspace.id,
+  await logActivity(
+    { workspaceId: workspace.id, userId: user.id },
+    { subject: { type: subjectType, id: subjectId }, type, title: subject, body: body ?? null, at },
+    "manual",
   );
-  if (!subjectOk) {
-    return { error: "Record not found in this workspace" };
-  }
 
-  await db.insert(activities).values({
-    workspaceId: workspace.id,
-    type: parsed.data.type,
-    source: "manual",
-    subjectType: parsed.data.subjectType,
-    subjectId: parsed.data.subjectId,
-    subject: parsed.data.subject,
-    body: parsed.data.body && parsed.data.body.length > 0 ? parsed.data.body : null,
-    createdBy: user.id,
-  });
-
-  revalidatePath(`/${parsed.data.subjectType === "organization" ? "organizations" : `${parsed.data.subjectType}s`}/${parsed.data.subjectId}`);
+  revalidatePath(subjectHref({ type: subjectType, id: subjectId }));
   revalidatePath("/activity");
-  revalidatePath("/");
+  return null;
+}
 
-  return { success: true };
+/** Deletes something typed in by hand. What the system recorded stays. */
+export async function deleteManualActivity(id: string): Promise<{ error?: string } | void> {
+  const user = await requireUser();
+  const workspace = await requireCurrentWorkspace();
+  if (!isUuid(id)) return { error: "Not found" };
+  const gone = await deleteLogged({ workspaceId: workspace.id, userId: user.id }, id);
+  if (!gone) return { error: "Only notes and calls typed in by hand can be deleted" };
+  revalidatePath(subjectHref(gone));
+  revalidatePath("/activity");
+}
+
+/** The next page of a timeline, for its "Show older" button. */
+export async function loadOlderActivity(subject: SubjectRef | undefined, before: string) {
+  const workspace = await requireCurrentWorkspace();
+  if (subject && !(await entityInWorkspace(subject.type, subject.id, workspace.id))) {
+    return { items: [], nextCursor: null };
+  }
+  return getTimeline({ workspaceId: workspace.id, subject, before });
 }

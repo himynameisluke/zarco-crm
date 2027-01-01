@@ -1,56 +1,46 @@
-import { NextResponse } from "next/server";
-import { desc, eq } from "drizzle-orm";
+import { NextResponse, type NextRequest } from "next/server";
 
-import { db } from "@/lib/db";
-import { organizations } from "@/lib/db/schema";
+import { getCustomFields } from "@/lib/crm/custom-fields";
+import { customCell, customValues } from "@/lib/crm/custom-fields-values";
+import { formatTotals } from "@/lib/crm/organizations-figures";
+import { readCompanyList } from "@/lib/crm/organizations-filters";
+import { allCompanies } from "@/lib/crm/organizations-queries";
+import { COMPANY_KINDS, LEAD_SOURCES, term } from "@/lib/crm/vocabulary";
+import { csvResponse } from "@/lib/csv";
+import { businessDateString } from "@/lib/dates/business";
 import { getCurrentWorkspace } from "@/lib/workspace/current";
-import { toCsv } from "@/lib/csv";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
 
-export const dynamic = "force-dynamic";
+const day = (date: Date | null) => (date ? businessDateString(date) : null);
 
-/**
- * CSV export of the workspace's organizations. Route handlers don't inherit
- * the (app) layout's auth gate, so auth + workspace scoping are enforced here.
- */
-export async function GET() {
+/** The companies list as a CSV: the same companies, in the same order. The headings are ones the import knows. */
+export async function GET(request: NextRequest) {
   const workspace = await getCurrentWorkspace();
-  if (!workspace) {
-    return new NextResponse("Unauthorized", { status: 401 });
-  }
+  if (!workspace) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
 
-  const rows = await db
-    .select({
-      name: organizations.name,
-      domain: organizations.domain,
-      website: organizations.website,
-      industry: organizations.industry,
-      employeeCount: organizations.employeeCount,
-      notes: organizations.notes,
-      createdAt: organizations.createdAt,
-    })
-    .from(organizations)
-    .where(eq(organizations.workspaceId, workspace.id))
-    .orderBy(desc(organizations.updatedAt));
+  const state = readCompanyList(Object.fromEntries(request.nextUrl.searchParams));
+  const [rows, fields, members] = await Promise.all([
+    allCompanies(workspace, state),
+    getCustomFields(workspace.id, "organization"),
+    getWorkspaceMembers(workspace.id),
+  ]);
+  const owners = new Map(members.map((m) => [m.id, m.email]));
 
-  const csv = toCsv(
-    ["Name", "Domain", "Website", "Industry", "Employees", "Notes", "Created"],
-    rows.map((o) => [
-      o.name,
-      o.domain,
-      o.website,
-      o.industry,
-      o.employeeCount,
-      o.notes,
-      o.createdAt.toISOString().slice(0, 10),
+  return csvResponse(
+    `companies-${businessDateString(new Date())}.csv`,
+    [
+      "Company", "Domain", "Website", "Kind", "Industry", "Employees", "Annual revenue", "Phone", "Address", "Town",
+      "Postcode", "Country", "Company number", "LinkedIn", "Source", "Tags", "Owner", "People", "Open deals",
+      "Open pipeline", "Won", "Last contacted", "Added", "Description", "Notes",
+      ...fields.map((f) => f.label),
+    ],
+    rows.map((c) => [
+      c.name, c.domain, c.website, term(COMPANY_KINDS, c.kind).label, c.industry, c.employeeCount,
+      c.annualRevenuePence === null ? null : c.annualRevenuePence / 100, c.phone, c.addressLine, c.city,
+      c.postcode, c.country, c.companyNumber, c.linkedinUrl, c.leadSource ? term(LEAD_SOURCES, c.leadSource).label : null,
+      c.tags.join(", "), c.ownerId ? owners.get(c.ownerId) : null, c.people, c.openDeals,
+      formatTotals(c.openValue), formatTotals(c.wonValue), day(c.lastContactedAt), day(c.createdAt), c.description, c.notes,
+      ...fields.map((f) => customCell(f, customValues(c.custom)[f.key])),
     ]),
   );
-
-  return new NextResponse(csv, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="organizations-${new Date().toISOString().slice(0, 10)}.csv"`,
-      "Cache-Control": "no-store",
-    },
-  });
 }

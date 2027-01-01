@@ -1,89 +1,72 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { and, desc, eq } from "drizzle-orm";
-import { SquareKanban } from "lucide-react";
 
-import { db } from "@/lib/db";
-import { contacts, deals, organizations } from "@/lib/db/schema";
+import { DealForm } from "@/components/deals/deal-form";
+import { Page } from "@/components/kit/page";
+import { Topbar } from "@/components/nav/topbar";
 import { requireUser } from "@/lib/auth";
+import { getCustomFields } from "@/lib/crm/custom-fields";
+import { getDeal, getDealPeople } from "@/lib/deals/detail";
+import { moneyInput } from "@/lib/deals/totals";
+import { formVersion } from "@/lib/forms";
+import { idParam } from "@/lib/ids";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
-import { Topbar } from "@/components/nav/topbar";
-import { DealForm } from "@/components/deals/deal-form";
-import { updateDeal } from "../../actions";
 
-function contactName(c: { firstName: string | null; lastName: string | null; email: string | null }) {
-  const name = [c.firstName, c.lastName].filter(Boolean).join(" ");
-  return name || c.email || "Unnamed";
-}
+export const metadata: Metadata = { title: "Edit deal" };
 
-export default async function EditDealPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
-  const user = await requireUser();
+export default async function EditDealPage({ params }: { params: Promise<{ id: string }> }) {
+  await requireUser();
   const workspace = await requireCurrentWorkspace();
-  const { id } = await params;
-
-  const [deal, orgOptions, contactRows, members] = await Promise.all([
-    db
-      .select()
-      .from(deals)
-      .where(and(eq(deals.id, id), eq(deals.workspaceId, workspace.id)))
-      .limit(1)
-      .then((r) => r[0]),
-    db
-      .select({ id: organizations.id, name: organizations.name })
-      .from(organizations)
-      .where(eq(organizations.workspaceId, workspace.id))
-      .orderBy(desc(organizations.updatedAt))
-      .limit(200),
-    db
-      .select({
-        id: contacts.id,
-        firstName: contacts.firstName,
-        lastName: contacts.lastName,
-        email: contacts.email,
-      })
-      .from(contacts)
-      .where(eq(contacts.workspaceId, workspace.id))
-      .orderBy(desc(contacts.updatedAt))
-      .limit(200),
+  const id = idParam((await params).id);
+  const deal = await getDeal(workspace.id, id);
+  if (!deal) notFound();
+  const [people, members, fields] = await Promise.all([
+    getDealPeople(workspace.id, deal),
     getWorkspaceMembers(workspace.id),
+    getCustomFields(workspace.id, "deal"),
   ]);
-
-  if (!deal) {
-    notFound();
-  }
-
-  const contactOptions = contactRows.map((c) => ({
-    id: c.id,
-    name: contactName(c),
-  }));
+  const main = people.find((p) => p.main);
 
   return (
     <>
       <Topbar
         crumbs={[
-          { icon: SquareKanban, label: "Deals" },
+          { label: "Deals", href: "/deals" },
           { label: deal.name, href: `/deals/${id}` },
           { label: "Edit" },
         ]}
       />
-      <main className="screen flex-1 overflow-auto" style={{ minWidth: 0 }}>
-        <div className="mx-auto max-w-3xl p-4 lg:p-8">
-          <DealForm
-            action={updateDeal.bind(null, id)}
-            defaultValues={deal}
-            organizationOptions={orgOptions}
-            contactOptions={contactOptions}
-            memberOptions={members.map((m) => ({ id: m.id, name: m.name }))}
-            currentUserId={user.id}
-            submitLabel="Save changes"
-            cancelHref={`/deals/${id}`}
-          />
-        </div>
-      </main>
+      <Page width="narrow">
+        <DealForm
+          deal={{ id, version: formVersion(deal.updatedAt) }}
+          members={members.map((m) => ({ id: m.id, name: m.name }))}
+          fields={fields}
+          values={{
+            name: deal.name,
+            stage: deal.stage,
+            type: deal.type,
+            value: moneyInput(deal.valuePence),
+            currency: deal.currency,
+            closeDate: deal.closeDate ?? "",
+            expectedCloseDate: deal.expectedCloseDate ?? "",
+            lostReason: deal.lostReason,
+            company:
+              deal.organizationId && deal.organizationName
+                ? { id: deal.organizationId, label: deal.organizationName }
+                : null,
+            contact: main ? { id: main.id, label: main.name } : null,
+            ownerId: deal.ownerId,
+            leadSource: deal.leadSource ?? "",
+            nextStep: deal.nextStep ?? "",
+            nextStepDate: deal.nextStepDate ?? "",
+            probability: deal.probability === null ? "" : String(deal.probability),
+            description: deal.description ?? "",
+            tags: deal.tags.join(", "),
+            custom: deal.custom,
+          }}
+        />
+      </Page>
     </>
   );
 }

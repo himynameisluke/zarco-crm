@@ -1,127 +1,84 @@
-// Board (Monday-style kanban) — pure core, no db import. There is no shared
-// "board columns" table: columns are derived from a workspace's
-// project_settings.defaultPhases plus two synthetic columns, "Unphased"
-// (projects with no currentPhaseId yet) and "Complete" (projects whose
-// status is completed). Moving a card computes a mutation plan; the
-// io-shell applies it inside a transaction and writes the status_change
-// activity.
+// The board's columns come from the phases projects have, plus one for
+// projects with no phase yet and one for finished ones. No database here.
 
 export const UNPHASED_COLUMN = "__unphased";
 export const COMPLETE_COLUMN = "__complete";
 
-export type BoardColumn = {
-  key: string;
-  label: string;
-};
+export type BoardColumn = { key: string; label: string };
+
+/** "Solution Design" and "Solution design" are one phase, and share a column. */
+const phaseKey = (name: string) => name.trim().toLowerCase();
 
 /**
- * Column order: Unphased holding pen, then the workspace's phase sequence,
- * then any "extra" phase names — real current-phase names in play (e.g.
- * from a template that isn't the workspace's default sequence, like "Agent
- * configuration") that aren't already one of defaultPhases — then Complete.
- *
- * Without the extras union, a project whose currentPhaseId resolves to a
- * name outside defaultPhases still buckets under that name in
- * projectsByColumn (see queries.ts's boardDataset), but no column exists
- * for it, so its card renders in no visible column at all. extraPhaseNames
- * is deduplicated and sorted for a stable, deterministic order — caller
- * passes the actual current-phase names in play across the rendered
- * projects (see boardDataset).
+ * Every phase that one of the unfinished projects has, between "no phase yet"
+ * and "completed". The workspace's usual phases give the order, and a phase that
+ * only some project has goes after the one that comes before it there.
  */
-export function boardColumns(
-  defaultPhases: string[],
-  extraPhaseNames: string[] = [],
-): BoardColumn[] {
-  const defaultSet = new Set(defaultPhases);
-  const extras = Array.from(new Set(extraPhaseNames))
-    .filter((name) => !defaultSet.has(name))
-    .sort((a, b) => a.localeCompare(b));
+export function boardColumns(defaultPhases: string[], projectPhases: string[][]): BoardColumn[] {
+  // The first spelling of a name is the one on the column.
+  const labels = new Map([...projectPhases.flat().toReversed(), ...defaultPhases.toReversed()].map((n) => [phaseKey(n), n]));
+  const keys = [...new Set(defaultPhases.map(phaseKey))];
+  for (const phases of projectPhases) {
+    let last = -1;
+    for (const key of phases.map(phaseKey)) {
+      const at = keys.indexOf(key);
+      if (at === -1) keys.splice(++last, 0, key);
+      else last = at;
+    }
+  }
+  const used = keys.filter(
+    (key) => projectPhases.length === 0 || projectPhases.some((phases) => canMoveTo(key, phases, defaultPhases)),
+  );
   return [
-    { key: UNPHASED_COLUMN, label: "Unphased" },
-    ...defaultPhases.map((name) => ({ key: name, label: name })),
-    ...extras.map((name) => ({ key: name, label: name })),
-    { key: COMPLETE_COLUMN, label: "Complete" },
+    { key: UNPHASED_COLUMN, label: "No phase yet" },
+    ...used.map((key) => ({ key, label: labels.get(key) ?? key })),
+    { key: COMPLETE_COLUMN, label: "Completed" },
   ];
 }
 
-export type BoardProjectInput = {
-  currentPhaseId: string | null;
-  status: string;
-};
-
-/** Which column a project's card currently sits in. */
-export function columnForProject(
-  project: BoardProjectInput,
-  phaseIdToName: Map<string, string>,
-): string {
+/** Which column a project sits in. */
+export function columnForProject(project: { currentPhaseName: string | null; status: string }): string {
   if (project.status === "completed") return COMPLETE_COLUMN;
-  if (!project.currentPhaseId) return UNPHASED_COLUMN;
-  return phaseIdToName.get(project.currentPhaseId) ?? UNPHASED_COLUMN;
+  return project.currentPhaseName === null ? UNPHASED_COLUMN : phaseKey(project.currentPhaseName);
 }
 
-export type ProjectPhaseRef = {
-  id: string;
-  name: string;
-  sortOrder: number;
+/** A project's own name for the phase of a column. One with no phases goes by the workspace's. */
+const phaseIn = (column: string, projectPhases: string[], defaultPhases: string[]) =>
+  (projectPhases.length > 0 ? projectPhases : defaultPhases).find((name) => phaseKey(name) === phaseKey(column));
+
+/** Whether a project can be dropped in a column: only on a phase of its own. */
+export function canMoveTo(column: string, projectPhases: string[], defaultPhases: string[]): boolean {
+  if (column === UNPHASED_COLUMN || column === COMPLETE_COLUMN) return true;
+  return phaseIn(column, projectPhases, defaultPhases) !== undefined;
+}
+
+export type MovePlan = {
+  /** The phase to put it in, by name. Null for none, undefined to leave it where it is. */
+  phase: string | null | undefined;
+  /** The project has no phases, so it takes the workspace's first. */
+  adoptDefaults: boolean;
+  /** Null when the status stays as it is. */
+  status: "in_progress" | "completed" | null;
 };
 
-export type StatusChangePlan = {
-  status: "completed" | "in_progress";
-  completedAt: Date | null;
-};
-
-export type MoveProjectPlan = {
-  /** Existing phase id to set as currentPhaseId. Null for Unphased/Complete, or when the target phase doesn't exist yet (see appendPhase). */
-  currentPhaseId: string | null;
-  /** The project doesn't have a phase row matching the target column name — create it, then set currentPhaseId to its new id. */
-  appendPhase: { name: string; sortOrder: number } | null;
-  /** Non-null only when the move crosses the Complete boundary either way. */
-  statusChange: StatusChangePlan | null;
-};
-
-/**
- * `now` defaults to `new Date()` for real callers but is exposed as a
- * parameter so tests can inject a fixed clock.
- */
-export function moveProject(
-  project: { status: string },
-  targetColumn: string,
-  projectPhases: ProjectPhaseRef[],
-  now: Date = new Date(),
-): MoveProjectPlan {
-  const wasComplete = project.status === "completed";
-
-  if (targetColumn === COMPLETE_COLUMN) {
-    return {
-      currentPhaseId: null,
-      appendPhase: null,
-      statusChange: wasComplete
-        ? null
-        : { status: "completed", completedAt: now },
-    };
+/** What moving a project to a column does, or null if it has no such phase. */
+export function planMove(
+  project: { status: string; phases: string[] },
+  column: string,
+  defaultPhases: string[],
+): MovePlan | null {
+  if (!canMoveTo(column, project.phases, defaultPhases)) return null;
+  if (column === COMPLETE_COLUMN) {
+    return { phase: undefined, adoptDefaults: false, status: project.status === "completed" ? null : "completed" };
   }
-
-  // Leaving Complete (to Unphased or any real phase) un-completes the
-  // project — you don't drag a finished project back onto the board and
-  // have it silently stay marked done.
-  const leavingComplete: StatusChangePlan | null = wasComplete
-    ? { status: "in_progress", completedAt: null }
-    : null;
-
-  if (targetColumn === UNPHASED_COLUMN) {
-    return {
-      currentPhaseId: null,
-      appendPhase: null,
-      statusChange: leavingComplete,
-    };
+  const reopened = project.status === "completed";
+  if (column === UNPHASED_COLUMN) {
+    return { phase: null, adoptDefaults: false, status: reopened ? "in_progress" : null };
   }
-
-  const existing = projectPhases.find((p) => p.name === targetColumn);
   return {
-    currentPhaseId: existing ? existing.id : null,
-    appendPhase: existing
-      ? null
-      : { name: targetColumn, sortOrder: projectPhases.length },
-    statusChange: leavingComplete,
+    phase: phaseIn(column, project.phases, defaultPhases),
+    adoptDefaults: project.phases.length === 0,
+    // Being in a phase means the work has begun.
+    status: reopened || project.status === "not_started" ? "in_progress" : null,
   };
 }

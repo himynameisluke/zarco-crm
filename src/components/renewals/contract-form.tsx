@@ -1,250 +1,203 @@
 "use client";
 
-import { useActionForm } from "@/lib/use-action-form";
+import { useState } from "react";
 import Link from "next/link";
-import { Loader2 } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
+import { CURRENCIES } from "@/app/(app)/deals/schema";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
+  BILLING_PERIOD_LABELS,
   CONTRACT_BILLING_PERIODS,
-  CONTRACT_PERIOD_LABELS,
+  CONTRACT_STATUS,
   CONTRACT_STATUSES,
-  CONTRACT_STATUS_LABELS,
+  currencySign,
+  yearlyPence,
   type ContractBillingPeriod,
   type ContractStatus,
 } from "@/app/(app)/renewals/schema";
+import { EntityPicker } from "@/components/kit/entity-picker";
+import { Field, FormError, SubmitButton } from "@/components/kit/form";
+import { Section } from "@/components/kit/page";
+import { moneyField, type FormState } from "@/lib/forms";
+import { formatMoney } from "@/lib/format";
+import { useActionForm } from "@/lib/use-action-form";
+
+type Option = { id: string; label: string };
 
 type ContractFormProps = {
-  action: (state: unknown, formData: FormData) => Promise<{ error?: string } | void>;
-  defaultValues?: {
-    name?: string | null;
-    organizationId?: string | null;
-    dealId?: string | null;
-    status?: ContractStatus | null;
+  action: (state: FormState, formData: FormData) => Promise<FormState>;
+  defaults: {
+    name?: string;
+    organization?: Option | null;
+    deal?: Option | null;
+    ownerId?: string | null;
+    /** Left out for a new contract, which is always active. */
+    status?: ContractStatus;
     valuePence?: number | null;
-    billingPeriod?: ContractBillingPeriod | null;
-    startDate?: string | null;
-    endDate?: string | null;
-    autoRenew?: boolean | null;
+    currency?: string;
+    billingPeriod: ContractBillingPeriod;
+    startDate: string;
+    endDate: string;
+    autoRenew?: boolean;
     notes?: string | null;
   };
-  organizationOptions: { id: string; name: string }[];
-  dealOptions: { id: string; name: string }[];
-  submitLabel?: string;
+  members: { id: string; name: string }[];
+  submitLabel: string;
   cancelHref: string;
 };
 
-function penceToPoundsString(pence: number | null | undefined) {
-  if (pence == null) return "";
-  return (pence / 100).toFixed(2);
-}
-
-export function ContractForm({
-  action,
-  defaultValues,
-  organizationOptions,
-  dealOptions,
-  submitLabel = "Save contract",
-  cancelHref,
-}: ContractFormProps) {
-  const { state, pending, onSubmit } = useActionForm(action);
+export function ContractForm({ action, defaults, members, submitLabel, cancelHref }: ContractFormProps) {
+  const { state, pending, props } = useActionForm(action);
+  const errors = state?.fieldErrors ?? {};
+  const [value, setValue] = useState(defaults.valuePence == null ? "" : (defaults.valuePence / 100).toFixed(2));
+  const [period, setPeriod] = useState(defaults.billingPeriod);
+  const [currency, setCurrency] = useState(defaults.currency ?? "GBP");
+  const pence = moneyField.safeParse(value).data ?? null;
+  const sign = currencySign(currency);
 
   return (
-    <form onSubmit={onSubmit} className="space-y-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>Contract</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2">
-          <div className="grid gap-2 sm:col-span-2">
-            <Label htmlFor="name">Name *</Label>
-            <Input
+    <form {...props} className="grid gap-4">
+      {/* Visible, or the company and deal pickers are cut off at the edge of the card. */}
+      <Section title="What it is" className="overflow-visible">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Name" htmlFor="name" error={errors.name} className="sm:col-span-2">
+            <input
               id="name"
               name="name"
-              required
-              placeholder="e.g. Acme — AI support retainer"
-              defaultValue={defaultValues?.name ?? ""}
-              disabled={pending}
+              className="input"
+              defaultValue={defaults.name}
+              placeholder="Acme support retainer"
+              aria-invalid={Boolean(errors.name)}
             />
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="status">Status</Label>
-            <Select name="status" defaultValue={defaultValues?.status ?? "active"}>
-              <SelectTrigger id="status" disabled={pending}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
+          </Field>
+          <Field label="Company" htmlFor="organizationId" error={errors.organizationId} optional>
+            <EntityPicker id="organizationId" name="organizationId" kind="organization" defaultValue={defaults.organization} />
+          </Field>
+          <Field label="Deal it came from" htmlFor="dealId" error={errors.dealId} optional>
+            <EntityPicker id="dealId" name="dealId" kind="deal" defaultValue={defaults.deal} />
+          </Field>
+          <Field label="Owner" htmlFor="ownerId" error={errors.ownerId} hint="Is told when it is about to end.">
+            <select id="ownerId" name="ownerId" className="input" defaultValue={defaults.ownerId ?? ""}>
+              <option value="">Nobody: tell everyone</option>
+              {members.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {defaults.status ? (
+            <Field label="Status" htmlFor="status" error={errors.status}>
+              <select id="status" name="status" className="input" defaultValue={defaults.status}>
                 {CONTRACT_STATUSES.map((s) => (
-                  <SelectItem key={s} value={s}>
-                    {CONTRACT_STATUS_LABELS[s]}
-                  </SelectItem>
+                  <option key={s} value={s}>
+                    {CONTRACT_STATUS[s].label}
+                  </option>
                 ))}
-              </SelectContent>
-            </Select>
-          </div>
+              </select>
+            </Field>
+          ) : null}
+        </div>
+      </Section>
 
-          <div className="grid gap-2">
-            <Label htmlFor="autoRenew">Auto-renews</Label>
-            <Select
-              name="autoRenew"
-              defaultValue={defaultValues?.autoRenew ? "yes" : "no"}
-            >
-              <SelectTrigger id="autoRenew" disabled={pending}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="no">No — needs an active renewal</SelectItem>
-                <SelectItem value="yes">Yes — rolls over automatically</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="valuePounds">Value per period (£)</Label>
-            <Input
-              id="valuePounds"
-              name="valuePounds"
-              type="number"
-              min={0}
-              step="0.01"
-              placeholder="0.00"
-              defaultValue={penceToPoundsString(defaultValues?.valuePence)}
-              disabled={pending}
-            />
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="billingPeriod">Billing period</Label>
-            <Select
+      <Section title="Price">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Billed" htmlFor="billingPeriod" error={errors.billingPeriod}>
+            <select
+              id="billingPeriod"
               name="billingPeriod"
-              defaultValue={defaultValues?.billingPeriod ?? "monthly"}
+              className="input"
+              value={period}
+              onChange={(e) => setPeriod(e.target.value as ContractBillingPeriod)}
             >
-              <SelectTrigger id="billingPeriod" disabled={pending}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {CONTRACT_BILLING_PERIODS.map((p) => (
-                  <SelectItem key={p} value={p}>
-                    {CONTRACT_PERIOD_LABELS[p]}
-                  </SelectItem>
+              {CONTRACT_BILLING_PERIODS.map((p) => (
+                <option key={p} value={p}>
+                  {BILLING_PERIOD_LABELS[p]}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field
+            label={period === "one_off" ? `Amount (${sign})` : `Amount each time (${sign})`}
+            htmlFor="valuePence"
+            optional
+            error={errors.valuePence ?? errors.currency}
+            hint={
+              period === "one_off"
+                ? "One-off work is not counted as recurring revenue."
+                : pence
+                  ? `${formatMoney(yearlyPence(pence, period), currency)} over a year`
+                  : undefined
+            }
+          >
+            <div className="flex gap-2">
+              <input
+                id="valuePence"
+                name="valuePence"
+                className="input t-num"
+                inputMode="decimal"
+                autoComplete="off"
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                aria-invalid={Boolean(errors.valuePence)}
+              />
+              <select
+                name="currency"
+                aria-label="Currency"
+                className="input w-24"
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value)}
+              >
+                {[...new Set([...CURRENCIES, defaults.currency ?? "GBP"])].map((c) => (
+                  <option key={c}>{c}</option>
                 ))}
-              </SelectContent>
-            </Select>
-          </div>
+              </select>
+            </div>
+          </Field>
+        </div>
+      </Section>
 
-          <div className="grid gap-2">
-            <Label htmlFor="startDate">Start date *</Label>
-            <Input
+      <Section title="Dates">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Starts on" htmlFor="startDate" error={errors.startDate}>
+            <input
               id="startDate"
               name="startDate"
               type="date"
-              required
-              defaultValue={defaultValues?.startDate ?? ""}
-              disabled={pending}
+              className="input"
+              defaultValue={defaults.startDate}
+              aria-invalid={Boolean(errors.startDate)}
             />
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="endDate">Renewal date *</Label>
-            <Input
+          </Field>
+          <Field label="Ends on" htmlFor="endDate" error={errors.endDate}>
+            <input
               id="endDate"
               name="endDate"
               type="date"
-              required
-              defaultValue={defaultValues?.endDate ?? ""}
-              disabled={pending}
+              className="input"
+              defaultValue={defaults.endDate}
+              aria-invalid={Boolean(errors.endDate)}
             />
-          </div>
+          </Field>
+          {period === "one_off" ? null : (
+            <Field label="When it ends" htmlFor="autoRenew" error={errors.autoRenew} className="sm:col-span-2">
+              <select id="autoRenew" name="autoRenew" className="input" defaultValue={defaults.autoRenew ? "yes" : "no"}>
+                <option value="no">Somebody has to renew it</option>
+                <option value="yes">It renews by itself for the same length of time</option>
+              </select>
+            </Field>
+          )}
+          <Field label="Notes" htmlFor="notes" error={errors.notes} optional className="sm:col-span-2">
+            <textarea id="notes" name="notes" className="input" rows={3} defaultValue={defaults.notes ?? ""} />
+          </Field>
+        </div>
+      </Section>
 
-          <div className="grid gap-2 sm:col-span-2">
-            <Label htmlFor="organizationId">Organization</Label>
-            <Select
-              name="organizationId"
-              defaultValue={defaultValues?.organizationId ?? ""}
-            >
-              <SelectTrigger id="organizationId" disabled={pending}>
-                <SelectValue placeholder="None" />
-              </SelectTrigger>
-              <SelectContent>
-                {organizationOptions.length === 0 ? (
-                  <div className="px-2 py-1.5 text-sm text-muted-foreground">
-                    No organizations yet
-                  </div>
-                ) : (
-                  organizationOptions.map((o) => (
-                    <SelectItem key={o.id} value={o.id}>
-                      {o.name}
-                    </SelectItem>
-                  ))
-                )}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="grid gap-2 sm:col-span-2">
-            <Label htmlFor="dealId">Source deal (the won deal this came from)</Label>
-            <Select name="dealId" defaultValue={defaultValues?.dealId ?? ""}>
-              <SelectTrigger id="dealId" disabled={pending}>
-                <SelectValue placeholder="None" />
-              </SelectTrigger>
-              <SelectContent>
-                {dealOptions.length === 0 ? (
-                  <div className="px-2 py-1.5 text-sm text-muted-foreground">
-                    No deals yet
-                  </div>
-                ) : (
-                  dealOptions.map((d) => (
-                    <SelectItem key={d.id} value={d.id}>
-                      {d.name}
-                    </SelectItem>
-                  ))
-                )}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="grid gap-2 sm:col-span-2">
-            <Label htmlFor="notes">Notes</Label>
-            <Textarea
-              id="notes"
-              name="notes"
-              rows={3}
-              defaultValue={defaultValues?.notes ?? ""}
-              disabled={pending}
-            />
-          </div>
-        </CardContent>
-      </Card>
-
-      {state?.error ? (
-        <p className="text-sm text-destructive">{state.error}</p>
-      ) : null}
-
-      <div className="flex items-center justify-end gap-2">
-        <Button variant="outline" type="button" asChild disabled={pending}>
-          <Link href={cancelHref}>Cancel</Link>
-        </Button>
-        <Button type="submit" disabled={pending}>
-          {pending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-          {submitLabel}
-        </Button>
+      <FormError>{state?.error}</FormError>
+      <div className="flex justify-end gap-2">
+        <Link href={cancelHref} className="btn">
+          Cancel
+        </Link>
+        <SubmitButton pending={pending}>{submitLabel}</SubmitButton>
       </div>
     </form>
   );

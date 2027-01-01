@@ -1,61 +1,56 @@
 import "server-only";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, count, eq, gte, inArray, isNotNull, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
-import { contracts, deals } from "@/lib/db/schema";
-import type {
-  ForecastResult,
-  FunnelResult,
-  RecurringResult,
-  ReportPeriod,
-  WinLossResult,
-} from "./types";
-import { computeForecast } from "./forecast";
-import { computeWinLoss, type WinLossDealRow } from "./win-loss";
-import { computeFunnel } from "./funnel";
-import { computeRecurring, type ContractRow } from "./recurring";
+import { activities } from "@/lib/db/schema";
 
-export async function forecastByMonth(workspaceId: string): Promise<ForecastResult> {
+import type { StageMoveRecord } from "./metrics";
+import type { Dates } from "./period";
+
+/** Every stage change on deals, from their timelines. */
+export async function getStageMoves(workspaceId: string): Promise<StageMoveRecord[]> {
   const rows = await db
-    .select({ stage: deals.stage, valuePence: deals.valuePence, closeDate: deals.closeDate })
-    .from(deals)
-    .where(eq(deals.workspaceId, workspaceId));
-  return computeForecast(rows, new Date());
+    .select({ dealId: activities.subjectId, metadata: activities.metadata })
+    .from(activities)
+    .where(
+      and(
+        eq(activities.workspaceId, workspaceId),
+        eq(activities.type, "status_change"),
+        eq(activities.subjectType, "deal"),
+      ),
+    );
+  return rows.map(({ dealId, metadata }) => {
+    const { fromStage, toStage } = (metadata ?? {}) as Record<string, unknown>;
+    return { dealId, fromStage, toStage };
+  });
 }
 
-export async function winLoss(workspaceId: string, period: ReportPeriod): Promise<WinLossResult> {
-  const rows = await db
-    .select({
-      stage: deals.stage,
-      stageChangedAt: deals.stageChangedAt,
-      lostReason: deals.lostReason,
-    })
-    .from(deals)
-    .where(and(eq(deals.workspaceId, workspaceId), inArray(deals.stage, ["won", "lost"])));
-  return computeWinLoss(rows as WinLossDealRow[], new Date(), period);
-}
+const COUNTED = ["call", "meeting", "email", "note", "task_completed", "quote_sent", "status_change"] as const;
+export type CountedActivity = (typeof COUNTED)[number];
 
-export async function pipelineFunnel(workspaceId: string): Promise<FunnelResult> {
-  const rows = await db
-    .select({ stage: deals.stage })
-    .from(deals)
-    .where(eq(deals.workspaceId, workspaceId));
-  return computeFunnel(rows);
-}
-
-export async function recurringRevenue(
+/** What each person did between two UK dates, as counts per kind of activity. */
+export async function getActivityByPerson(
   workspaceId: string,
-  period: ReportPeriod,
-): Promise<RecurringResult> {
+  { from, to }: Dates,
+): Promise<Map<string, Partial<Record<CountedActivity, number>>>> {
+  const day = sql`(${activities.occurredAt} at time zone 'Europe/London')::date`;
   const rows = await db
-    .select({
-      status: contracts.status,
-      valuePence: contracts.valuePence,
-      billingPeriod: contracts.billingPeriod,
-      endDate: contracts.endDate,
-      updatedAt: contracts.updatedAt,
-    })
-    .from(contracts)
-    .where(eq(contracts.workspaceId, workspaceId));
-  return computeRecurring(rows as ContractRow[], new Date(), period);
+    .select({ userId: activities.createdBy, type: activities.type, n: count() })
+    .from(activities)
+    .where(
+      and(
+        eq(activities.workspaceId, workspaceId),
+        isNotNull(activities.createdBy),
+        inArray(activities.type, [...COUNTED]),
+        // The first lets the index narrow it down. The second is exact.
+        gte(activities.occurredAt, sql`${from}::date - 1`),
+        sql`${day} between ${from}::date and ${to}::date`,
+      ),
+    )
+    .groupBy(activities.createdBy, activities.type);
+  const people = new Map<string, Partial<Record<CountedActivity, number>>>();
+  for (const row of rows) {
+    if (row.userId) people.set(row.userId, { ...people.get(row.userId), [row.type]: row.n });
+  }
+  return people;
 }

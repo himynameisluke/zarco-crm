@@ -1,37 +1,23 @@
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import type { Metadata } from "next";
+
+import { oneParam } from "@/lib/ids";
+import { safeNextPath } from "@/lib/safe-next";
 
 import { LoginForm } from "./login-form";
 
-function isSafeNext(value: string | undefined): value is string {
-  return !!value && value.startsWith("/") && !value.startsWith("//");
-}
+export const metadata: Metadata = { title: "Sign in" };
 
 export default async function LoginPage({
   searchParams,
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const raw = await searchParams;
-  const nextValue = typeof raw.next === "string" ? raw.next : undefined;
-  const next = isSafeNext(nextValue) ? nextValue : null;
-
+  const { next, email } = await searchParams;
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Sign in to Zarco CRM</CardTitle>
-        <CardDescription>
-          Sign in with your email and password.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <LoginForm next={next} />
-      </CardContent>
-    </Card>
+    <>
+      <h1 className="text-lg font-semibold">Sign in</h1>
+      <p className="mt-0.5 mb-5 text-ink-3">Zarco&rsquo;s customers, pipeline and email.</p>
+      <LoginForm next={safeNextPath(oneParam(next))} email={oneParam(email)?.slice(0, 320)} />
+    </>
   );
 }

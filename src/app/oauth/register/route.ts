@@ -1,83 +1,71 @@
-import { NextResponse, type NextRequest } from "next/server";
+import type { NextRequest } from "next/server";
 import { z } from "zod";
 
+import { readBody } from "@/lib/body-limit";
 import { db } from "@/lib/db";
 import { oauthClients } from "@/lib/db/schema";
-import { isValidRedirectUri } from "@/lib/oauth/validation";
+import { OAUTH_CONSTANTS } from "@/lib/oauth/config";
+import { isAllowedRedirectUri } from "@/lib/oauth/redirect-uri";
+import { oauthError, oauthJson, overLimit } from "@/lib/oauth/respond";
+import { clientIp } from "@/lib/rate-limit";
 
 /**
- * RFC 7591 Dynamic Client Registration.
- *
- * MCP clients (Claude.ai, Claude Desktop, etc.) discover this endpoint via
- * authorization-server metadata and register themselves before initiating
- * the OAuth flow. We only support public clients (no client_secret) using
- * PKCE — that's how Claude clients work in practice.
+ * Dynamic client registration (RFC 7591). An assistant finds this address in
+ * our metadata and registers itself before it asks anybody for access. Nothing
+ * it says about itself is checked, which is why the approval page shows where
+ * it sends people and not just its name. Clients have no secret: PKCE stands in.
  */
-
 const registrationSchema = z.object({
-  redirect_uris: z.array(z.string()).min(1, "redirect_uris is required"),
+  redirect_uris: z.array(z.string().max(500)).min(1, "redirect_uris is required").max(5),
   client_name: z.string().max(200).optional(),
-  // Echoed back unmodified. Accepted for spec compliance, but we enforce the
-  // grant/auth method we support regardless of what the client requests.
-  grant_types: z.array(z.string()).optional(),
-  response_types: z.array(z.string()).optional(),
-  token_endpoint_auth_method: z.string().optional(),
 });
 
-function err(error: string, description: string, status = 400) {
-  return NextResponse.json(
-    { error, error_description: description },
-    { status },
-  );
-}
+// Control characters, and the marks that reverse or hide text.
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 export async function POST(request: NextRequest) {
+  const limited = await overLimit(`oauth-register:${clientIp(request.headers)}`, 20, 60 * 60);
+  if (limited) return limited;
+
+  const text = await readBody(request, 16 * 1024);
+  if (text === null) return oauthError("invalid_client_metadata", "The request is too large", 413);
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(text);
   } catch {
-    return err("invalid_request", "Request body must be valid JSON");
+    return oauthError("invalid_client_metadata", "Request body must be valid JSON");
   }
-
   const parsed = registrationSchema.safeParse(body);
   if (!parsed.success) {
-    return err("invalid_request", parsed.error.issues[0]?.message ?? "Invalid request");
+    return oauthError("invalid_client_metadata", parsed.error.issues[0]?.message ?? "Invalid request");
   }
 
-  const { redirect_uris, client_name } = parsed.data;
-
-  for (const uri of redirect_uris) {
-    if (!isValidRedirectUri(uri)) {
-      return err(
-        "invalid_redirect_uri",
-        `redirect_uri '${uri}' is not allowed (require https or http://localhost)`,
-      );
-    }
+  const { redirect_uris } = parsed.data;
+  if (!redirect_uris.every((uri) => isAllowedRedirectUri(uri))) {
+    return oauthError("invalid_redirect_uri", "This CRM does not send people to one of those addresses");
   }
+  const clientName =
+    (parsed.data.client_name ?? "").replace(UNPRINTABLE, " ").trim().slice(0, 80) || "Unnamed MCP client";
 
+  const registered = {
+    grantTypes: [...OAUTH_CONSTANTS.GRANT_TYPES],
+    tokenEndpointAuthMethod: "none",
+  };
   const [client] = await db
     .insert(oauthClients)
-    .values({
-      clientName: client_name ?? "Unnamed MCP client",
-      redirectUris: redirect_uris,
-      grantTypes: ["authorization_code"],
-      tokenEndpointAuthMethod: "none",
-    })
-    .returning({
-      id: oauthClients.id,
-      registeredAt: oauthClients.registeredAt,
-    });
+    .values({ clientName, redirectUris: redirect_uris, ...registered })
+    .returning({ id: oauthClients.id, registeredAt: oauthClients.registeredAt });
 
-  return NextResponse.json(
+  return oauthJson(
     {
       client_id: client.id,
       client_id_issued_at: Math.floor(client.registeredAt.getTime() / 1000),
-      client_name: client_name ?? "Unnamed MCP client",
+      client_name: clientName,
       redirect_uris,
-      grant_types: ["authorization_code"],
-      response_types: ["code"],
-      token_endpoint_auth_method: "none",
+      grant_types: registered.grantTypes,
+      response_types: OAUTH_CONSTANTS.RESPONSE_TYPES,
+      token_endpoint_auth_method: registered.tokenEndpointAuthMethod,
     },
-    { status: 201 },
+    201,
   );
 }

@@ -2,14 +2,25 @@ import { z } from "zod";
 import { and, asc, eq, lte, sql } from "drizzle-orm";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
+import { contractProblem } from "@/app/(app)/renewals/schema";
+import { businessDateString } from "@/lib/dates/business";
+import { becomeCustomer } from "@/lib/crm/customers";
 import { db } from "@/lib/db";
 import { contracts, organizations } from "@/lib/db/schema";
+import { addDays } from "@/lib/renewals/dates";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
+import { dateInput } from "../inputs";
 import { entityInWorkspace } from "../scope";
 
 const STATUS_VALUES = ["active", "renewed", "lapsed", "cancelled"] as const;
 const PERIOD_VALUES = ["monthly", "quarterly", "annual", "one_off"] as const;
+
+const invalidTerms = ({ field, message }: NonNullable<ReturnType<typeof contractProblem>>) =>
+  textResult({
+    error: field === "endDate" ? "invalid_dates" : "invalid_terms",
+    message: field === "endDate" ? "endDate (renewal date) must be after startDate" : message,
+  });
 
 export function registerContractTools(server: McpServer) {
   server.registerTool(
@@ -26,17 +37,13 @@ export function registerContractTools(server: McpServer) {
     },
     async ({ status, dueWithinDays, limit }, { authInfo }) => {
       const { workspaceId } = await requireMcpWorkspace(authInfo);
+      const today = businessDateString();
 
       const filters = [
         eq(contracts.workspaceId, workspaceId),
         status ? eq(contracts.status, status) : undefined,
         dueWithinDays
-          ? lte(
-              contracts.endDate,
-              new Date(Date.now() + dueWithinDays * 24 * 60 * 60 * 1000)
-                .toISOString()
-                .slice(0, 10),
-            )
+          ? lte(contracts.endDate, addDays(today, dueWithinDays))
           : undefined,
       ].filter(Boolean) as Parameters<typeof and>[number][];
 
@@ -54,7 +61,7 @@ export function registerContractTools(server: McpServer) {
           renewalDealId: contracts.renewalDealId,
           organizationId: contracts.organizationId,
           organizationName: organizations.name,
-          daysUntilRenewal: sql<number>`(${contracts.endDate} - current_date)::int`,
+          daysUntilRenewal: sql<number>`(${contracts.endDate} - ${today}::date)::int`,
         })
         .from(contracts)
         .leftJoin(
@@ -87,10 +94,10 @@ export function registerContractTools(server: McpServer) {
           .describe("The won deal this contract came from"),
         status: z.enum(STATUS_VALUES).default("active"),
         valuePence: z.number().int().min(0).max(1_000_000_000_00).optional(),
-        currency: z.string().trim().length(3).default("GBP"),
+        currency: z.string().trim().regex(/^[A-Za-z]{3}$/, "Use a currency code such as GBP").toUpperCase().default("GBP"),
         billingPeriod: z.enum(PERIOD_VALUES).default("monthly"),
-        startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD"),
-        endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD"),
+        startDate: dateInput,
+        endDate: dateInput,
         autoRenew: z.boolean().default(false),
         notes: z.string().trim().max(5000).optional(),
       },
@@ -99,12 +106,8 @@ export function registerContractTools(server: McpServer) {
     async (input, { authInfo }) => {
       const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
 
-      if (input.endDate < input.startDate) {
-        return textResult({
-          error: "invalid_dates",
-          message: "endDate (renewal date) must be after startDate",
-        });
-      }
+      const problem = contractProblem(input);
+      if (problem) return invalidTerms(problem);
       if (
         input.organizationId &&
         !(await entityInWorkspace("organization", input.organizationId, workspaceId))
@@ -142,6 +145,7 @@ export function registerContractTools(server: McpServer) {
           ownerId: userId,
         })
         .returning();
+      if (inserted.status === "active") await becomeCustomer(db, workspaceId, inserted);
 
       if (input.dealId) {
         await auditMcpWrite({
@@ -170,15 +174,10 @@ export function registerContractTools(server: McpServer) {
         name: z.string().trim().min(1).max(200).optional(),
         status: z.enum(STATUS_VALUES).optional(),
         valuePence: z.number().int().min(0).max(1_000_000_000_00).optional(),
+        currency: z.string().trim().regex(/^[A-Za-z]{3}$/, "Use a currency code such as GBP").toUpperCase().optional(),
         billingPeriod: z.enum(PERIOD_VALUES).optional(),
-        startDate: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-          .optional(),
-        endDate: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-          .optional(),
+        startDate: dateInput.optional(),
+        endDate: dateInput.optional(),
         autoRenew: z.boolean().optional(),
         notes: z.string().trim().max(5000).nullable().optional(),
         organizationId: z
@@ -204,29 +203,36 @@ export function registerContractTools(server: McpServer) {
         });
       }
 
-      const updateValues: Record<string, unknown> = { updatedAt: new Date() };
-      if (patch.organizationId !== undefined)
-        updateValues.organizationId = patch.organizationId;
-      if (patch.name !== undefined) updateValues.name = patch.name;
-      if (patch.status !== undefined) updateValues.status = patch.status;
-      if (patch.valuePence !== undefined) updateValues.valuePence = patch.valuePence;
-      if (patch.billingPeriod !== undefined)
-        updateValues.billingPeriod = patch.billingPeriod;
-      if (patch.startDate !== undefined) updateValues.startDate = patch.startDate;
-      if (patch.endDate !== undefined) updateValues.endDate = patch.endDate;
-      if (patch.autoRenew !== undefined) updateValues.autoRenew = patch.autoRenew;
-      if (patch.notes !== undefined) updateValues.notes = patch.notes;
+      // Checked against the row as it stands, so that changing one date cannot
+      // leave it before the other.
+      const result = await db.transaction(async (tx) => {
+        const mine = and(eq(contracts.id, id), eq(contracts.workspaceId, workspaceId));
+        const [before] = await tx.select().from(contracts).where(mine).for("update");
+        if (!before) return { missing: true as const };
+        const problem = contractProblem({
+          startDate: patch.startDate ?? before.startDate,
+          endDate: patch.endDate ?? before.endDate,
+          billingPeriod: patch.billingPeriod ?? before.billingPeriod,
+          autoRenew: patch.autoRenew ?? before.autoRenew,
+        });
+        const touchesTerms = [patch.startDate, patch.endDate, patch.billingPeriod, patch.autoRenew].some((v) => v !== undefined);
+        if (problem && touchesTerms) return { problem };
 
-      const [updated] = await db
-        .update(contracts)
-        .set(updateValues)
-        .where(and(eq(contracts.id, id), eq(contracts.workspaceId, workspaceId)))
-        .returning();
-
-      if (!updated) return textResult({ error: "not_found", id });
+        const now = new Date();
+        const statusChanged = patch.status !== undefined && patch.status !== before.status;
+        const [updated] = await tx
+          .update(contracts)
+          .set({ ...patch, updatedAt: now, ...(statusChanged ? { statusChangedAt: now } : {}) })
+          .where(mine)
+          .returning();
+        return { updated };
+      });
+      if (result.missing) return textResult({ error: "not_found", id });
+      if (result.problem) return invalidTerms(result.problem);
+      const { updated } = result;
 
       if (updated.dealId) {
-        const changed = Object.keys(updateValues).filter((k) => k !== "updatedAt");
+        const changed = Object.entries(patch).flatMap(([key, value]) => (value === undefined ? [] : [key]));
         await auditMcpWrite({
           workspaceId,
           type: "note",

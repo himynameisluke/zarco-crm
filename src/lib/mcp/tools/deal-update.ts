@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { dateInput } from "../inputs";
+
 export const STAGE_VALUES = [
   "lead",
   "qualified",
@@ -18,11 +20,7 @@ export const UPDATE_DEAL_FIELDS = {
   type: z.enum(TYPE_VALUES).optional(),
   valuePence: z.number().int().min(0).max(1_000_000_000_00).optional(),
   currency: z.string().trim().length(3).optional(),
-  closeDate: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-    .nullable()
-    .optional(),
+  closeDate: dateInput.nullable().optional(),
   organizationId: z.string().uuid().nullable().optional(),
   primaryContactId: z.string().uuid().nullable().optional(),
 };
@@ -52,7 +50,7 @@ export type DealUpdatePlan =
 /* Splits a validated update_deal patch into plain column writes and a stage
    move. Stage never goes into `values` directly — stage transitions carry
    extra semantics (stageChangedAt, closeDate on won/lost, lostReason) that the
-   handler applies via stageTransitionValues. An empty patch is an ERROR: a
+   handler applies via changeDealStage. An empty patch is an ERROR: a
    write tool must never report success while writing nothing, because that is
    exactly how a model ends up telling a user "done" about a no-op. */
 export function planDealUpdate(patch: UpdateDealPatch): DealUpdatePlan {

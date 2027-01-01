@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   pgTable,
   pgSchema,
@@ -16,6 +17,18 @@ import {
   uniqueIndex,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
+
+import {
+  mailingLists,
+  mailboxes,
+  emailThreads,
+  sequenceEnrollments,
+} from "./schema-platform";
+
+// Email, marketing, licensing, finance, enrichment and team tables live in
+// schema-platform.ts. They are re-exported here so every import, and
+// drizzle-kit, keeps using this one module.
+export * from "./schema-platform";
 
 const authSchema = pgSchema("auth");
 // Supabase-managed table. We declare only the columns we read: id for FKs,
@@ -111,6 +124,7 @@ export const activitySource = pgEnum("activity_source", [
   "email_sync",
   "system",
   "mcp",
+  "calendar_sync",
 ]);
 
 export const subjectType = pgEnum("subject_type", [
@@ -152,6 +166,8 @@ export const campaignStatus = pgEnum("campaign_status", [
   "scheduled",
   "sending",
   "sent",
+  "paused",
+  "cancelled",
 ]);
 
 export const emailSendStatus = pgEnum("email_send_status", [
@@ -172,11 +188,10 @@ export const emailSendStatus = pgEnum("email_send_status", [
 // workspaces (their real "Zarco" workspace + a "Demo" workspace, etc) and
 // switches between them via a cookie-stored currentWorkspaceId.
 //
-// Defense in depth:
-//   - App-layer: every query scopes by workspaceId (the helper in
-//     src/lib/workspace/current.ts resolves it).
-//   - RLS: policies require the row's workspaceId to match one the user
-//     belongs to (see supabase/policies.sql).
+// Every query must filter on workspaceId (src/lib/workspace/current.ts resolves
+// it). Nothing else separates workspaces: the app connects as the Postgres role,
+// which row level security does not apply to. RLS is switched on with no
+// policies only to keep Supabase's public REST API shut.
 
 export const workspaceType = pgEnum("workspace_type", ["real", "demo"]);
 
@@ -195,6 +210,8 @@ export const workspaces = pgTable(
     // deleting a quote never causes a number to be reissued — unlike the old
     // count(*)+1 scheme.
     quoteCounter: integer("quote_counter").notNull().default(0),
+    // Workspace-wide preferences (src/lib/workspace/settings.ts owns the shape).
+    settings: jsonb("settings").notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -237,6 +254,29 @@ export const organizations = pgTable(
     website: text("website"),
     industry: text("industry"),
     employeeCount: integer("employee_count"),
+    // Where this company stands with us. Values: src/lib/crm/vocabulary.ts.
+    kind: text("kind").notNull().default("prospect"),
+    // An MSP's customer points at the MSP, a subsidiary at its parent.
+    parentId: uuid("parent_id").references((): AnyPgColumn => organizations.id, {
+      onDelete: "set null",
+    }),
+    phone: text("phone"),
+    linkedinUrl: text("linkedin_url"),
+    description: text("description"),
+    logoUrl: text("logo_url"),
+    addressLine: text("address_line"),
+    city: text("city"),
+    postcode: text("postcode"),
+    country: text("country"),
+    companyNumber: text("company_number"),
+    annualRevenuePence: bigint("annual_revenue_pence", { mode: "number" }),
+    leadSource: text("lead_source"),
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
+    custom: jsonb("custom").notNull().default({}),
+    // What we looked up on the public web, and when (src/lib/enrichment).
+    enrichment: jsonb("enrichment").notNull().default({}),
+    enrichedAt: timestamp("enriched_at", { withTimezone: true }),
+    lastContactedAt: timestamp("last_contacted_at", { withTimezone: true }),
     notes: text("notes"),
     ownerId: uuid("owner_id").references(() => authUsers.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -245,6 +285,8 @@ export const organizations = pgTable(
   (t) => [
     index("organizations_workspace_idx").on(t.workspaceId),
     index("organizations_domain_idx").on(t.domain),
+    index("organizations_workspace_updated_idx").on(t.workspaceId, t.updatedAt),
+    index("organizations_parent_idx").on(t.parentId),
   ],
 );
 
@@ -264,6 +306,17 @@ export const contacts = pgTable(
     organizationId: uuid("organization_id").references(() => organizations.id, {
       onDelete: "set null",
     }),
+    // Values for both: src/lib/crm/vocabulary.ts.
+    lifecycleStage: text("lifecycle_stage").notNull().default("lead"),
+    leadSource: text("lead_source"),
+    location: text("location"),
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
+    // 0-100, recomputed by the scoring job (src/lib/crm/score.ts).
+    score: integer("score").notNull().default(0),
+    custom: jsonb("custom").notNull().default({}),
+    // Last email, call or meeting in either direction, and their last reply.
+    lastContactedAt: timestamp("last_contacted_at", { withTimezone: true }),
+    lastReplyAt: timestamp("last_reply_at", { withTimezone: true }),
     notes: text("notes"),
     ownerId: uuid("owner_id").references(() => authUsers.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -272,6 +325,8 @@ export const contacts = pgTable(
   (t) => [
     index("contacts_workspace_idx").on(t.workspaceId),
     index("contacts_email_idx").on(t.email),
+    index("contacts_workspace_email_idx").on(t.workspaceId, sql`lower(${t.email})`),
+    index("contacts_workspace_updated_idx").on(t.workspaceId, t.updatedAt),
     index("contacts_org_idx").on(t.organizationId),
   ],
 );
@@ -288,10 +343,23 @@ export const deals = pgTable(
     stage: dealStage("stage").notNull().default("lead"),
     valuePence: bigint("value_pence", { mode: "number" }),
     currency: text("currency").notNull().default("GBP"),
+    // Expected close date while open, the actual one once won or lost.
     closeDate: date("close_date"),
+    // What closeDate said before the deal closed, put back if it reopens.
+    expectedCloseDate: date("expected_close_date"),
     // Why the deal was lost — set when stage transitions to 'lost'. The
     // single most useful field for win/loss reporting later.
     lostReason: text("lost_reason"),
+    description: text("description"),
+    leadSource: text("lead_source"),
+    // The next thing that has to happen, and by when.
+    nextStep: text("next_step"),
+    nextStepDate: date("next_step_date"),
+    // Overrides the stage's default weight in every forecast. 0-100.
+    probability: integer("probability"),
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
+    custom: jsonb("custom").notNull().default({}),
+    lastActivityAt: timestamp("last_activity_at", { withTimezone: true }),
     // When the deal last changed stage. Powers TRUE days-in-stage on the
     // kanban (updatedAt resets on any edit, which lied about stage age).
     stageChangedAt: timestamp("stage_changed_at", { withTimezone: true })
@@ -312,6 +380,8 @@ export const deals = pgTable(
     index("deals_org_idx").on(t.organizationId),
     index("deals_stage_idx").on(t.stage),
     index("deals_owner_idx").on(t.ownerId),
+    index("deals_workspace_stage_idx").on(t.workspaceId, t.stage),
+    index("deals_contact_idx").on(t.primaryContactId),
   ],
 );
 
@@ -355,6 +425,9 @@ export const contracts = pgTable(
     // The won deal this contract came from.
     dealId: uuid("deal_id").references(() => deals.id, { onDelete: "set null" }),
     status: contractStatus("status").notNull().default("active"),
+    // When status last changed. Reports count renewals and losses by this, not
+    // by updated_at, which moves whenever somebody fixes a typo.
+    statusChangedAt: timestamp("status_changed_at", { withTimezone: true }).notNull().defaultNow(),
     // Value per billing period (e.g. £2,000 monthly), not lifetime value.
     valuePence: bigint("value_pence", { mode: "number" }),
     currency: text("currency").notNull().default("GBP"),
@@ -382,6 +455,7 @@ export const contracts = pgTable(
     index("contracts_deal_idx").on(t.dealId),
     index("contracts_end_idx").on(t.endDate),
     index("contracts_status_idx").on(t.status),
+    index("contracts_renewal_deal_idx").on(t.renewalDealId),
   ],
 );
 
@@ -438,6 +512,7 @@ export const projects = pgTable(
     index("projects_org_idx").on(t.organizationId),
     index("projects_phase_idx").on(t.currentPhaseId),
     index("projects_health_idx").on(t.health),
+    index("projects_template_idx").on(t.templateId),
   ],
 );
 
@@ -644,11 +719,16 @@ export const activities = pgTable(
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     createdBy: uuid("created_by").references(() => authUsers.id, { onDelete: "set null" }),
+    // Id in the system it came from ("graph-event:…"), so a sync never logs the
+    // same thing twice. Null for anything typed in by hand.
+    externalId: text("external_id"),
   },
   (t) => [
     index("activities_workspace_idx").on(t.workspaceId),
     index("activities_subject_idx").on(t.subjectType, t.subjectId),
     index("activities_occurred_idx").on(t.occurredAt),
+    index("activities_workspace_occurred_idx").on(t.workspaceId, t.occurredAt),
+    uniqueIndex("activities_external_idx").on(t.workspaceId, t.externalId),
   ],
 );
 
@@ -689,6 +769,7 @@ export const tasks = pgTable(
     index("tasks_status_idx").on(t.status),
     index("tasks_phase_idx").on(t.projectPhaseId),
     index("tasks_milestone_idx").on(t.milestoneId),
+    index("tasks_workspace_due_idx").on(t.workspaceId, t.status, t.dueAt),
   ],
 );
 
@@ -720,10 +801,25 @@ export const quotes = pgTable(
     currency: text("currency").notNull().default("GBP"),
     validUntil: date("valid_until"),
     notes: text("notes"),
+    terms: text("terms"),
     publicToken: uuid("public_token").notNull().defaultRandom().unique(),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     viewedAt: timestamp("viewed_at", { withTimezone: true }),
     acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    declinedAt: timestamp("declined_at", { withTimezone: true }),
+    declineReason: text("decline_reason"),
+    // Kept on the quote so it still says who it was for after the contact goes.
+    recipientName: text("recipient_name"),
+    recipientEmail: text("recipient_email"),
+    // Who accepted or declined, as they typed it, and the evidence: IP address,
+    // browser, and a hash of exactly what was on the page.
+    decidedByName: text("decided_by_name"),
+    decidedByEmail: text("decided_by_email"),
+    decisionEvidence: jsonb("decision_evidence").$type<Record<string, string>>(),
+    // The quote this one replaced.
+    revisionOfId: uuid("revision_of_id").references((): AnyPgColumn => quotes.id, {
+      onDelete: "set null",
+    }),
     createdBy: uuid("created_by").references(() => authUsers.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -733,6 +829,7 @@ export const quotes = pgTable(
     index("quotes_deal_idx").on(t.dealId),
     index("quotes_org_idx").on(t.organizationId),
     index("quotes_status_idx").on(t.status),
+    index("quotes_contact_idx").on(t.contactId),
     uniqueIndex("quotes_workspace_number_uq").on(t.workspaceId, t.quoteNumber),
   ],
 );
@@ -770,6 +867,19 @@ export const emailCampaigns = pgTable(
     status: campaignStatus("status").notNull().default("draft"),
     fromEmail: text("from_email").notNull(),
     fromName: text("from_name"),
+    replyTo: text("reply_to"),
+    // The line shown after the subject in most mail apps.
+    previewText: text("preview_text"),
+    listId: uuid("list_id").references((): AnyPgColumn => mailingLists.id, {
+      onDelete: "set null",
+    }),
+    // 'resend' for bulk sending, 'mailbox' to send from a connected mailbox.
+    transport: text("transport").$type<"resend" | "mailbox">().notNull().default("resend"),
+    mailboxId: uuid("mailbox_id").references((): AnyPgColumn => mailboxes.id, {
+      onDelete: "set null",
+    }),
+    trackOpens: boolean("track_opens").notNull().default(true),
+    trackClicks: boolean("track_clicks").notNull().default(true),
     scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     createdBy: uuid("created_by").references(() => authUsers.id, { onDelete: "set null" }),
@@ -881,6 +991,9 @@ export const oauthAuthorizationCodes = pgTable(
     }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    // Shared by this code and every token that descends from it, so replaying
+    // a used code or refresh token can revoke the lot.
+    grantId: uuid("grant_id").notNull().defaultRandom(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("oauth_codes_expires_idx").on(t.expiresAt)],
@@ -890,6 +1003,9 @@ export const oauthAccessTokens = pgTable(
   "oauth_access_tokens",
   {
     tokenHash: text("token_hash").primaryKey(),
+    kind: text("kind").$type<"access" | "refresh">().notNull().default("access"),
+    // See oauthAuthorizationCodes.grantId.
+    grantId: uuid("grant_id").notNull().defaultRandom(),
     clientId: uuid("client_id")
       .notNull()
       .references(() => oauthClients.id, { onDelete: "cascade" }),
@@ -909,6 +1025,7 @@ export const oauthAccessTokens = pgTable(
   (t) => [
     index("oauth_tokens_user_idx").on(t.userId),
     index("oauth_tokens_expires_idx").on(t.expiresAt),
+    index("oauth_tokens_grant_idx").on(t.grantId),
   ],
 );
 
@@ -928,6 +1045,36 @@ export const emailSends = pgTable(
     bodyHtml: text("body_html").notNull(),
     status: emailSendStatus("status").notNull().default("queued"),
     resendMessageId: text("resend_message_id"),
+    // One row per person per email we send, whatever sent it: a one-to-one
+    // email, a campaign, or a sequence step. Tracking hangs off this row.
+    kind: text("kind").$type<"direct" | "campaign" | "sequence">().notNull().default("campaign"),
+    // In the pixel and link URLs. Random, unguessable, says nothing by itself.
+    trackingToken: text("tracking_token").unique(),
+    trackOpens: boolean("track_opens").notNull().default(false),
+    trackClicks: boolean("track_clicks").notNull().default(false),
+    openCount: integer("open_count").notNull().default(0),
+    clickCount: integer("click_count").notNull().default(0),
+    lastOpenedAt: timestamp("last_opened_at", { withTimezone: true }),
+    lastClickedAt: timestamp("last_clicked_at", { withTimezone: true }),
+    repliedAt: timestamp("replied_at", { withTimezone: true }),
+    unsubscribedAt: timestamp("unsubscribed_at", { withTimezone: true }),
+    mailboxId: uuid("mailbox_id").references((): AnyPgColumn => mailboxes.id, {
+      onDelete: "set null",
+    }),
+    threadId: uuid("thread_id").references((): AnyPgColumn => emailThreads.id, {
+      onDelete: "set null",
+    }),
+    enrollmentId: uuid("enrollment_id").references((): AnyPgColumn => sequenceEnrollments.id, {
+      onDelete: "set null",
+    }),
+    sequenceStep: integer("sequence_step"),
+    // RFC 5322 Message-ID, to match a reply's In-Reply-To.
+    internetMessageId: text("internet_message_id"),
+    sentBy: uuid("sent_by").references(() => authUsers.id, { onDelete: "set null" }),
+    attempts: integer("attempts").notNull().default(0),
+    // Taken by a worker that is about to send it, so no two workers ever send
+    // the same row (src/lib/email/outbound.ts).
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
     openedAt: timestamp("opened_at", { withTimezone: true }),
@@ -941,5 +1088,9 @@ export const emailSends = pgTable(
     index("email_sends_campaign_idx").on(t.campaignId),
     index("email_sends_contact_idx").on(t.contactId),
     index("email_sends_status_idx").on(t.status),
+    index("email_sends_thread_idx").on(t.threadId),
+    index("email_sends_enrollment_idx").on(t.enrollmentId),
+    index("email_sends_internet_message_idx").on(t.internetMessageId),
+    index("email_sends_resend_idx").on(t.resendMessageId),
   ],
 );

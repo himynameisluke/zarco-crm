@@ -2,8 +2,10 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db";
-import { workspaceMembers } from "@/lib/db/schema";
+import { oauthClients, workspaceMembers } from "@/lib/db/schema";
 import { getPrimaryWorkspaceIdForUser } from "@/lib/workspace/current";
+
+import { ToolProblem } from "./plain-errors";
 
 /**
  * Extracts the bound user id from the MCP request's auth context.
@@ -19,11 +21,11 @@ export type McpAuthContext = {
 
 export function getMcpContext(authInfo: AuthInfo | undefined): McpAuthContext {
   if (!authInfo) {
-    throw new Error("MCP request reached a tool without auth info");
+    throw new ToolProblem("MCP request reached a tool without auth info");
   }
   const userId = (authInfo.extra as Record<string, unknown> | undefined)?.userId;
   if (typeof userId !== "string") {
-    throw new Error("MCP auth info missing userId");
+    throw new ToolProblem("MCP auth info missing userId");
   }
   return {
     userId,
@@ -72,7 +74,7 @@ export async function requireMcpWorkspace(
       )
       .limit(1);
     if (!membership) {
-      throw new Error(
+      throw new ToolProblem(
         "This connection is bound to a workspace you no longer belong to. Reconnect from the workspace you want it to act in.",
       );
     }
@@ -81,9 +83,18 @@ export async function requireMcpWorkspace(
 
   const workspaceId = await getPrimaryWorkspaceIdForUser(ctx.userId);
   if (!workspaceId) {
-    throw new Error("User has no workspace; cannot perform this action");
+    throw new ToolProblem("User has no workspace; cannot perform this action");
   }
   return { ...ctx, workspaceId };
+}
+
+/** What the assistant calls itself, for the history page. */
+export async function mcpClientName(clientId: string): Promise<string | null> {
+  const [client] = await db
+    .select({ name: oauthClients.clientName })
+    .from(oauthClients)
+    .where(eq(oauthClients.id, clientId));
+  return client?.name ?? null;
 }
 
 /**

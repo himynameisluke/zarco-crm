@@ -1,17 +1,12 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 /**
- * Generates a 256-bit access token, base64url-encoded.
- *
- * Returns both the plaintext (to send to the client once) and its SHA-256
- * hash (to store in the DB). We never persist the plaintext — token lookups
- * hash the incoming bearer and compare to the stored hash.
+ * A new code or token: the text to hand out once, and the hash to store. The
+ * text itself is never stored, so a copy of the database lets nobody in.
  */
-export function generateAccessToken(): { plaintext: string; hash: string } {
-  const bytes = randomBytes(32);
-  const plaintext = bytes.toString("base64url");
-  const hash = createHash("sha256").update(plaintext).digest("hex");
-  return { plaintext, hash };
+export function generateToken(): { plaintext: string; hash: string } {
+  const plaintext = randomBytes(32).toString("base64url");
+  return { plaintext, hash: hashToken(plaintext) };
 }
 
 export function hashToken(plaintext: string): string {
@@ -19,17 +14,11 @@ export function hashToken(plaintext: string): string {
 }
 
 /**
- * PKCE S256 verification (RFC 7636 §4.6).
- * The challenge stored at /authorize must equal base64url(SHA-256(verifier))
- * sent at /token.
+ * PKCE (RFC 7636, 4.6): the challenge sent to /oauth/authorize must be the
+ * hash of the verifier sent to /oauth/token.
  */
 export function verifyPkceS256(verifier: string, storedChallenge: string): boolean {
-  const computed = createHash("sha256").update(verifier).digest("base64url");
-  // Length-equal short strings, but use constant-time anyway.
-  if (computed.length !== storedChallenge.length) return false;
-  let diff = 0;
-  for (let i = 0; i < computed.length; i++) {
-    diff |= computed.charCodeAt(i) ^ storedChallenge.charCodeAt(i);
-  }
-  return diff === 0;
+  const computed = createHash("sha256").update(verifier).digest();
+  const stored = Buffer.from(storedChallenge, "base64url");
+  return computed.length === stored.length && timingSafeEqual(computed, stored);
 }

@@ -1,81 +1,67 @@
-import { asc, desc, eq } from "drizzle-orm";
-import { Layers } from "lucide-react";
+import type { Metadata } from "next";
 
-import { db } from "@/lib/db";
-import { deals, organizations } from "@/lib/db/schema";
+import { Page } from "@/components/kit/page";
+import { Topbar } from "@/components/nav/topbar";
+import { ProjectForm } from "@/components/projects/project-form";
 import { requireUser } from "@/lib/auth";
+import { subjectNames } from "@/lib/crm/subjects";
+import { businessDateString } from "@/lib/dates/business";
+import { isUuid, oneParam } from "@/lib/ids";
+import { listProjectTemplatesForWorkspace, listTemplateItems } from "@/lib/projects/queries";
+import { lookUpDeal } from "@/lib/quotes/links";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
-import { listTemplates, getTemplateDetail } from "@/lib/projects/queries";
-import { Topbar } from "@/components/nav/topbar";
-import { ProjectWizard, type WizardTemplate } from "@/components/projects/detail/project-wizard";
 
+import { createProject } from "../actions";
+
+export const metadata: Metadata = { title: "New project" };
+
+/** `?dealId=` and `?organizationId=` fill in who it is for. */
 export default async function NewProjectPage({
   searchParams,
 }: {
-  searchParams: Promise<{ organizationId?: string; dealId?: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const user = await requireUser();
-  const workspace = await requireCurrentWorkspace();
-  const { organizationId, dealId } = await searchParams;
+  const [user, workspace] = await Promise.all([requireUser(), requireCurrentWorkspace()]);
+  const params = await searchParams;
+  const [dealId, companyId] = [oneParam(params.dealId), oneParam(params.organizationId)];
 
-  const [orgOptions, dealOptions, members, templates] = await Promise.all([
-    db
-      .select({ id: organizations.id, name: organizations.name })
-      .from(organizations)
-      .where(eq(organizations.workspaceId, workspace.id))
-      .orderBy(asc(organizations.name))
-      .limit(200),
-    db
-      .select({ id: deals.id, name: deals.name })
-      .from(deals)
-      .where(eq(deals.workspaceId, workspace.id))
-      .orderBy(desc(deals.updatedAt))
-      .limit(200),
+  const [members, list, items, linked, names] = await Promise.all([
     getWorkspaceMembers(workspace.id),
-    listTemplates(workspace.id),
+    listProjectTemplatesForWorkspace(workspace.id),
+    listTemplateItems(workspace.id),
+    dealId ? lookUpDeal(dealId) : null,
+    isUuid(companyId) ? subjectNames(workspace.id, [{ type: "organization", id: companyId }]) : null,
   ]);
-
-  const templateDetails = await Promise.all(
-    templates.map((t) => getTemplateDetail(workspace.id, t.id)),
-  );
-  const wizardTemplates: WizardTemplate[] = templateDetails
-    .filter((d): d is NonNullable<typeof d> => d != null)
-    .map((d) => ({
-      id: d.template.id,
-      name: d.template.name,
-      description: d.template.description,
-      projectType: d.template.projectType,
-      items: d.items,
-    }));
+  const companyName = names?.get(`organization:${companyId}`);
 
   return (
     <>
-      <Topbar
-        crumbs={[
-          { icon: Layers, label: "Projects" },
-          { label: "New" },
-        ]}
-      />
-      <main className="screen flex-1 overflow-auto" style={{ minWidth: 0 }}>
-        <div className="mx-auto max-w-3xl p-4 lg:p-8">
-          <ProjectWizard
-            organizationOptions={orgOptions}
-            dealOptions={dealOptions}
-            memberOptions={members.map((m) => ({ id: m.id, name: m.name }))}
-            templates={wizardTemplates}
-            currentUserId={user.id}
-            initialOrganizationId={
-              organizationId && orgOptions.some((o) => o.id === organizationId)
-                ? organizationId
-                : undefined
-            }
-            initialDealId={
-              dealId && dealOptions.some((d) => d.id === dealId) ? dealId : undefined
-            }
-          />
-        </div>
-      </main>
+      <Topbar crumbs={[{ label: "Projects", href: "/projects" }, { label: "New project" }]} />
+      <Page width="narrow">
+        <ProjectForm
+          action={createProject}
+          initial={{
+            name: linked?.deal.label ?? "",
+            company: companyId && companyName ? { id: companyId, label: companyName } : (linked?.company ?? null),
+            deal: linked?.deal ?? null,
+            ownerId: user.id,
+            projectType: null,
+            status: "not_started",
+            health: "on_track",
+            startDate: businessDateString(),
+            endDate: null,
+            description: null,
+            successCriteria: null,
+            notes: null,
+          }}
+          people={members.map((m) => ({ value: m.id, label: m.name }))}
+          today={businessDateString()}
+          templates={{ list, items }}
+          submitLabel="Create project"
+          cancelHref="/projects"
+        />
+      </Page>
     </>
   );
 }

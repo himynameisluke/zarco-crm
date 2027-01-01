@@ -1,6 +1,6 @@
 import "server-only";
 
-import { db } from "@/lib/db";
+import type { db } from "@/lib/db";
 import { nextQuoteNumber } from "@/lib/quotes/number";
 import {
   activities,
@@ -53,16 +53,16 @@ const ORG_DATA: Array<{
   employeeCount: number;
   notes: string;
 }> = [
-  { name: "Bellweather Recruitment", domain: "bellweather.co.uk", industry: "Recruitment", employeeCount: 18, notes: "Tech recruitment, London + Manchester. Looking to automate CV screening." },
-  { name: "Northbridge Accountancy", domain: "northbridge.uk", industry: "Accountancy", employeeCount: 42, notes: "Mid-market practice, growing fast. Owner-managed." },
-  { name: "Meridian MSP", domain: "meridian-msp.com", industry: "IT services", employeeCount: 26, notes: "Managed services for ~80 SME clients across the South-East." },
-  { name: "Harlow & Finch Solicitors", domain: "harlowfinch.co.uk", industry: "Legal", employeeCount: 14, notes: "Commercial law, partnership of 4." },
-  { name: "Silverkiln Studios", domain: "silverkiln.studio", industry: "Creative", employeeCount: 9, notes: "Brand + motion. Recently went hybrid." },
-  { name: "Quayside Properties", domain: "quaysideproperties.uk", industry: "Real estate", employeeCount: 22, notes: "Commercial property in Bristol + Cardiff." },
-  { name: "Brookline Logistics", domain: "brookline.uk", industry: "Logistics", employeeCount: 65, notes: "3PL for e-commerce brands. Big on warehouse efficiency." },
-  { name: "Cresswell Tech", domain: "cresswelltech.io", industry: "SaaS", employeeCount: 31, notes: "Vertical SaaS for veterinary clinics. Series A." },
-  { name: "Atelier 47", domain: "atelier47.co.uk", industry: "Architecture", employeeCount: 11, notes: "Boutique practice, residential + small commercial." },
-  { name: "Foundry & Forge", domain: "foundryforge.co.uk", industry: "Hospitality", employeeCount: 38, notes: "Group of 4 gastropubs in the Cotswolds." },
+  { name: "Bellweather Recruitment", domain: "bellweather.example", industry: "Recruitment", employeeCount: 18, notes: "Tech recruitment, London + Manchester. Looking to automate CV screening." },
+  { name: "Northbridge Accountancy", domain: "northbridge.example", industry: "Accountancy", employeeCount: 42, notes: "Mid-market practice, growing fast. Owner-managed." },
+  { name: "Meridian MSP", domain: "meridian-msp.example", industry: "IT services", employeeCount: 26, notes: "Managed services for ~80 SME clients across the South-East." },
+  { name: "Harlow & Finch Solicitors", domain: "harlowfinch.example", industry: "Legal", employeeCount: 14, notes: "Commercial law, partnership of 4." },
+  { name: "Silverkiln Studios", domain: "silverkiln.example", industry: "Creative", employeeCount: 9, notes: "Brand + motion. Recently went hybrid." },
+  { name: "Quayside Properties", domain: "quaysideproperties.example", industry: "Real estate", employeeCount: 22, notes: "Commercial property in Bristol + Cardiff." },
+  { name: "Brookline Logistics", domain: "brookline.example", industry: "Logistics", employeeCount: 65, notes: "3PL for e-commerce brands. Big on warehouse efficiency." },
+  { name: "Cresswell Tech", domain: "cresswelltech.example", industry: "SaaS", employeeCount: 31, notes: "Vertical SaaS for veterinary clinics. Series A." },
+  { name: "Atelier 47", domain: "atelier47.example", industry: "Architecture", employeeCount: 11, notes: "Boutique practice, residential + small commercial." },
+  { name: "Foundry & Forge", domain: "foundryforge.example", industry: "Hospitality", employeeCount: 38, notes: "Group of 4 gastropubs in the Cotswolds." },
 ];
 
 const CONTACT_DATA: Array<{
@@ -73,31 +73,31 @@ const CONTACT_DATA: Array<{
   email?: string;
   phone?: string;
 }> = [
-  { orgIndex: 0, firstName: "Sarah", lastName: "Hwang", title: "Head of Operations", email: "sarah.hwang@bellweather.co.uk", phone: "020 7946 0011" },
-  { orgIndex: 0, firstName: "Marek", lastName: "Vincenti", title: "Founder", email: "marek@bellweather.co.uk" },
-  { orgIndex: 1, firstName: "Olivia", lastName: "Crowther", title: "Managing Partner", email: "olivia.crowther@northbridge.uk", phone: "0161 532 9911" },
-  { orgIndex: 1, firstName: "James", lastName: "Whittington", title: "Practice Manager", email: "j.whittington@northbridge.uk" },
-  { orgIndex: 1, firstName: "Tom", lastName: "Akinyele", title: "Senior Accountant", email: "tom.akinyele@northbridge.uk" },
-  { orgIndex: 2, firstName: "Connor", lastName: "Rockneen", title: "CEO", email: "connor@meridian-msp.com", phone: "01273 209 884" },
-  { orgIndex: 2, firstName: "Priya", lastName: "Sundaram", title: "Operations Director", email: "priya@meridian-msp.com" },
-  { orgIndex: 3, firstName: "Eleanor", lastName: "Drummond", title: "Partner", email: "eleanor.drummond@harlowfinch.co.uk" },
-  { orgIndex: 3, firstName: "Rashid", lastName: "Patel", title: "Senior Associate", email: "rashid.patel@harlowfinch.co.uk" },
-  { orgIndex: 4, firstName: "Casey", lastName: "Brown", title: "Creative Director", email: "casey@silverkiln.studio" },
-  { orgIndex: 4, firstName: "Niamh", lastName: "Doherty", title: "Studio Manager", email: "niamh@silverkiln.studio" },
-  { orgIndex: 5, firstName: "Henry", lastName: "Westgarth", title: "Director", email: "h.westgarth@quaysideproperties.uk", phone: "0117 989 4500" },
-  { orgIndex: 5, firstName: "Maya", lastName: "Eskandar", title: "Head of Lettings", email: "maya@quaysideproperties.uk" },
-  { orgIndex: 6, firstName: "Daniel", lastName: "Okonkwo", title: "Operations Director", email: "daniel.okonkwo@brookline.uk", phone: "01708 644 220" },
-  { orgIndex: 6, firstName: "Rachel", lastName: "Whitlock", title: "Warehouse Manager", email: "r.whitlock@brookline.uk" },
-  { orgIndex: 6, firstName: "Bryn", lastName: "Tomlinson", title: "Finance Lead", email: "bryn@brookline.uk" },
-  { orgIndex: 7, firstName: "Anya", lastName: "Petrova", title: "VP Engineering", email: "anya@cresswelltech.io" },
-  { orgIndex: 7, firstName: "Theo", lastName: "Hassell", title: "Co-founder", email: "theo@cresswelltech.io" },
-  { orgIndex: 7, firstName: "Jules", lastName: "Marchant", title: "Head of Customer Success", email: "jules@cresswelltech.io" },
-  { orgIndex: 8, firstName: "Adam", lastName: "Quinn-Reilly", title: "Founding Architect", email: "adam@atelier47.co.uk" },
-  { orgIndex: 8, firstName: "Frances", lastName: "Boateng", title: "Practice Manager", email: "frances@atelier47.co.uk" },
-  { orgIndex: 9, firstName: "Maryann", lastName: "Cooper", title: "Operations Director", email: "maryann@foundryforge.co.uk", phone: "01451 832 119" },
-  { orgIndex: 9, firstName: "Oscar", lastName: "Pelliter", title: "GM, Foundry Burford", email: "oscar@foundryforge.co.uk" },
-  { orgIndex: 9, firstName: "Lottie", lastName: "Granger", title: "Marketing Lead", email: "lottie@foundryforge.co.uk" },
-  { orgIndex: 1, firstName: "Sam", lastName: "Yoon", title: "Trainee Accountant", email: "sam.yoon@northbridge.uk" },
+  { orgIndex: 0, firstName: "Sarah", lastName: "Hwang", title: "Head of Operations", email: "sarah.hwang@bellweather.example", phone: "020 7946 0011" },
+  { orgIndex: 0, firstName: "Marek", lastName: "Vincenti", title: "Founder", email: "marek@bellweather.example" },
+  { orgIndex: 1, firstName: "Olivia", lastName: "Crowther", title: "Managing Partner", email: "olivia.crowther@northbridge.example", phone: "0161 532 9911" },
+  { orgIndex: 1, firstName: "James", lastName: "Whittington", title: "Practice Manager", email: "j.whittington@northbridge.example" },
+  { orgIndex: 1, firstName: "Tom", lastName: "Akinyele", title: "Senior Accountant", email: "tom.akinyele@northbridge.example" },
+  { orgIndex: 2, firstName: "Connor", lastName: "Rockneen", title: "CEO", email: "connor@meridian-msp.example", phone: "01273 209 884" },
+  { orgIndex: 2, firstName: "Priya", lastName: "Sundaram", title: "Operations Director", email: "priya@meridian-msp.example" },
+  { orgIndex: 3, firstName: "Eleanor", lastName: "Drummond", title: "Partner", email: "eleanor.drummond@harlowfinch.example" },
+  { orgIndex: 3, firstName: "Rashid", lastName: "Patel", title: "Senior Associate", email: "rashid.patel@harlowfinch.example" },
+  { orgIndex: 4, firstName: "Casey", lastName: "Brown", title: "Creative Director", email: "casey@silverkiln.example" },
+  { orgIndex: 4, firstName: "Niamh", lastName: "Doherty", title: "Studio Manager", email: "niamh@silverkiln.example" },
+  { orgIndex: 5, firstName: "Henry", lastName: "Westgarth", title: "Director", email: "h.westgarth@quaysideproperties.example", phone: "0117 989 4500" },
+  { orgIndex: 5, firstName: "Maya", lastName: "Eskandar", title: "Head of Lettings", email: "maya@quaysideproperties.example" },
+  { orgIndex: 6, firstName: "Daniel", lastName: "Okonkwo", title: "Operations Director", email: "daniel.okonkwo@brookline.example", phone: "01708 644 220" },
+  { orgIndex: 6, firstName: "Rachel", lastName: "Whitlock", title: "Warehouse Manager", email: "r.whitlock@brookline.example" },
+  { orgIndex: 6, firstName: "Bryn", lastName: "Tomlinson", title: "Finance Lead", email: "bryn@brookline.example" },
+  { orgIndex: 7, firstName: "Anya", lastName: "Petrova", title: "VP Engineering", email: "anya@cresswelltech.example" },
+  { orgIndex: 7, firstName: "Theo", lastName: "Hassell", title: "Co-founder", email: "theo@cresswelltech.example" },
+  { orgIndex: 7, firstName: "Jules", lastName: "Marchant", title: "Head of Customer Success", email: "jules@cresswelltech.example" },
+  { orgIndex: 8, firstName: "Adam", lastName: "Quinn-Reilly", title: "Founding Architect", email: "adam@atelier47.example" },
+  { orgIndex: 8, firstName: "Frances", lastName: "Boateng", title: "Practice Manager", email: "frances@atelier47.example" },
+  { orgIndex: 9, firstName: "Maryann", lastName: "Cooper", title: "Operations Director", email: "maryann@foundryforge.example", phone: "01451 832 119" },
+  { orgIndex: 9, firstName: "Oscar", lastName: "Pelliter", title: "GM, Foundry Burford", email: "oscar@foundryforge.example" },
+  { orgIndex: 9, firstName: "Lottie", lastName: "Granger", title: "Marketing Lead", email: "lottie@foundryforge.example" },
+  { orgIndex: 1, firstName: "Sam", lastName: "Yoon", title: "Trainee Accountant", email: "sam.yoon@northbridge.example" },
 ];
 
 type DealSeed = {
@@ -231,7 +231,7 @@ const ACTIVITY_DATA: ActivitySeed[] = [
   { type: "meeting", source: "granola", subject: "Discovery call with Marek (Bellweather)", body: "Discussed expansion beyond CV screening into outbound personalisation. Wants to see numbers from existing pilot before committing.", dealIndex: 4, daysAgo: 2 },
   { type: "note", source: "manual", subject: "Bellweather — internal", body: "Marek wants procurement sign-off before signing. Decision likely end of month.", dealIndex: 4, daysAgo: 2 },
   { type: "call", source: "manual", subject: "Connor (Meridian) — pricing pushback", body: "Asking if we'd reduce scope to fit £18k budget. Proposed dropping integration with Autotask.", dealIndex: 5, daysAgo: 5 },
-  { type: "quote_sent", source: "system", subject: "Quote Q-0002 sent to Harlow & Finch", body: "Sent via public link to eleanor.drummond@harlowfinch.co.uk.", dealIndex: 6, daysAgo: 4 },
+  { type: "quote_sent", source: "system", subject: "Quote Q-0002 sent to Harlow & Finch", body: "Sent via public link to eleanor.drummond@harlowfinch.example.", dealIndex: 6, daysAgo: 4 },
   { type: "email", source: "email_sync", subject: "Re: contract review automation proposal", body: "Eleanor confirmed receipt. Will discuss with partners and revert by end of week.", dealIndex: 6, daysAgo: 3 },
   { type: "meeting", source: "granola", subject: "Quayside walk-through with Henry + Maya", body: "Showed prototype tenant-comms tool. Maya excited, Henry cautious — wants a 30-day rollback clause.", dealIndex: 7, daysAgo: 1 },
   { type: "quote_viewed", source: "system", subject: "Cresswell Tech viewed quote Q-0003", body: "Anya opened the quote — 4 minutes on the pricing page.", dealIndex: 8, daysAgo: 3 },
@@ -285,23 +285,19 @@ const TASK_DATA: TaskSeed[] = [
   { title: "Book Quayside walk-through", status: "done", dueOffsetDays: -2, dealIndex: 7, completedDaysAgo: 1 },
 ];
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 /**
- * Seeds a workspace with a realistic-looking pipeline. Idempotent in the
- * sense that calling it twice on the same workspace would create duplicate
- * rows — caller should ensure it's only called on a fresh demo workspace.
- *
- * All inserts are scoped to `workspaceId`; `createdBy` / `ownerId` set to
- * `userId` so the seed data is "owned" by the person who triggered it.
+ * Fills a new demo workspace with a pipeline that looks real, owned by the
+ * person who asked for it. Calling it twice adds everything twice. Every
+ * address is under .example, which can never belong to anybody.
  */
-export async function seedDemoWorkspace({
-  workspaceId,
-  userId,
-}: {
-  workspaceId: string;
-  userId: string;
-}): Promise<SeedCounts> {
+export async function seedDemoWorkspace(
+  tx: Tx,
+  { workspaceId, userId }: { workspaceId: string; userId: string },
+): Promise<SeedCounts> {
   // Orgs
-  const orgRows = await db
+  const orgRows = await tx
     .insert(organizations)
     .values(
       ORG_DATA.map((o) => ({
@@ -318,7 +314,7 @@ export async function seedDemoWorkspace({
     .returning({ id: organizations.id });
 
   // Contacts
-  const contactRows = await db
+  const contactRows = await tx
     .insert(contacts)
     .values(
       CONTACT_DATA.map((c) => ({
@@ -335,7 +331,7 @@ export async function seedDemoWorkspace({
     .returning({ id: contacts.id });
 
   // Deals
-  const dealRows = await db
+  const dealRows = await tx
     .insert(deals)
     .values(
       DEAL_DATA.map((d) => ({
@@ -368,14 +364,14 @@ export async function seedDemoWorkspace({
   // is unique per workspace now, so the fresh demo workspace starts at Q-0001).
   const quoteRows: Array<{ id: string; quoteNumber: string }> = [];
   for (const q of QUOTE_DATA) {
-    const quoteNumber = await nextQuoteNumber(workspaceId);
+    const quoteNumber = await nextQuoteNumber(workspaceId, tx);
     const deal = DEAL_DATA[q.dealIndex];
     const subtotal = q.lineItems.reduce(
       (s, li) => s + li.quantity * li.unitPricePence,
       0,
     );
     const total = Math.round(subtotal * (1 + Number(q.taxRate)));
-    const [inserted] = await db
+    const [inserted] = await tx
       .insert(quotes)
       .values({
         workspaceId,
@@ -404,7 +400,7 @@ export async function seedDemoWorkspace({
       })
       .returning({ id: quotes.id, quoteNumber: quotes.quoteNumber });
 
-    await db.insert(quoteLineItems).values(
+    await tx.insert(quoteLineItems).values(
       q.lineItems.map((li, i) => ({
         workspaceId,
         quoteId: inserted.id,
@@ -419,7 +415,7 @@ export async function seedDemoWorkspace({
   }
 
   // Activities — attached to deals
-  await db.insert(activities).values(
+  await tx.insert(activities).values(
     ACTIVITY_DATA.map((a) => ({
       workspaceId,
       type: a.type,
@@ -434,7 +430,7 @@ export async function seedDemoWorkspace({
   );
 
   // Tasks
-  await db.insert(tasks).values(
+  await tx.insert(tasks).values(
     TASK_DATA.map((t) => ({
       workspaceId,
       title: t.title,

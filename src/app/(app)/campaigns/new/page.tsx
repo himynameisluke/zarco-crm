@@ -1,57 +1,49 @@
-import { desc, eq, sql } from "drizzle-orm";
-import { Megaphone } from "lucide-react";
+import type { Metadata } from "next";
 
-import { db } from "@/lib/db";
-import { contacts, organizations } from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
-import { Topbar } from "@/components/nav/topbar";
 import { CampaignForm } from "@/components/campaigns/campaign-form";
-import { createCampaign } from "../actions";
+import { Page } from "@/components/kit/page";
+import { Topbar } from "@/components/nav/topbar";
+import { oneParam } from "@/lib/ids";
+import { campaignFormOptions } from "@/lib/marketing/campaign-form-data";
+import { getResendConnection } from "@/lib/marketing/resend-settings";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
 
-const DEFAULT_FROM = "hello@zarco.uk";
+export const metadata: Metadata = { title: "New campaign" };
 
-export default async function NewCampaignPage() {
-  await requireUser();
+type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
+
+/** `?list=` chooses who it goes to, and `?template=` what it starts with. */
+export default async function NewCampaignPage({ searchParams }: Props) {
   const workspace = await requireCurrentWorkspace();
-
-  // Only show orgs that have at least one contact with an email — otherwise
-  // there's nothing to send to.
-  const orgRows = await db
-    .select({
-      id: organizations.id,
-      name: organizations.name,
-      contactCount: sql<number>`count(${contacts.id})::int`,
-    })
-    .from(organizations)
-    .leftJoin(
-      contacts,
-      sql`${contacts.organizationId} = ${organizations.id} AND ${contacts.email} IS NOT NULL`,
-    )
-    .where(eq(organizations.workspaceId, workspace.id))
-    .groupBy(organizations.id)
-    .having(sql`count(${contacts.id}) > 0`)
-    .orderBy(desc(organizations.updatedAt))
-    .limit(200);
-
+  const params = await searchParams;
+  const [options, connection] = await Promise.all([
+    campaignFormOptions(workspace.id, workspace.userId, null),
+    getResendConnection(workspace.id),
+  ]);
+  const template = options.templates.find((t) => t.id === oneParam(params.template));
+  const list = options.lists.find((l) => l.id === oneParam(params.list));
   return (
     <>
-      <Topbar
-        crumbs={[
-          { icon: Megaphone, label: "Campaigns" },
-          { label: "New" },
-        ]}
-      />
-      <main className="screen flex-1 overflow-auto" style={{ minWidth: 0 }}>
-        <div className="mx-auto max-w-3xl p-4 lg:p-8">
-          <CampaignForm
-            action={createCampaign}
-            organizationOptions={orgRows}
-            defaultFromEmail={DEFAULT_FROM}
-            cancelHref="/campaigns"
-          />
-        </div>
-      </main>
+      <Topbar crumbs={[{ label: "Campaigns", href: "/campaigns" }, { label: "New campaign" }]} />
+      <Page width="narrow">
+        <CampaignForm
+          {...options}
+          values={{
+            name: "",
+            listId: list?.id ?? "",
+            // Without Resend, a person's own mailbox is the only way there is.
+            sender: connection ? "resend" : (options.mailboxes[0]?.id ?? "resend"),
+            fromEmail: connection?.fromEmail ?? "",
+            fromName: connection?.fromName ?? "",
+            replyTo: "",
+            subject: template?.subject ?? "",
+            previewText: "",
+            bodyHtml: template?.bodyHtml ?? "",
+            trackOpens: true,
+            trackClicks: true,
+          }}
+        />
+      </Page>
     </>
   );
 }

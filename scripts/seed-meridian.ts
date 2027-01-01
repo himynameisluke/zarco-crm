@@ -8,7 +8,7 @@
    drizzle-orm build deadlocks at require-time under Node 25 (the same
    Node-25 family as the console's db:push gotcha). The bundled tsx (4.22.3)
    also hangs on Node 25 — run with a 4.22.4+ tsx:
-   /Users/lukeburywood/zarco-console/node_modules/.bin/tsx --env-file=.env.local scripts/seed-meridian.ts
+   tsx --env-file=.env.local scripts/seed-meridian.ts
    Luke's ask 2026-07-11: "create that new workspace in CRM and populate it". */
 
 import postgres from "postgres";

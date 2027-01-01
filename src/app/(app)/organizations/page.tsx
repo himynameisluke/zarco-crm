@@ -1,313 +1,261 @@
+import type { Metadata } from "next";
 import Link from "next/link";
-import { and, desc, eq, ilike, or, sql, type SQL } from "drizzle-orm";
-import {
-  Building2,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  Plus,
-  Search,
-} from "lucide-react";
+import { Building2, Plus } from "lucide-react";
 
-import { db } from "@/lib/db";
-import { activities, contacts, deals, organizations } from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
-import { Topbar } from "@/components/nav/topbar";
+import { ListToolbar } from "@/components/crm/list-toolbar";
+import { MoreMenu } from "@/components/crm/more-menu";
+import { RecordTable, type TableRow } from "@/components/crm/record-table";
+import { SavedViewControls } from "@/components/crm/saved-view-controls";
+import { TagList } from "@/components/crm/tag-list";
 import { EmptyState } from "@/components/empty-state";
-import { RowActionsMenu } from "@/components/ui/row-actions-menu";
-import { colorFromString } from "@/lib/colors";
-import { formatMoney, formatRelative } from "@/lib/format";
+import { CompanyLogo } from "@/components/kit/avatar";
+import { Page } from "@/components/kit/page";
+import { Pagination, parsePage } from "@/components/kit/pagination";
+import { Pill } from "@/components/kit/pill";
+import { Topbar } from "@/components/nav/topbar";
+import { requireUser } from "@/lib/auth";
+import { getCompanyName } from "@/lib/crm/contacts-queries";
+import { formatTotals } from "@/lib/crm/organizations-figures";
+import { COMPANY_LIST, readCompanyList } from "@/lib/crm/organizations-filters";
+import { COMPANIES_PER_PAGE, companyTags, listCompanies, type CompanyRow } from "@/lib/crm/organizations-queries";
+import {
+  CONTACTED_OPTIONS,
+  counted,
+  hasFilters,
+  listHref,
+  listQuery,
+  listTabs,
+  OPEN_DEAL_OPTIONS,
+  sortLinks,
+  type SearchParams,
+} from "@/lib/crm/views";
+import { getSavedViews } from "@/lib/crm/views-saved";
+import { COMPANY_KINDS, LEAD_SOURCES, term } from "@/lib/crm/vocabulary";
+import { formatAgo } from "@/lib/format";
+import { oneParam } from "@/lib/ids";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
 
-const PAGE_SIZE = 50;
+export const metadata: Metadata = { title: "Companies" };
 
-export default async function OrganizationsPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ q?: string; page?: string }>;
-}) {
+const SORTS = [
+  { value: "updated", label: "Last edited" },
+  { value: "name", label: "Name" },
+  { value: "kind", label: "Kind" },
+  { value: "pipeline", label: "Open pipeline" },
+  { value: "people", label: "People" },
+  { value: "contacted", label: "Last contacted" },
+];
+
+export default async function CompaniesPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   await requireUser();
   const workspace = await requireCurrentWorkspace();
-  const sp = await searchParams;
-  const q = (sp.q ?? "").trim().slice(0, 200);
-  const page = Math.max(1, Number.parseInt(sp.page ?? "1", 10) || 1);
+  const params = await searchParams;
+  const state = readCompanyList(params);
+  const query = listQuery(COMPANY_LIST, state);
 
-  const searchCondition: SQL | undefined = q
-    ? or(
-        ilike(organizations.name, `%${q}%`),
-        ilike(organizations.domain, `%${q}%`),
-        ilike(organizations.industry, `%${q}%`),
-      )
-    : undefined;
-
-  const whereClause = searchCondition
-    ? and(eq(organizations.workspaceId, workspace.id), searchCondition)
-    : eq(organizations.workspaceId, workspace.id);
-
-  const [rows, [{ total }]] = await Promise.all([
-    db
-      .select({
-        id: organizations.id,
-        name: organizations.name,
-        domain: organizations.domain,
-        industry: organizations.industry,
-        employeeCount: organizations.employeeCount,
-        updatedAt: organizations.updatedAt,
-        contactCount: sql<number>`count(distinct ${contacts.id})::int`,
-        dealCount: sql<number>`count(distinct ${deals.id})::int`,
-        pipelineValue: sql<number | null>`sum(${deals.valuePence})::bigint`,
-        lastActivityAt: sql<Date | null>`max(${activities.occurredAt})`,
-      })
-      .from(organizations)
-      .leftJoin(contacts, eq(contacts.organizationId, organizations.id))
-      .leftJoin(deals, eq(deals.organizationId, organizations.id))
-      .leftJoin(
-        activities,
-        sql`${activities.subjectType} = 'organization' AND ${activities.subjectId} = ${organizations.id}`,
-      )
-      .where(whereClause)
-      .groupBy(organizations.id)
-      .orderBy(desc(organizations.updatedAt))
-      .limit(PAGE_SIZE)
-      .offset((page - 1) * PAGE_SIZE),
-    db
-      .select({ total: sql<number>`count(*)::int` })
-      .from(organizations)
-      .where(whereClause),
+  const [{ rows, total, page }, views, members, tags, parent] = await Promise.all([
+    listCompanies(workspace, state, parsePage(oneParam(params.page))),
+    getSavedViews(workspace, "organizations"),
+    getWorkspaceMembers(workspace.id),
+    companyTags(workspace.id),
+    state.filters.parent ? getCompanyName(workspace.id, state.filters.parent) : null,
   ]);
-
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const from = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
-  const to = Math.min(page * PAGE_SIZE, total);
-
-  const pageHref = (p: number) => {
-    const params = new URLSearchParams();
-    if (q) params.set("q", q);
-    if (p > 1) params.set("page", String(p));
-    const qs = params.toString();
-    return qs ? `/organizations?${qs}` : "/organizations";
-  };
+  const view = views.find((v) => v.id === oneParam(params.view)) ?? null;
+  const owners = members.map((m) => ({ value: m.id, label: m.name }));
+  const ownerNames = new Map(members.map((m) => [m.id, m.name]));
+  const sort = sortLinks(COMPANY_LIST, state, view?.id);
+  const filtered = hasFilters(state);
 
   return (
     <>
       <Topbar
-        crumbs={[{ icon: Building2, label: "Organizations" }]}
+        crumbs={[{ label: "Companies" }]}
+        tabs={listTabs(COMPANY_LIST, state, views, view?.id, "All companies")}
         actions={
           <>
-            <a href="/organizations/export" className="btn">
-              <Download size={13} />
-              Export
-            </a>
+            <MoreMenu
+              items={[
+                { label: "Import from CSV", href: "/organizations/import" },
+                { label: filtered ? "Export these to CSV" : "Export to CSV", href: `/organizations/export?${query}`, download: true },
+                { label: "Possible duplicates", href: "/organizations/duplicates" },
+              ]}
+            />
             <Link href="/organizations/new" className="btn btn-primary">
-              <Plus size={13} />
-              New organization
+              <Plus size={15} aria-hidden /> New company
             </Link>
           </>
         }
       />
-
-      <main className="screen flex flex-1 flex-col" style={{ minWidth: 0 }}>
-        {/* Toolbar — GET form so search is linkable and stateless */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            padding: "10px 16px",
-            borderBottom: "1px solid var(--hairline)",
-          }}
+      <Page>
+        <ListToolbar
+          searchPlaceholder="Name, domain, phone or town"
+          active={Object.keys(state.filters).filter((k) => k !== "q").length}
+          clearHref={query ? COMPANY_LIST.path : undefined}
+          sorts={SORTS}
+          sort={state.sort}
+          filters={[
+            { param: "kind", label: "Kind", anyLabel: "Any kind", options: [...COMPANY_KINDS] },
+            {
+              param: "owner",
+              label: "Owner",
+              anyLabel: "Any owner",
+              options: [{ value: "me", label: "You" }, { value: "none", label: "Nobody" }, ...owners],
+            },
+            { param: "contacted", label: "Last contacted", anyLabel: "Contacted any time", options: [...CONTACTED_OPTIONS] },
+            { param: "deal", label: "Open deals", anyLabel: "Any deals", options: [...OPEN_DEAL_OPTIONS] },
+            {
+              param: "source",
+              label: "Source",
+              anyLabel: "Any source",
+              options: [...LEAD_SOURCES, { value: "none", label: "No source" }],
+            },
+            ...(tags.length > 0
+              ? [{ param: "tag", label: "Tag", anyLabel: "Any tag", options: tags.map((t) => ({ value: t, label: t })) }]
+              : []),
+          ]}
         >
-          <form method="get" action="/organizations">
-            <div className="input" style={{ width: 280 }}>
-              <Search size={13} color="var(--ink-4)" />
-              <input
-                name="q"
-                defaultValue={q}
-                placeholder={`Search ${total.toLocaleString("en-GB")} organization${total === 1 ? "" : "s"}…`}
-              />
-            </div>
-          </form>
-          {q ? (
-            <Link href="/organizations" className="btn btn-ghost btn-sm">
-              Clear “{q}”
+          <SavedViewControls entity="organizations" query={query} view={view} path={COMPANY_LIST.path} />
+        </ListToolbar>
+        {parent ? (
+          <p className="mb-3 text-[13.5px] text-ink-3">
+            Only companies that belong to{" "}
+            <Link href={`/organizations/${state.filters.parent}`} className="link">
+              {parent}
             </Link>
-          ) : null}
-          <div style={{ flex: 1 }} />
-        </div>
+          </p>
+        ) : null}
 
-        <div style={{ flex: 1, overflow: "auto" }}>
-          {rows.length === 0 ? (
-            <div style={{ padding: 32 }}>
+        {rows.length === 0 ? (
+          <div className="card">
+            {filtered ? (
               <EmptyState
                 icon={Building2}
-                title={q ? `No organizations match “${q}”` : "No organizations yet"}
-                description={
-                  q
-                    ? "Try a different name, domain, or industry."
-                    : "Add your first organization to start tracking companies."
-                }
+                title="No company matches"
+                description="Try fewer filters, or part of the name."
                 action={
-                  q ? (
-                    <Link href="/organizations" className="btn">
-                      Clear search
-                    </Link>
-                  ) : (
-                    <Link href="/organizations/new" className="btn btn-primary">
-                      <Plus size={13} />
-                      New organization
-                    </Link>
-                  )
+                  <Link className="btn" href={COMPANY_LIST.path}>
+                    Show all companies
+                  </Link>
                 }
               />
-            </div>
-          ) : (
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th style={{ width: 260 }}>Name</th>
-                  <th style={{ width: 200 }}>Domain</th>
-                  <th style={{ width: 160 }}>Industry</th>
-                  <th style={{ width: 100, textAlign: "right" }}>Employees</th>
-                  <th style={{ width: 100, textAlign: "right" }}>Contacts</th>
-                  <th style={{ width: 120, textAlign: "right" }}>Pipeline</th>
-                  <th style={{ width: 110, textAlign: "right" }}>Last activity</th>
-                  <th style={{ width: 32 }} aria-label="Row actions" />
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((o) => {
-                  const orgColor = colorFromString(o.name);
-                  const initial = o.name.charAt(0).toUpperCase();
-                  return (
-                    <tr key={o.id}>
-                      <td>
-                        <Link
-                          href={`/organizations/${o.id}`}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 8,
-                            color: "inherit",
-                            textDecoration: "none",
-                          }}
-                        >
-                          <span
-                            className="zk-avatar"
-                            style={{
-                              background: `${orgColor}22`,
-                              borderColor: `${orgColor}55`,
-                              color: orgColor,
-                              borderRadius: 4,
-                            }}
-                          >
-                            {initial}
-                          </span>
-                          <span style={{ color: "var(--ink)", fontWeight: 450 }}>
-                            {o.name}
-                          </span>
-                        </Link>
-                      </td>
-                      <td
-                        className="t-mono"
-                        style={{ fontSize: 12, color: "var(--ink-3)" }}
-                      >
-                        {o.domain ?? "—"}
-                      </td>
-                      <td>{o.industry ?? <span style={{ color: "var(--ink-4)" }}>—</span>}</td>
-                      <td
-                        style={{ textAlign: "right", color: "var(--ink-3)" }}
-                        className="t-mono"
-                      >
-                        {o.employeeCount ?? "—"}
-                      </td>
-                      <td
-                        style={{ textAlign: "right", color: "var(--ink-3)" }}
-                        className="t-mono"
-                      >
-                        {o.contactCount > 0 ? o.contactCount : "—"}
-                      </td>
-                      <td
-                        style={{ textAlign: "right" }}
-                        className="t-num"
-                      >
-                        {o.pipelineValue ? formatMoney(Number(o.pipelineValue)) : (
-                          <span style={{ color: "var(--ink-4)" }}>—</span>
-                        )}
-                      </td>
-                      <td
-                        className="t-mono"
-                        style={{
-                          textAlign: "right",
-                          fontSize: 11.5,
-                          color: "var(--ink-3)",
-                        }}
-                      >
-                        {o.lastActivityAt
-                          ? formatRelative(o.lastActivityAt)
-                          : formatRelative(o.updatedAt)}
-                      </td>
-                      <td>
-                        <RowActionsMenu
-                          viewHref={`/organizations/${o.id}`}
-                          editHref={`/organizations/${o.id}/edit`}
-                        />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-
-        {total > 0 ? (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 14,
-              padding: "8px 16px",
-              borderTop: "1px solid var(--hairline)",
-              fontSize: 11.5,
-              color: "var(--ink-3)",
-            }}
-          >
-            <span>
-              Showing {from}–{to} of {total.toLocaleString("en-GB")}
-            </span>
-            <div style={{ flex: 1 }} />
-            {page > 1 ? (
-              <Link
-                href={pageHref(page - 1)}
-                className="btn btn-ghost btn-sm"
-                aria-label="Previous page"
-              >
-                <ChevronLeft size={11} />
-              </Link>
             ) : (
-              <button type="button" className="btn btn-ghost btn-sm" disabled>
-                <ChevronLeft size={11} />
-              </button>
-            )}
-            <span className="t-mono" style={{ fontSize: 10.5 }}>
-              PAGE {page} / {totalPages}
-            </span>
-            {page < totalPages ? (
-              <Link
-                href={pageHref(page + 1)}
-                className="btn btn-ghost btn-sm"
-                aria-label="Next page"
-              >
-                <ChevronRight size={11} />
-              </Link>
-            ) : (
-              <button type="button" className="btn btn-ghost btn-sm" disabled>
-                <ChevronRight size={11} />
-              </button>
+              <EmptyState
+                icon={Building2}
+                title="No companies yet"
+                description="Add the companies you deal with, or bring them in from a spreadsheet."
+                action={
+                  <Link className="btn" href="/organizations/import">
+                    Import from CSV
+                  </Link>
+                }
+              />
             )}
           </div>
-        ) : null}
-      </main>
+        ) : (
+          <>
+            <RecordTable
+              key={query}
+              entity="organizations"
+              total={total}
+              query={query}
+              bulk={{ owners, stages: COMPANY_KINDS.map(({ value, label }) => ({ value, label })), tags }}
+              columns={[
+                { label: "Name", ...sort("name") },
+                { label: "Kind", ...sort("kind") },
+                { label: "Industry", from: "lg", ...sort("industry") },
+                { label: "Tags", from: "xl" },
+                { label: "People", numeric: true, ...sort("people") },
+                { label: "Open pipeline", numeric: true, ...sort("pipeline") },
+                { label: "Owner", from: "lg", ...sort("owner") },
+                { label: "Last contacted", ...sort("contacted") },
+              ]}
+              rows={rows.map((row) => companyRow(row, ownerNames))}
+            />
+            <Pagination
+              page={page}
+              pageSize={COMPANIES_PER_PAGE}
+              total={total}
+              noun={total === 1 ? "company" : "companies"}
+              hrefFor={(n) => listHref(COMPANY_LIST, state, { page: n, view: view?.id })}
+            />
+          </>
+        )}
+      </Page>
     </>
   );
+}
+
+function companyRow(row: CompanyRow, ownerNames: Map<string, string>): TableRow {
+  const href = `/organizations/${row.id}`;
+  const kind = term(COMPANY_KINDS, row.kind);
+  const owner = row.ownerId ? ownerNames.get(row.ownerId) : undefined;
+  const contacted = row.lastContactedAt ? formatAgo(row.lastContactedAt) : "Never";
+  const pipeline = formatTotals(row.openValue);
+  const nameLink = (
+    <Link href={href} className="block truncate font-semibold hover:underline">
+      {row.name}
+    </Link>
+  );
+
+  return {
+    id: row.id,
+    name: row.name,
+    href,
+    cells: [
+      <div key="name" className="flex max-w-72 items-center gap-2.5">
+        <CompanyLogo name={row.name} logoUrl={row.logoUrl} size={30} />
+        <div className="min-w-0">
+          {nameLink}
+          {row.domain ? <p className="truncate text-[12.5px] text-ink-3">{row.domain}</p> : null}
+        </div>
+      </div>,
+      <Pill key="kind" tone={kind.tone}>
+        {kind.label}
+      </Pill>,
+      <span key="industry" className="block max-w-40 truncate">
+        {row.industry}
+      </span>,
+      <TagList key="tags" tags={row.tags} max={2} />,
+      row.people ? (
+        <Link key="people" href={`${href}?tab=people`} className="hover:underline">
+          {row.people.toLocaleString("en-GB")}
+        </Link>
+      ) : null,
+      pipeline,
+      <span key="owner" className="block max-w-32 truncate">
+        {owner}
+      </span>,
+      <span key="contacted" className="block whitespace-nowrap text-ink-2 first-letter:uppercase">
+        {contacted}
+      </span>,
+    ],
+    card: (
+      <div className="flex gap-2.5">
+        <CompanyLogo name={row.name} logoUrl={row.logoUrl} size={34} className="mt-0.5" />
+        <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-1">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              {nameLink}
+              <p className="truncate text-[13px] text-ink-3">
+                {[row.domain, row.industry].filter(Boolean).join(", ") || "No domain"}
+              </p>
+            </div>
+            <Pill tone={kind.tone} className="shrink-0">
+              {kind.label}
+            </Pill>
+          </div>
+          <p className="text-[13px] text-ink-3">
+            {[
+              pipeline ? `${pipeline} open` : null,
+              row.people ? counted(row.people, "person", "people") : null,
+              row.lastContactedAt ? `contacted ${contacted}` : "never contacted",
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        </div>
+      </div>
+    ),
+  };
 }

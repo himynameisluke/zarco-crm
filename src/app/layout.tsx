@@ -1,52 +1,50 @@
-import type { Metadata } from "next";
-import { DM_Serif_Display, Hanken_Grotesk, JetBrains_Mono } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import { connection } from "next/server";
+import { Corben, Figtree, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
-/**
- * Brand fonts — Zarco Design System v2 (paper/ink/magenta).
- *
- *   Hanken Grotesk — display + body. The grotesque carries the whole UI.
- *   DM Serif Display — italic-only, used as an editorial accent inside
- *     headlines (<em> inside .t-display). Never sets a full paragraph.
- *   JetBrains Mono — code, IDs, chapter marks, eyebrows, metric figures.
- *
- * CSS var names are consumed by globals.css; renaming requires updating both.
- */
-const hanken = Hanken_Grotesk({
-  variable: "--font-hanken",
+/** Corben for the wordmark and page titles, Figtree for everything else. */
+const corben = Corben({
+  variable: "--font-corben",
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
+  weight: ["400", "700"],
+  display: "swap",
 });
 
-const dmSerif = DM_Serif_Display({
-  variable: "--font-dm-serif",
+const figtree = Figtree({
+  variable: "--font-figtree",
   subsets: ["latin"],
-  weight: ["400"],
-  style: ["italic", "normal"],
+  display: "swap",
 });
 
-const jetbrainsMono = JetBrains_Mono({
-  variable: "--font-jetbrains-mono",
+/** Only for real code: tokens, ids, snippets to copy. */
+const geistMono = Geist_Mono({
+  variable: "--font-geist-mono",
   subsets: ["latin"],
-  weight: ["400", "500", "600"],
+  display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "Zarco CRM",
-  description: "AI-native CRM for UK SMEs.",
+  title: { default: "Zarco CRM", template: "%s · Zarco CRM" },
+  description: "Zarco's customers, pipeline, email, licences and invoices.",
+  applicationName: "Zarco CRM",
+  robots: { index: false, follow: false },
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export const viewport: Viewport = {
+  themeColor: "#b8e0fb",
+};
+
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  // The content security policy has a new nonce for every request (src/proxy.ts),
+  // so no page can be built ahead of time.
+  await connection();
   return (
     <html
-      lang="en"
-      className={`${hanken.variable} ${dmSerif.variable} ${jetbrainsMono.variable} h-full antialiased`}
+      lang="en-GB"
+      className={`${corben.variable} ${figtree.variable} ${geistMono.variable} h-full`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="flex min-h-full flex-col">{children}</body>
     </html>
   );
 }

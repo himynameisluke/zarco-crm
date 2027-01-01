@@ -109,3 +109,38 @@ test("completedThisMonth only counts completedAt within the current calendar mon
   const m = computeProjectMetrics(projects, [], [], NOW);
   expect(m.completedThisMonth).toBe(1);
 });
+
+test("a finished project is not at risk", () => {
+  const m = computeProjectMetrics(
+    [{ status: "completed", health: "off_track", progress: 90, completedAt: NOW }],
+    [],
+    [],
+    NOW,
+  );
+  expect(m.atRisk).toBe(0);
+});
+
+test("a task due earlier today is due this week, not overdue", () => {
+  const m = computeProjectMetrics([], [{ status: "todo", dueAt: new Date("2026-07-29T00:00:00+01:00") }], [], NOW);
+  expect(m).toMatchObject({ overdueTasks: 0, dueThisWeek: 1 });
+});
+
+test("the month is the UK's", () => {
+  // Half past midnight on 1 August in the UK is still July in UTC.
+  const project = { status: "completed", health: "on_track" as const, progress: 100, completedAt: new Date("2026-07-31T23:30:00Z") };
+  expect(computeProjectMetrics([project], [], [], NOW).completedThisMonth).toBe(0);
+  expect(computeProjectMetrics([project], [], [], new Date("2026-08-02T12:00:00Z")).completedThisMonth).toBe(1);
+});
+
+test("what was left open on a finished project is nobody's work any more", () => {
+  const tasks = [
+    { status: "todo" as const, dueAt: past(1), projectFinished: true },
+    { status: "todo" as const, dueAt: future(3), projectFinished: true },
+    { status: "todo" as const, dueAt: past(1), projectFinished: false },
+  ];
+  const risks = [
+    { kind: "blocker" as const, status: "open" as const, projectFinished: true },
+    { kind: "blocker" as const, status: "open" as const, projectFinished: false },
+  ];
+  expect(computeProjectMetrics([], tasks, risks, NOW)).toMatchObject({ overdueTasks: 1, dueThisWeek: 0, blocked: 1 });
+});

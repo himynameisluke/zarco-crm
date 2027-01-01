@@ -1,25 +1,38 @@
 import "server-only";
-import { cookies } from "next/headers";
+import { cache } from "react";
+import { cookies, headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 
+import { getSessionUser, requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { workspaceMembers, workspaces } from "@/lib/db/schema";
-import { createClient } from "@/lib/supabase/server";
 
-// =============================================================================
-// Current workspace context
-// =============================================================================
-// Resolves which workspace the current request operates on. Source of truth:
+import { isFromAnotherWorkspace } from "./opened-in";
+
+// Which workspace this request works in:
 //
-//   1. `currentWorkspaceId` cookie set when the user switches workspace.
-//   2. Fall back to the user's first workspace by created_at (their primary).
-//   3. If neither — they're not a member of any workspace; the caller decides
-//      (most pages will redirect or 404).
+//   1. the `currentWorkspaceId` cookie, set when someone switches workspace
+//   2. otherwise the first workspace they joined
+//   3. otherwise none: they have an account but nobody has let them in
 //
-// Verifies membership before returning. A stale cookie pointing at a
-// workspace the user no longer belongs to is treated as missing.
+// Membership is checked every time, so a cookie for a workspace they have left
+// counts as no cookie.
+//
+// An action from a page that shows another workspace than this is refused.
 
 export const CURRENT_WORKSPACE_COOKIE = "currentWorkspaceId";
+
+/** How that cookie is set. It lasts a year: the choice stays until they change it. */
+export const workspaceCookie = {
+  httpOnly: true,
+  sameSite: "lax",
+  secure: process.env.NODE_ENV === "production",
+  path: "/",
+  maxAge: 60 * 60 * 24 * 365,
+} as const;
+
+export type WorkspaceRole = "owner" | "admin" | "member";
 
 export type CurrentWorkspace = {
   id: string;
@@ -27,85 +40,75 @@ export type CurrentWorkspace = {
   type: "real" | "demo";
   slug: string;
   userId: string;
+  role: WorkspaceRole;
 };
 
-/**
- * Returns the workspace the current request is operating on, or null if
- * the caller isn't signed in / has no workspaces. Server-only.
- */
-export async function getCurrentWorkspace(): Promise<CurrentWorkspace | null> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+/** Null if the caller is not signed in or belongs to no workspace. */
+export const getCurrentWorkspace = cache(async (): Promise<CurrentWorkspace | null> => {
+  const user = await getSessionUser();
   if (!user) return null;
 
-  const cookieStore = await cookies();
-  const cookieId = cookieStore.get(CURRENT_WORKSPACE_COOKIE)?.value;
-
-  // Try the cookie first — verify the user is still a member of that workspace.
-  if (cookieId) {
-    const [row] = await db
-      .select({
-        id: workspaces.id,
-        name: workspaces.name,
-        slug: workspaces.slug,
-        type: workspaces.type,
-      })
-      .from(workspaces)
-      .innerJoin(
-        workspaceMembers,
-        and(
-          eq(workspaceMembers.workspaceId, workspaces.id),
-          eq(workspaceMembers.userId, user.id),
-        ),
-      )
-      .where(eq(workspaces.id, cookieId))
-      .limit(1);
-    if (row) return { ...row, userId: user.id };
-  }
-
-  // Fall back to the user's first workspace by created_at.
-  const [primary] = await db
+  const cookieId = (await cookies()).get(CURRENT_WORKSPACE_COOKIE)?.value;
+  const mine = await db
     .select({
       id: workspaces.id,
       name: workspaces.name,
       slug: workspaces.slug,
       type: workspaces.type,
+      role: workspaceMembers.role,
     })
     .from(workspaces)
     .innerJoin(
       workspaceMembers,
-      and(
-        eq(workspaceMembers.workspaceId, workspaces.id),
-        eq(workspaceMembers.userId, user.id),
-      ),
+      and(eq(workspaceMembers.workspaceId, workspaces.id), eq(workspaceMembers.userId, user.id)),
     )
-    .orderBy(workspaces.createdAt)
-    .limit(1);
+    .orderBy(workspaces.createdAt);
 
-  if (!primary) return null;
-  return { ...primary, userId: user.id };
+  const current = mine.find((w) => w.id === cookieId) ?? mine[0];
+  if (!current) return null;
+  if (isFromAnotherWorkspace(await headers(), current.id)) {
+    throw new Error("This page shows another workspace than the current one");
+  }
+  return { ...current, role: current.role as WorkspaceRole, userId: user.id };
+});
+
+/**
+ * The current workspace, for pages and server actions. Sends people who are
+ * not signed in to the login page, and people with no workspace to /welcome.
+ *
+ * redirect() works by throwing, so do not call this inside a try/catch.
+ */
+export async function requireCurrentWorkspace(): Promise<CurrentWorkspace> {
+  await requireUser();
+  const workspace = await getCurrentWorkspace();
+  if (workspace) return workspace;
+  redirect("/welcome");
+}
+
+/** Like requireCurrentWorkspace, for things only an owner or admin may do. */
+export async function requireWorkspaceAdmin(): Promise<CurrentWorkspace> {
+  const workspace = await requireCurrentWorkspace();
+  if (workspace.role === "member") {
+    throw new Error("Only an owner or admin can do that");
+  }
+  return workspace;
 }
 
 /**
- * Like getCurrentWorkspace but throws when the user isn't signed in or has
- * no workspace — for use deep in server actions where the caller has already
- * verified auth and just needs the workspace id to scope a query.
+ * Like requireWorkspaceAdmin, for connecting other services, letting people in
+ * and background work. None of that is for a demo, whose owner made it for
+ * themselves. Pages do not offer it there.
  */
-export async function requireCurrentWorkspace(): Promise<CurrentWorkspace> {
-  const ws = await getCurrentWorkspace();
-  if (!ws) {
-    throw new Error("No current workspace — sign in and pick one first");
-  }
-  return ws;
+export async function requireRealWorkspaceAdmin(): Promise<CurrentWorkspace> {
+  const workspace = await requireWorkspaceAdmin();
+  if (workspace.type !== "real") throw new Error("A demo workspace cannot do that");
+  return workspace;
 }
 
 /**
  * Returns the given user's primary (earliest-created) workspace id, or null
- * if they aren't a member of any. Used by MCP tools and other contexts that
- * don't have access to the workspace cookie. Phase-3 will replace this with
- * real per-request workspace selection.
+ * if they aren't a member of any. For MCP tools and other callers that have no
+ * workspace cookie.
  */
 export async function getPrimaryWorkspaceIdForUser(
   userId: string,
