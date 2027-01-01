@@ -153,7 +153,7 @@ export function ImportReview({ entity, customFields, members, tags, me, sheet, o
             <TagInput id="import-tags" suggestions={tags} onChange={setBatchTags} />
           </Field>
           {isContacts ? (
-            <label className="flex min-h-10 items-center gap-2.5 text-[13.5px] sm:col-span-2">
+            <label className="flex min-h-[40px] items-center gap-2.5 text-[13.5px] sm:col-span-2">
               <input
                 type="checkbox" className="size-4 accent-link"
                 checked={createCompanies} onChange={(e) => setCreateCompanies(e.target.checked)}
@@ -176,7 +176,7 @@ export function ImportReview({ entity, customFields, members, tags, me, sheet, o
           .join(", ")}
         action={
           bad + warned > 0 ? (
-            <label className="flex min-h-10 items-center gap-2 text-[13px]">
+            <label className="flex min-h-[40px] items-center gap-2 text-[13px]">
               <input
                 type="checkbox" className="size-4 accent-link"
                 checked={onlyProblems} onChange={(e) => setOnlyProblems(e.target.checked)}

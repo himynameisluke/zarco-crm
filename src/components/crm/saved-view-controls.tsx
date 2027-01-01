@@ -179,7 +179,7 @@ function ViewDialog({
           <Field label="Name" htmlFor="view-name">
             <input id="view-name" name="name" className="input" defaultValue={name} maxLength={60} autoFocus autoComplete="off" />
           </Field>
-          <label className="flex min-h-10 items-center gap-2.5 text-[13.5px]">
+          <label className="flex min-h-[40px] items-center gap-2.5 text-[13.5px]">
             <input type="checkbox" name="shared" defaultChecked={shared} className="size-4 accent-link" />
             Everyone in the team can see and change it
           </label>

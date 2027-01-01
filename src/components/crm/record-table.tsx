@@ -159,7 +159,7 @@ export function RecordTable({ entity, columns, rows, total, query, bulk }: Recor
   );
 }
 
-const BOX = "grid size-9 shrink-0 cursor-pointer place-items-center pointer-coarse:size-10";
+const BOX = "grid size-9 shrink-0 cursor-pointer place-items-center pointer-coarse:size-[40px]";
 
 function RowBox({ name, checked, onChange }: { name: string; checked: boolean; onChange: () => void }) {
   return (

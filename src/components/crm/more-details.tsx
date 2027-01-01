@@ -9,7 +9,7 @@ export function MoreDetails({ open, children }: { open: boolean; children: React
         <ChevronRight size={15} aria-hidden className="transition-transform group-open:rotate-90" />
         More details
       </summary>
-      <div className="grid gap-4 px-4 pt-1 pb-5 sm:grid-cols-2 sm:px-5">{children}</div>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 px-4 pt-1 pb-5 sm:grid-cols-2 sm:px-5">{children}</div>
     </details>
   );
 }

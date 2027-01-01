@@ -111,10 +111,13 @@ export function daysSince(d: Date | string | null | undefined): number | null {
   return Math.floor((Date.now() - date.getTime()) / (1000 * 60 * 60 * 24));
 }
 
+/** The first character, whole. An emoji is two units long, and half of one breaks the page. */
+export const firstCharacter = (text: string): string => [...text.trim()][0]?.toUpperCase() ?? "";
+
 export function getInitials(...parts: Array<string | null | undefined>): string {
   const tokens = parts
     .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
-    .map((p) => p.trim()[0]?.toUpperCase());
+    .map(firstCharacter);
   if (tokens.length === 0) return "·";
   return tokens.slice(0, 2).join("");
 }

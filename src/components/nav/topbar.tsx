@@ -30,11 +30,11 @@ export function Topbar({ crumbs, tabs, actions }: TopbarProps) {
               {parents.map((c) => (
                 <span key={c.label} className="hidden shrink-0 items-center gap-1.5 text-ink-3 sm:flex">
                   {c.href ? (
-                    <Link href={c.href} className="rounded font-medium hover:text-ink hover:underline">
+                    <Link href={c.href} className="max-w-64 truncate rounded font-medium hover:text-ink hover:underline">
                       {c.label}
                     </Link>
                   ) : (
-                    <span className="font-medium">{c.label}</span>
+                    <span className="max-w-64 truncate font-medium">{c.label}</span>
                   )}
                   <ChevronRight size={14} aria-hidden />
                 </span>

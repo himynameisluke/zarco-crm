@@ -87,11 +87,11 @@ export function ContactForm({ action, values, owners, fields, tags, cancelHref }
     moreNames.some((name) => errors[name]);
 
   return (
-    <form {...form.formProps} className="grid gap-4">
+    <form {...form.formProps} className="grid grid-cols-[minmax(0,1fr)] gap-4">
       {version ? <input type="hidden" name="version" value={version} /> : null}
       <FormError>{form.error}</FormError>
       <div className="card">
-        <div className="grid gap-4 p-4 sm:grid-cols-2 sm:p-5">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 p-4 sm:grid-cols-2 sm:p-5">
           <Field label="First name" htmlFor="firstName" error={errors.firstName}>
             <input
               id="firstName" name="firstName" className="input" defaultValue={values.firstName ?? ""} onChange={onType("firstName")}
@@ -130,7 +130,7 @@ export function ContactForm({ action, values, owners, fields, tags, cancelHref }
                   That address is {suggestion.label}&rsquo;s.{" "}
                   <button
                     type="button"
-                    className="link font-medium pointer-coarse:min-h-10"
+                    className="link font-medium pointer-coarse:min-h-[40px]"
                     onClick={() => {
                       setCompany(suggestion);
                       form.edit("organizationId");

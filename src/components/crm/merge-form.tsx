@@ -120,7 +120,7 @@ function Question({
           <label
             key={o.choice}
             className={cn(
-              "flex min-h-10 cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2 text-[13.5px]",
+              "flex min-h-[40px] cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2 text-[13.5px]",
               value === o.choice ? "border-link bg-link-soft" : "border-line hover:bg-canvas",
             )}
           >

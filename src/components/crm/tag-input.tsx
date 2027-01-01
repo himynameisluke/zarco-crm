@@ -56,13 +56,13 @@ export function TagInput({
       {/* What is typed but not added yet counts too, so that Save does not lose it. */}
       {name ? <input type="hidden" name={name} value={[...tags, text].join(",")} /> : null}
       {tags.map((tag) => (
-        <span key={tag} className="inline-flex h-6 items-center rounded-md border border-line bg-canvas pl-1.5 text-[12.5px]">
+        <span key={tag} className="inline-flex h-6 items-center rounded-md border border-line bg-canvas pl-1.5 text-[12.5px] pointer-coarse:h-[36px]">
           <span className="max-w-48 truncate">{tag}</span>
           <button
             type="button"
             aria-label={`Remove the tag ${tag}`}
             onClick={() => change(tags.filter((t) => t !== tag))}
-            className="grid h-full w-6 place-items-center text-ink-4 hover:text-ink pointer-coarse:w-9"
+            className="grid h-full w-6 place-items-center text-ink-4 hover:text-ink pointer-coarse:w-[40px]"
           >
             <X size={13} />
           </button>

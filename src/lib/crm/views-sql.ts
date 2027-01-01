@@ -12,16 +12,18 @@ export const idArray = (ids: readonly string[]) => sql`${`{${ids.join(",")}}`}::
 export const textArray = (values: readonly string[]) =>
   values.length ? sql`array[${sql.join(values.map((v) => sql`${v}`), sql`, `)}]::text[]` : sql`'{}'::text[]`;
 
-/** Case-insensitive "contains", with % and _ taken literally. */
-const contains = (column: SQLWrapper, term: string) =>
-  sql`${column} ilike ${`%${term.replace(/[\\%_]/g, "\\$&")}%`}`;
-
-/** Every word has to be in one of the columns. A phone number is matched by its digits. */
+/**
+ * Every word has to be somewhere in the columns, whatever its case or accents:
+ * "zoe" finds Zoë. % and _ are taken literally. A phone number is matched by
+ * its digits.
+ */
 export function searchFilter(q: string | undefined, columns: SQLWrapper[], phone: PgColumn): SQL | undefined {
   const digits = phoneSearch(q);
   const byPhone = digits ? sql`regexp_replace(${phone}, '\\D', '', 'g') like ${`%${digits}%`}` : undefined;
+  // No word has a line break in it, so none can match across two columns.
+  const text = sql`regexp_replace(normalize(concat_ws(E'\n', ${sql.join(columns, sql`, `)}), NFD), ${"[\u0300-\u036f]"}, '', 'g')`;
   const byText = and(
-    ...searchTerms(q).map((term) => sql`(${sql.join(columns.map((c) => contains(c, term)), sql` or `)})`),
+    ...searchTerms(q).map((term) => sql`${text} ilike ${`%${term.replace(/[\\%_]/g, "\\$&")}%`}`),
   );
   return byPhone && byText ? sql`(${byPhone} or ${byText})` : byText;
 }

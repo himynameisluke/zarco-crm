@@ -105,9 +105,9 @@ export function cleanListQuery(spec: ListSpec, query: string): string {
 
 export const hasFilters = (state: ListState) => Object.keys(state.filters).length > 0;
 
-/** The words searched for. Every one has to match somewhere, in any order. */
+/** The words searched for, without their accents. Every one has to match somewhere, in any order. */
 export function searchTerms(q: string | undefined): string[] {
-  return (q ?? "").split(/\s+/).filter(Boolean).slice(0, 8);
+  return (q ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/\s+/).filter(Boolean).slice(0, 8);
 }
 
 /**

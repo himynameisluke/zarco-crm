@@ -55,6 +55,7 @@ describe("searching", () => {
   it("splits words, so the order typed does not matter", () => {
     expect(searchTerms("  Okonkwo   Daniel ")).toEqual(["Okonkwo", "Daniel"]);
     expect(searchTerms(undefined)).toEqual([]);
+    expect(searchTerms("Zoë José 漢字 50%")).toEqual(["Zoe", "Jose", "漢字", "50%"]);
   });
 
   it("sees the same phone number however it is written", () => {

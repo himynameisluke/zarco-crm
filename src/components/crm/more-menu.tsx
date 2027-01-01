@@ -21,7 +21,7 @@ export function MoreMenu({ items }: { items: MenuLink[] }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {items.map((item) => (
-          <DropdownMenuItem key={item.href} asChild className="pointer-coarse:min-h-10">
+          <DropdownMenuItem key={item.href} asChild className="pointer-coarse:min-h-[40px]">
             {item.download ? (
               <a href={item.href} download>
                 {item.label}

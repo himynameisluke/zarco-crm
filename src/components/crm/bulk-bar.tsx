@@ -132,7 +132,7 @@ function BulkMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top">
         {options.map((o) => (
-          <DropdownMenuItem key={o.value} className="pointer-coarse:min-h-10" onClick={() => onChoose(o.value)}>
+          <DropdownMenuItem key={o.value} className="pointer-coarse:min-h-[40px]" onClick={() => onChoose(o.value)}>
             {o.label}
           </DropdownMenuItem>
         ))}
