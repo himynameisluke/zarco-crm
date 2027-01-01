@@ -5,8 +5,11 @@ import { X } from "lucide-react";
 
 import { findRecipients, recognise } from "@/app/(app)/inbox/compose-actions";
 import { PersonAvatar } from "@/components/kit/avatar";
-import { cleanAddress, parseAddresses, uniqueAddresses } from "@/lib/email/addresses";
+import { useResults } from "@/components/kit/use-results";
+import { cleanAddress, isAddress, parseAddresses, uniqueAddresses } from "@/lib/email/addresses";
 import type { Recipient } from "@/lib/email/send-mail";
+import { awaitedChoice, nextRow } from "@/lib/search/choice";
+import { sameText } from "@/lib/search/text";
 import { cn } from "@/lib/utils";
 
 /** A person on an email. `kind` is missing until we have looked them up. */
@@ -26,30 +29,27 @@ export function RecipientField({ label, people, onChange, autoFocus, children }:
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
-  const [found, setFound] = useState<Recipient[]>([]);
-  const [active, setActive] = useState(0);
   const [problem, setProblem] = useState<string>();
+  const typed = text.trim();
   const chosen = new Set(people.map((p) => cleanAddress(p.email)));
-  const options = found.filter((f) => !chosen.has(f.email));
-  const open = text.trim() !== "" && options.length > 0;
-
-  useEffect(() => {
-    const query = text.trim();
-    let current = true;
-    const timer = setTimeout(
-      async () => {
-        const result = query ? await findRecipients(query).catch(() => []) : [];
-        if (!current) return;
-        setFound(result);
-        setActive(0);
-      },
-      query ? 180 : 0,
-    );
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [text]);
+  const available = (found: Recipient[]) => found.filter((f) => !chosen.has(f.email));
+  const results = useResults({
+    text: typed,
+    search: findRecipients,
+    enabled: typed !== "",
+    onAwaited: (found) => {
+      const left = available(found);
+      const choice = awaitedChoice(left, (o) => o.email === cleanAddress(typed) || sameText(o.name ?? "", typed));
+      if (choice) add([choice]);
+      else if (left.length === 0) takeTyped(text);
+    },
+  });
+  const options = available(results.found);
+  const open = typed !== "" && options.length > 0;
+  // A whole address is taken as it was typed, even if the list has a longer
+  // one, so nothing in the list is marked unless it is that address.
+  const first = isAddress(typed) && options[0]?.email !== cleanAddress(typed) ? -1 : 0;
+  const active = results.settled ? (results.moved ?? first) : -1;
 
   // Say who the addresses that came from somewhere else belong to.
   const unnamed = people.filter((p) => !p.kind);
@@ -71,7 +71,7 @@ export function RecipientField({ label, people, onChange, autoFocus, children }:
       return uniqueAddresses([...now, ...more]).map((a) => known.get(cleanAddress(a.email)) as Person);
     });
     setText("");
-    setFound([]);
+    results.dismiss();
     setProblem(undefined);
   }
 
@@ -87,15 +87,17 @@ export function RecipientField({ label, people, onChange, autoFocus, children }:
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    // Enter that finishes a word in Japanese or Chinese is not a choice.
+    if (e.nativeEvent.isComposing) return;
     if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
-      setActive((i) => (i + (e.key === "ArrowDown" ? 1 : options.length - 1)) % options.length);
-    } else if (e.key === "Enter" || (e.key === "Tab" && text.trim())) {
+      if (results.settled) results.moveTo(nextRow(active, options.length, e.key));
+    } else if (e.key === "Enter" || (e.key === "Tab" && typed)) {
       // Never sends the email.
       e.preventDefault();
-      if (open && !text.includes("@")) add([options[active]]);
-      else if (open && options[active].email.startsWith(cleanAddress(text))) add([options[active]]);
-      else takeTyped(text);
+      if (options[active]) add([options[active]]);
+      else if (results.settled || !typed || parseAddresses(text).invalid.length === 0) takeTyped(text);
+      else results.wait();
     } else if ((e.key === "," || e.key === ";") && text.includes("@")) {
       e.preventDefault();
       takeTyped(text);
@@ -103,7 +105,7 @@ export function RecipientField({ label, people, onChange, autoFocus, children }:
       onChange(people.slice(0, -1));
     } else if (e.key === "Escape" && open) {
       e.stopPropagation();
-      setFound([]);
+      results.dismiss();
     }
   }
 
@@ -153,7 +155,7 @@ export function RecipientField({ label, people, onChange, autoFocus, children }:
           aria-expanded={open}
           aria-controls={`${id}-list`}
           aria-autocomplete="list"
-          aria-activedescendant={open ? `${id}-${active}` : undefined}
+          aria-activedescendant={open && active >= 0 ? `${id}-${active}` : undefined}
           aria-describedby={problem ? `${id}-problem` : undefined}
           className="h-8 min-w-24 flex-1 bg-transparent outline-none placeholder:text-ink-4 pointer-coarse:text-[16px]"
           placeholder={people.length === 0 ? "Name or email address" : ""}
@@ -182,7 +184,8 @@ export function RecipientField({ label, people, onChange, autoFocus, children }:
         >
           {options.map((o, i) => (
             <li
-              key={o.email}
+              // Two people can share an address.
+              key={`${o.email} ${o.name}`}
               id={`${id}-${i}`}
               role="option"
               aria-selected={i === active}
@@ -191,7 +194,7 @@ export function RecipientField({ label, people, onChange, autoFocus, children }:
                 e.preventDefault();
                 add([o]);
               }}
-              onPointerMove={() => setActive(i)}
+              onPointerMove={() => results.moveTo(i)}
               className={cn("flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 pointer-coarse:py-2.5", i === active && "bg-sunken")}
             >
               <PersonAvatar name={o.name || o.email} size={26} />

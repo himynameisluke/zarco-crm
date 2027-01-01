@@ -3,12 +3,13 @@ import { describe, expect, it } from "vitest";
 import { codeWords } from "@/lib/code-words";
 
 import { describe as describeRow, recordAt, recordHref, type RecordRow } from "./records";
-import { fold, searchTerms } from "./text";
+import { fold, RANK, rankText, sameText, searchTerms } from "./text";
 
 describe("fold", () => {
   it.each([
     ["Zoë Müller", "zoe muller"],
     ["Zoe\u0308", "zoe"],
+    ["q\u0308", "q"],
     ["O'Neill", "oneill"],
     ["O’NEILL", "oneill"],
     ["Łukasz Żak", "lukasz zak"],
@@ -33,6 +34,7 @@ describe("searchTerms", () => {
     ["acme.co.uk", "sales@acme.co.uk"],
     ["a+b (c) [d] \\ $5 50% ^ | {x}", "a+b (c) [d] \\ $5 50% ^ | {x}"],
     ["東京", "株式会社東京"],
+    ["zoe", "Zoe\u0308 written by a Mac"],
   ])("%s finds %s", (typed, text) => expect(finds(typed, text)).toBe(true));
 
   it.each([
@@ -59,6 +61,35 @@ describe("searchTerms", () => {
     ["Q-0012", null],
     ["12 High Street", null],
   ])("reads %s as the phone number %s", (typed, phone) => expect(searchTerms(typed)?.phone ?? null).toBe(phone));
+});
+
+describe("sameText", () => {
+  it("ignores what a search ignores, and nothing else", () => {
+    expect(sameText("L'Oreal  UK", "L’Oréal UK ")).toBe(true);
+    expect(sameText("Solent", "Solent Retail")).toBe(false);
+  });
+});
+
+describe("rankText", () => {
+  it.each([
+    ["Sam", RANK.exact],
+    ["SAM.", RANK.exact],
+    ["Sam Okafor", RANK.firstWords],
+    ["Samira Khan", RANK.start],
+    ["Jo Samson", RANK.laterWord],
+    ["Balsam Ltd", RANK.inside],
+  ])("puts %s in its place for \"sam\"", (title, rank) => expect(rankText("sam", title)).toBe(rank));
+
+  it("counts an address typed in full as the very thing, and words in any order", () => {
+    expect(rankText("jo@acme.test", "Jo Smith", { also: "jo@acme.test", exact: ["jo@acme.test"] })).toBe(RANK.exact);
+    expect(rankText("jo@acme.test", "Jo Smith", { also: "jo@acme.test.uk", exact: ["jo@acme.test.uk"] })).toBe(RANK.elsewhere);
+    expect(rankText("smith jo", "Jo Smith")).toBe(RANK.everyWord);
+    expect(rankText("jo acme", "Jo Smith", { also: "Acme Ltd" })).toBe(RANK.elsewhere);
+  });
+
+  it("does not match without every word, or with nothing typed", () => {
+    expect([rankText("jo brown", "Jo Smith"), rankText("", "Jo"), rankText("...", "Jo")]).toEqual([null, null, null]);
+  });
 });
 
 describe("records", () => {

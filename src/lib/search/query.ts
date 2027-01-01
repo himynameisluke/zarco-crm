@@ -3,9 +3,10 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 
+import { hasEveryWord, hasPhone, matchRank } from "./match";
 import { describe, RECORD_KINDS, type RecordKind, type RecordRef, type RecordRow, type SearchHit } from "./records";
 import type { Suggestions } from "./suggestions";
-import type { SearchTerms } from "./text";
+import { RANK, type SearchTerms } from "./text";
 
 // One statement searches every kind of record, so that the palette makes one
 // trip to the database for each pause in typing.
@@ -14,6 +15,8 @@ import type { SearchTerms } from "./text";
 type Source = {
   select: SQL;
   phone?: SQL;
+  /** Something else that only one record has, so that typing it in full is the very thing. */
+  exact?: SQL;
   /** Where in the title a word is says nothing, so the newest comes first. */
   newestFirst?: boolean;
 };
@@ -27,6 +30,7 @@ const SOURCES: Record<RecordKind, Source> = {
       concat_ws(' ', c.first_name, c.last_name, c.email, o.name, c.title) as words
       from contacts c left join organizations o on o.id = c.organization_id where c.workspace_id = `,
     phone: sql`c.phone`,
+    exact: sql`c.email`,
   },
   organization: {
     select: sql`o.id, o.name as title, null as company, coalesce(o.domain, o.industry) as extra, null as code, null::bigint as pence,
@@ -34,6 +38,7 @@ const SOURCES: Record<RecordKind, Source> = {
       concat_ws(' ', o.name, o.domain, o.company_number, o.city, o.postcode) as words
       from organizations o where o.workspace_id = `,
     phone: sql`o.phone`,
+    exact: sql`o.domain`,
   },
   deal: {
     select: sql`d.id, d.name as title, o.name as company, null as extra, d.stage::text as code, d.value_pence as pence,
@@ -81,30 +86,17 @@ const SOURCES: Record<RecordKind, Source> = {
   },
 };
 
-/**
- * The matches of one kind, each with a rank: 0 the very thing, 1 starts with
- * what was typed, 2 a later word starts with it, 3 it is somewhere in the
- * name, 4 the name has every word of it, 5 only something else about it does.
- */
-function matches(kind: RecordKind, workspaceId: string, { phrase, words, phone }: SearchTerms): SQL {
-  const { select, phone: phoneColumn, newestFirst } = SOURCES[kind];
-  const has = (column: SQL, pattern: string) => sql`${column} ~* ${pattern}`;
-  const hasAll = (column: SQL) => sql.join(words.map((w) => has(column, w)), sql` and `);
+/** The matches of one kind, each with a rank: see RANK. */
+function matches(kind: RecordKind, workspaceId: string, terms: SearchTerms): SQL {
+  const { select, phone, exact, newestFirst } = SOURCES[kind];
   const title = sql`s.title`;
-  const byPhone = phone && phoneColumn ? sql`strpos(regexp_replace(${phoneColumn}, '\\D', '', 'g'), ${phone}) > 0` : sql`false`;
   const rank = newestFirst
-    ? sql`case when ${hasAll(title)} then 2 else 5 end`
-    : sql`case
-        when ${has(title, `^\\W*${phrase}\\W*$`)} then 0
-        when ${has(title, `^\\W*${phrase}`)} then 1
-        when ${has(title, `\\m${phrase}`)} then 2
-        when ${has(title, phrase)} then 3
-        when ${hasAll(title)} then 4
-        else 5 end`;
+    ? sql`case when ${hasEveryWord(title, terms)} then ${sql.raw(String(RANK.laterWord))} else ${sql.raw(String(RANK.elsewhere))} end`
+    : matchRank(title, terms, sql`s.own`);
   return sql`
     select ${kind}::text as kind, s.*, ${rank} as rank
-    from (select ${byPhone} as by_phone, ${select}${workspaceId}) s
-    where s.by_phone or (${hasAll(sql`s.words`)})`;
+    from (select ${phone ? hasPhone(phone, terms) : sql`false`} as by_phone, ${exact ?? sql`null::text`} as own, ${select}${workspaceId}) s
+    where s.by_phone or ${hasEveryWord(sql`s.words`, terms)}`;
 }
 
 const unionAll = (parts: SQL[]) => sql.join(parts.map((p) => sql`(${p})`), sql` union all `);

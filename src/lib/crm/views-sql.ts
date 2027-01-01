@@ -1,8 +1,11 @@
 import "server-only";
-import { and, eq, isNull, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { eq, isNull, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 
-import { phoneSearch, searchTerms, type SortDir } from "./views";
+import { hasEveryWord, hasPhone, textOf } from "@/lib/search/match";
+import { searchTerms } from "@/lib/search/text";
+
+import type { SortDir } from "./views";
 
 // SQL shared by the contacts and companies lists.
 
@@ -12,20 +15,13 @@ export const idArray = (ids: readonly string[]) => sql`${`{${ids.join(",")}}`}::
 export const textArray = (values: readonly string[]) =>
   values.length ? sql`array[${sql.join(values.map((v) => sql`${v}`), sql`, `)}]::text[]` : sql`'{}'::text[]`;
 
-/**
- * Every word has to be somewhere in the columns, whatever its case or accents:
- * "zoe" finds Zoë. % and _ are taken literally. A phone number is matched by
- * its digits.
- */
+/** What the search box over a list finds: the same records the command palette does, in the order of the list. */
 export function searchFilter(q: string | undefined, columns: SQLWrapper[], phone: PgColumn): SQL | undefined {
-  const digits = phoneSearch(q);
-  const byPhone = digits ? sql`regexp_replace(${phone}, '\\D', '', 'g') like ${`%${digits}%`}` : undefined;
-  // No word has a line break in it, so none can match across two columns.
-  const text = sql`regexp_replace(normalize(concat_ws(E'\n', ${sql.join(columns, sql`, `)}), NFD), ${"[\u0300-\u036f]"}, '', 'g')`;
-  const byText = and(
-    ...searchTerms(q).map((term) => sql`${text} ilike ${`%${term.replace(/[\\%_]/g, "\\$&")}%`}`),
-  );
-  return byPhone && byText ? sql`(${byPhone} or ${byText})` : byText;
+  if (!q?.trim()) return undefined;
+  const terms = searchTerms(q);
+  // Nothing but punctuation, which no name is searched by.
+  if (!terms) return sql`false`;
+  return sql`(${hasPhone(phone, terms)} or ${hasEveryWord(textOf(...columns), terms)})`;
 }
 
 export function ownerFilter(column: PgColumn, owner: string | undefined, userId: string): SQL | undefined {
