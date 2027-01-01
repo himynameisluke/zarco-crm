@@ -26,7 +26,7 @@ export function CompanyForm({ name, settings, version }: Props) {
   });
 
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-4">
+    <form {...form.props} className="grid gap-4">
       <Section title="Company" description="Who your quotes come from. Marketing email shows it at the foot, as the law asks.">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Workspace name" htmlFor="name" error={errors?.name} hint="Shown in the CRM and in invites">

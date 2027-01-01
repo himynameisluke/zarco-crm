@@ -56,7 +56,7 @@ export function TagInput({
       {/* What is typed but not added yet counts too, so that Save does not lose it. */}
       {name ? <input type="hidden" name={name} value={[...tags, text].join(",")} /> : null}
       {tags.map((tag) => (
-        <span key={tag} className="inline-flex h-6 items-center rounded-md border border-line bg-canvas pl-1.5 text-[12.5px] pointer-coarse:h-[36px]">
+        <span key={tag} className="inline-flex h-6 items-center rounded-md border border-line bg-canvas pl-1.5 text-[12.5px] pointer-coarse:h-10">
           <span className="max-w-48 truncate">{tag}</span>
           <button
             type="button"

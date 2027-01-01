@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { businessDateString } from "@/lib/dates/business";
-import { dateField, idField, textField, type FormState } from "@/lib/forms";
+import { CHECK_FIELDS, dateField, idField, textField, type FormState } from "@/lib/forms";
 import { plainAmount, plainNumber, readPercent } from "@/lib/numbers";
 
 import { quoteTotals } from "./totals";
@@ -152,7 +152,7 @@ export function readQuoteForm(
   }
 
   if (!fields.success || Object.keys(fieldErrors).length > 0) {
-    return { errors: { error: "Put right what is marked in red, then save again.", fieldErrors } };
+    return { errors: { error: CHECK_FIELDS, fieldErrors } };
   }
   const { organizationId, dealId, contactId, currency, validUntil, notes, terms } = fields.data;
   return {

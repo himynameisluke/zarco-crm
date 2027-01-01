@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
-export type Tone = "neutral" | "info" | "ok" | "warn" | "high" | "crit" | "petal";
+/** No yellow: that is for the next thing to do, and a status is not one. */
+export type Tone = "neutral" | "info" | "ok" | "warn" | "high" | "crit";
 
 const CLASS: Record<Tone, string> = {
   neutral: "",
@@ -11,7 +12,6 @@ const CLASS: Record<Tone, string> = {
   warn: "--warn",
   high: "--high",
   crit: "--danger",
-  petal: "--petal",
 };
 
 /** A short status word. The words carry the meaning; the colour only backs them up. */

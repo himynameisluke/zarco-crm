@@ -57,7 +57,7 @@ export function SearchFilter({ placeholder, param = "q" }: { placeholder: string
   }
 
   return (
-    <div className="input w-full sm:w-64">
+    <div className="input w-full sm:w-72">
       {pending ? (
         <Loader2 size={15} className="shrink-0 animate-spin text-ink-4" aria-hidden />
       ) : (

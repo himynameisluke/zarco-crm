@@ -15,7 +15,7 @@ export function SequenceForm({
   const form = useActionForm(sequence ? renameSequence.bind(null, sequence.id) : createSequence);
   const errors = form.state?.fieldErrors;
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-4">
+    <form {...form.props} className="grid gap-4">
       <Section>
         <div className="grid gap-4">
           <Field label="Name" htmlFor="name" error={errors?.name}>
@@ -28,11 +28,11 @@ export function SequenceForm({
       </Section>
       <FormError>{form.state?.error}</FormError>
       {sequence ? <input type="hidden" name="version" value={sequence.version} /> : null}
-      <div className="flex gap-2">
-        <SubmitButton pending={form.pending}>{sequence ? "Save" : "Create and add steps"}</SubmitButton>
+      <div className="flex justify-end gap-2">
         <Link href={sequence ? `/sequences/${sequence.id}` : "/sequences"} className="btn">
           Cancel
         </Link>
+        <SubmitButton pending={form.pending}>{sequence ? "Save" : "Create and add steps"}</SubmitButton>
       </div>
     </form>
   );

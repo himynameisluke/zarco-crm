@@ -65,7 +65,7 @@ export default async function TeamPage() {
                   <p className="flex flex-wrap items-center gap-x-2 font-medium">
                     {person.name}
                     {isSelf ? <span className="font-normal text-ink-3">(you)</span> : null}
-                    <Pill tone={person.role === "owner" ? "petal" : "neutral"}>{roleLabel(person.role)}</Pill>
+                    <Pill tone={person.role === "owner" ? "info" : "neutral"}>{roleLabel(person.role)}</Pill>
                   </p>
                   <p className="text-[13px] text-ink-3 [overflow-wrap:anywhere]">
                     {person.email}, joined {formatDateShort(person.joinedAt)}

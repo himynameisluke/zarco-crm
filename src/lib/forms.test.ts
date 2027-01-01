@@ -52,7 +52,7 @@ describe("form fields", () => {
     const schema = z.object({ name: requiredText("Name it"), value: moneyField });
     const result = schema.safeParse({ name: "", value: "x" });
     expect(formErrors(result.error as z.ZodError)).toEqual({
-      error: "Check the fields marked below.",
+      error: "Put right what is marked in red, then try again.",
       fieldErrors: { name: "Name it", value: "Enter an amount, such as 12500 or 12,500.50" },
     });
   });

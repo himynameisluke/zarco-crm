@@ -43,7 +43,7 @@ export function ListForm({ options, list }: ListFormProps) {
   const [filters, setFilters] = useState<DraftFilters>(list?.filters ?? {});
 
   return (
-    <form onSubmit={form.onSubmit} className={cn("grid gap-4", kind === "dynamic" && "lg:grid-cols-[minmax(0,1fr)_340px]")}>
+    <form {...form.props} className={cn("grid gap-4", kind === "dynamic" && "lg:grid-cols-[minmax(0,1fr)_340px]")}>
       <div className="grid content-start gap-4">
         {list ? null : (
           <fieldset className="grid gap-3 sm:grid-cols-2">
@@ -84,13 +84,13 @@ export function ListForm({ options, list }: ListFormProps) {
         ) : null}
         <FormError>{form.state?.error}</FormError>
         {list ? <input type="hidden" name="version" value={list.version} /> : null}
-        <div className="flex flex-wrap gap-2">
-          <SubmitButton pending={form.pending}>
-            {list ? "Save list" : kind === "dynamic" ? "Create list" : "Create list and add people"}
-          </SubmitButton>
+        <div className="flex flex-wrap justify-end gap-2">
           <Link href={list ? `/lists/${list.id}` : "/lists"} className="btn">
             Cancel
           </Link>
+          <SubmitButton pending={form.pending}>
+            {list ? "Save list" : kind === "dynamic" ? "Create list" : "Create list and add people"}
+          </SubmitButton>
         </div>
       </div>
       {kind === "dynamic" ? <Matches filters={filters} /> : null}

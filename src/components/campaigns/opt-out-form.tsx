@@ -15,7 +15,7 @@ export function OptOutForm() {
     },
   });
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-3">
+    <form {...form.props} data-unsaved="outlives-filters" className="grid gap-3">
       <Field label="Email addresses" htmlFor="emails" hint="One, or paste as many as you like.">
         <textarea id="emails" name="emails" rows={4} className="input" required placeholder="jo@example.co.uk" />
       </Field>
@@ -23,7 +23,7 @@ export function OptOutForm() {
         <input id="detail" name="detail" className="input" maxLength={300} autoComplete="off" placeholder="Asked on the phone" />
       </Field>
       <FormError>{form.state?.error}</FormError>
-      <SubmitButton pending={form.pending} className="justify-self-start">
+      <SubmitButton pending={form.pending} className="justify-self-end">
         Opt them out
       </SubmitButton>
     </form>

@@ -115,6 +115,7 @@ export function RemoveButton({
       ariaLabel={isSelf ? "Leave the team" : `Remove ${person.name}`}
       title={isSelf ? "Leave the team?" : `Remove ${person.name}?`}
       confirmLabel={isSelf ? "Leave" : "Remove"}
+      cancelLabel={isSelf ? "Stay" : undefined}
       successMessage={isSelf ? undefined : `${person.name} is out of the team`}
       description={
         <div className="grid gap-3">

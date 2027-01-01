@@ -16,34 +16,37 @@ export function StagePath({ deal }: { deal: Movable }) {
   const current = DEAL_STAGES.indexOf(stage);
   return (
     <>
-      <ol aria-label="Stage" aria-busy={pending} className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-        {DEAL_STAGES.map((s, i) => {
-          const here = s === stage;
-          const passed = !isClosed(s) && i < current && stage !== "lost";
-          return (
-            <li key={s}>
-              <button
-                type="button"
-                aria-current={here ? "step" : undefined}
-                disabled={pending}
-                onClick={() => move(deal, s)}
-                className={cn(
-                  "flex h-10 w-full items-center justify-center gap-1.5 rounded-md border px-2 text-[13px] font-semibold",
-                  !here && !passed && "border-line bg-surface text-ink-3 hover:bg-sunken hover:text-ink",
-                  passed && "border-transparent bg-link-soft text-link hover:bg-sunken",
-                  here && !isClosed(s) && "border-link bg-link text-surface",
-                  here && s === "won" && "border-ok-text bg-ok-text text-surface",
-                  here && s === "lost" && "border-ink-3 bg-ink-3 text-surface",
-                )}
-              >
-                {s === "lost" && here ? <X size={14} aria-hidden /> : null}
-                {passed || (s === "won" && here) ? <Check size={14} aria-hidden /> : null}
-                {DEAL_STAGE_LABELS[s]}
-              </button>
-            </li>
-          );
-        })}
-      </ol>
+      {/* By its own width, not the window's: the page beside it takes a third of that. */}
+      <div className="@container">
+        <ol aria-label="Stage" aria-busy={pending} className="grid grid-cols-3 gap-1.5 @2xl:grid-cols-6">
+          {DEAL_STAGES.map((s, i) => {
+            const here = s === stage;
+            const passed = !isClosed(s) && i < current && stage !== "lost";
+            return (
+              <li key={s}>
+                <button
+                  type="button"
+                  aria-current={here ? "step" : undefined}
+                  disabled={pending}
+                  onClick={() => move(deal, s)}
+                  className={cn(
+                    "flex h-10 w-full items-center justify-center gap-1.5 rounded-md border px-2 text-[13px] font-semibold",
+                    !here && !passed && "border-line bg-surface text-ink-3 hover:bg-sunken hover:text-ink",
+                    passed && "border-transparent bg-link-soft text-link hover:bg-sunken",
+                    here && !isClosed(s) && "border-link bg-link text-surface",
+                    here && s === "won" && "border-ok-text bg-ok-text text-surface",
+                    here && s === "lost" && "border-ink-3 bg-ink-3 text-surface",
+                  )}
+                >
+                  {s === "lost" && here ? <X size={14} aria-hidden /> : null}
+                  {passed || (s === "won" && here) ? <Check size={14} aria-hidden /> : null}
+                  {DEAL_STAGE_LABELS[s]}
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+      </div>
       {dialog}
     </>
   );

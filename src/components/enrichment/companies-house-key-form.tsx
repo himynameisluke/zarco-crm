@@ -10,7 +10,7 @@ import { useActionForm } from "@/lib/use-action-form";
 /** The key for the Companies House API. It is tried out before it is saved. */
 export function CompaniesHouseKeyForm({ hasKey }: { hasKey: boolean }) {
   const [open, setOpen] = useState(!hasKey);
-  const { state, pending, onSubmit } = useActionForm(saveCompaniesHouseKey, {
+  const { state, pending, props } = useActionForm(saveCompaniesHouseKey, {
     onSuccess: () => {
       setOpen(false);
       toast.success("Companies House is connected");
@@ -25,7 +25,7 @@ export function CompaniesHouseKeyForm({ hasKey }: { hasKey: boolean }) {
     );
   }
   return (
-    <form onSubmit={onSubmit} className="grid w-full gap-4">
+    <form {...props} className="grid w-full gap-4">
       <ol className="grid list-decimal gap-1 pl-5 text-[13.5px] text-ink-2">
         <li>
           Sign in at{" "}
@@ -49,15 +49,15 @@ export function CompaniesHouseKeyForm({ hasKey }: { hasKey: boolean }) {
         />
       </Field>
       {state?.fieldErrors ? null : <FormError>{state?.error}</FormError>}
-      <div className="flex gap-2">
-        <SubmitButton tone="plain" pending={pending} pendingLabel="Testing the key…">
-          Test and save
-        </SubmitButton>
+      <div className="flex justify-end gap-2">
         {hasKey ? (
           <button type="button" className="btn btn-ghost" disabled={pending} onClick={() => setOpen(false)}>
             Cancel
           </button>
         ) : null}
+        <SubmitButton tone="plain" pending={pending} pendingLabel="Testing the key…">
+          Test and save
+        </SubmitButton>
       </div>
     </form>
   );

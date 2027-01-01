@@ -42,6 +42,10 @@ Migrations: edit the schema, run `pnpm db:generate`, read the SQL. A new table n
 
 Use `useActionForm` (keeps what was typed when there is an error), `Field`, `FormError` and `SubmitButton`. Parse with `schema.safeParse(formValues(formData))` and the field types in `lib/forms.ts`: a control that is not on the page then comes through as missing, not null. Use `EntityPicker` to choose a record and `Select` for a fixed list.
 
+- `<form {...form.props}>` also asks before somebody leaves with something typed and not saved. A hidden control that only steers the form gets `data-unsaved="ignore"`. A menu that is on every page calls `mayLeave()` (`components/kit/unsaved.ts`) before `router.push`.
+- `Field` ties the hint or the error to its box, and a save that is refused goes to the first box with one. Give it `optional` when the box can be left empty.
+- Cancel, then the button that saves, on the right. Boxes most people leave empty go under `MoreDetails`.
+
 ## Look
 
 The Zarco sunflower theme. Tokens and recipes are in `app/globals.css`.
@@ -50,10 +54,11 @@ The Zarco sunflower theme. Tokens and recipes are in `app/globals.css`.
 - **Petal yellow marks the one next action on a page** (`btn btn-primary`), plus the current item and keyboard focus. Two yellow buttons on a page is a mistake.
 - Use Tailwind classes with the token names (`text-ink-3`, `bg-sunken`, `border-line`), not inline styles or hex values.
 - `t-display` (Corben) is for page titles and nothing else. `t-num` for figures in columns. Monospace for code and keys only.
-- Status is a `Pill` with a word in it. Colour never carries the meaning alone.
+- Status is a `Pill` with a word in it, never yellow. Colour never carries the meaning alone. One kind of status has one list of words and colours, used everywhere.
 - Every page: `<Topbar crumbs actions>` then `<Page>`. Every list: filters in the URL, an empty state that says what to do next, and a phone layout without sideways page scroll.
-- Anything that deletes, sends or cannot be undone uses `ConfirmButton`.
-- Targets are at least 40px on touch. Everything works by keyboard. Icon-only buttons have `aria-label`.
+- Anything that deletes, sends or cannot be undone uses `ConfirmButton`. When the action is itself a kind of cancelling, say what the other button does with `cancelLabel`: "Keep sending".
+- Windows and side panels are the kit's (`components/ui/dialog.tsx`, `sheet.tsx`), never a native `<dialog>`: the browser puts that above every menu, picker and message, out of reach.
+- Targets are at least 40px on touch: `pointer-coarse:h-10` and the other `-10` sizes are exactly that. Everything works by keyboard. Icon-only buttons have `aria-label`.
 - No control that does nothing. If it is not built, it is not there.
 
 ## Words

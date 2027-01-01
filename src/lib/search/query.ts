@@ -44,10 +44,16 @@ const SOURCES: Record<RecordKind, Source> = {
       from deals d left join organizations o on o.id = d.organization_id where d.workspace_id = `,
   },
   quote: {
-    select: sql`q.id, q.quote_number as title, o.name as company, null as extra, q.status::text as code, q.total_pence as pence,
+    select: sql`q.id, q.quote_number as title, o.name as company, q.valid_until::text as extra, q.status::text as code, q.total_pence as pence,
       q.currency, null::timestamptz as day, null as about_type, null::uuid as about_id, q.updated_at as at,
       concat_ws(' ', q.quote_number, o.name, d.name, q.recipient_name) as words
       from quotes q join organizations o on o.id = q.organization_id join deals d on d.id = q.deal_id where q.workspace_id = `,
+  },
+  contract: {
+    select: sql`r.id, r.name as title, o.name as company, null as extra, r.status::text as code, null::bigint as pence,
+      null as currency, r.end_date::timestamptz as day, null as about_type, null::uuid as about_id, r.updated_at as at,
+      concat_ws(' ', r.name, o.name) as words
+      from contracts r left join organizations o on o.id = r.organization_id where r.workspace_id = `,
   },
   project: {
     select: sql`p.id, p.name as title, o.name as company, null as extra, p.status::text as code, null::bigint as pence,
@@ -80,6 +86,30 @@ const SOURCES: Record<RecordKind, Source> = {
       null as currency, k.due_at as day, k.subject_type::text as about_type, k.subject_id as about_id, k.updated_at as at,
       k.title as words
       from tasks k where k.workspace_id = `,
+  },
+  campaign: {
+    select: sql`m.id, m.name as title, null as company, null as extra, m.status::text as code, null::bigint as pence,
+      null as currency, coalesce(m.sent_at, m.scheduled_at) as day, null as about_type, null::uuid as about_id, m.updated_at as at,
+      concat_ws(' ', m.name, m.subject) as words
+      from email_campaigns m where m.workspace_id = `,
+  },
+  sequence: {
+    select: sql`y.id, y.name as title, null as company, y.description as extra, y.status as code, null::bigint as pence,
+      null as currency, null::timestamptz as day, null as about_type, null::uuid as about_id, y.updated_at as at,
+      concat_ws(' ', y.name, y.description) as words
+      from sequences y where y.workspace_id = `,
+  },
+  list: {
+    select: sql`g.id, g.name as title, null as company, g.description as extra, g.kind as code, null::bigint as pence,
+      null as currency, null::timestamptz as day, null as about_type, null::uuid as about_id, g.updated_at as at,
+      concat_ws(' ', g.name, g.description) as words
+      from mailing_lists g where g.workspace_id = `,
+  },
+  template: {
+    select: sql`e.id, e.name as title, null as company, e.subject as extra, null as code, null::bigint as pence,
+      null as currency, null::timestamptz as day, null as about_type, null::uuid as about_id, e.updated_at as at,
+      concat_ws(' ', e.name, e.subject) as words
+      from email_templates e where e.workspace_id = `,
   },
 };
 

@@ -10,7 +10,7 @@ import { useActionForm } from "@/lib/use-action-form";
 /** The portal's address and key. They are tried out before anything is saved. */
 export function ConnectionForm({ url, hasKey }: { url?: string; hasKey: boolean }) {
   const [open, setOpen] = useState(!hasKey);
-  const { state, pending, onSubmit } = useActionForm(saveLicensingConnection, {
+  const { state, pending, props } = useActionForm(saveLicensingConnection, {
     onSuccess: () => {
       setOpen(false);
       toast.success("Connected. Licences and invoices are up to date.");
@@ -25,7 +25,7 @@ export function ConnectionForm({ url, hasKey }: { url?: string; hasKey: boolean 
     );
   }
   return (
-    <form onSubmit={onSubmit} className="grid w-full gap-4">
+    <form {...props} className="grid w-full gap-4">
       <Field
         label="Portal address"
         htmlFor="licensing-url"
@@ -63,15 +63,15 @@ export function ConnectionForm({ url, hasKey }: { url?: string; hasKey: boolean 
         />
       </Field>
       {state?.fieldErrors ? null : <FormError>{state?.error}</FormError>}
-      <div className="flex gap-2">
-        <SubmitButton tone="plain" pending={pending} pendingLabel="Testing the connection…">
-          Test and save
-        </SubmitButton>
+      <div className="flex justify-end gap-2">
         {hasKey ? (
           <button type="button" className="btn btn-ghost" disabled={pending} onClick={() => setOpen(false)}>
             Cancel
           </button>
         ) : null}
+        <SubmitButton tone="plain" pending={pending} pendingLabel="Testing the connection…">
+          Test and save
+        </SubmitButton>
       </div>
     </form>
   );

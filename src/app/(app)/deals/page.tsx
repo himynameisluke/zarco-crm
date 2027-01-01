@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Columns3, Download, Plus, SquareKanban, Table2, X } from "lucide-react";
@@ -54,6 +55,12 @@ export default async function DealsPage({
   });
   const open = pipeline(deals);
   const matched = tally(deals);
+  const [won, lost] = (["won", "lost"] as const).map((stage) => tally(deals.filter((d) => d.stage === stage)));
+  const groups = [
+    { label: "open", count: open.count, worth: `worth ${formatTotals(open.value)}, or ${formatTotals(open.weighted)} weighted` },
+    { label: "won", count: won.count, worth: `worth ${formatTotals(won.value)}` },
+    { label: "lost", count: lost.count, worth: `worth ${formatTotals(lost.value)}` },
+  ].filter((g) => g.count > 0);
 
   const viewParam = view === "table" ? "table" : undefined;
   const { sort, descending } = parseSort(params);
@@ -71,13 +78,26 @@ export default async function DealsPage({
       />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px] text-ink-3">
         <p className="t-num" data-testid="deal-totals">
-          <span className="font-semibold text-ink">{plural(deals.length, open.count === deals.length ? "open deal" : "deal")}</span>{" "}
-          worth <span className="font-semibold text-ink">{formatTotals(matched.value)}</span>
-          {open.count === deals.length
-            ? `, or ${formatTotals(open.weighted)} weighted`
-            : open.count > 0
-              ? `. ${open.count.toLocaleString("en-GB")} open, worth ${formatTotals(open.value)} or ${formatTotals(open.weighted)} weighted`
-              : ""}
+          {groups.length === 1 ? (
+            <>
+              <span className="font-semibold text-ink">{plural(deals.length, `${groups[0].label} deal`)}</span>{" "}
+              {groups[0].worth}
+            </>
+          ) : (
+            // Not one sum: what was lost is not worth anything, and what was won is no longer to play for.
+            <>
+              <span className="font-semibold text-ink">{plural(deals.length, "deal")}</span>
+              {groups.map((g, i) => (
+                <Fragment key={g.label}>
+                  {i === 0 ? ": " : ", "}
+                  <span className="font-semibold text-ink">
+                    {g.count.toLocaleString("en-GB")} {g.label}
+                  </span>{" "}
+                  {g.worth}
+                </Fragment>
+              ))}
+            </>
+          )}
           {matched.unpriced > 0 ? `. ${matched.unpriced.toLocaleString("en-GB")} without a value` : ""}
         </p>
         {described.map((f) => (
@@ -111,7 +131,7 @@ export default async function DealsPage({
       }
       action={
         <Link href={all.length === 0 ? "/deals/new" : dealsHref({}, { view: viewParam })} className="btn">
-          {all.length === 0 ? "Add a deal" : "Clear the filters"}
+          {all.length === 0 ? "New deal" : "Clear the filters"}
         </Link>
       }
     />

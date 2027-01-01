@@ -3,7 +3,7 @@ import { Pill } from "@/components/kit/pill";
 import { db } from "@/lib/db";
 import { jobRuns } from "@/lib/db/schema";
 import { formatAgo } from "@/lib/format";
-import { everyLabel, JOB_FAILED, jobHealth } from "@/lib/jobs/health";
+import { everyLabel, JOB_FAILED, jobHealth, jobsSummary } from "@/lib/jobs/health";
 import { JOBS } from "@/lib/jobs/registry";
 
 import { RunNowButton } from "./run-now-button";
@@ -20,19 +20,13 @@ export async function JobStatus() {
     return { ...job, run, health: jobHealth(job.everyMinutes, run) };
   });
   const problems = jobs.filter((j) => j.health.isProblem).length;
-  const neverRun = jobs.every((j) => !j.run?.lastStartedAt);
-
-  const summary = neverRun
-    ? "Nothing has run yet. If that is still so in an hour, the scheduler is not set up: see docs/SETUP.md."
-    : problems === 0
-      ? "Everything is working."
-      : `${problems} of ${jobs.length} ${problems === 1 ? "needs" : "need"} looking at.`;
+  const summary = jobsSummary(jobs.map(({ health, run }) => ({ health, hasRun: Boolean(run?.lastStartedAt) })));
 
   return (
     <Section title="Background work" description="What the CRM does by itself." flush>
-      <details open={problems > 0 || neverRun}>
+      <details open={!summary.allWell}>
         <summary className="cursor-pointer border-t border-line-soft px-4 py-2.5">
-          <span className={problems > 0 ? "font-medium text-crit-text" : undefined}>{summary}</span>
+          <span className={problems > 0 ? "font-medium text-crit-text" : undefined}>{summary.text}</span>
         </summary>
         <ul>
           {jobs.map(({ name, description, everyMinutes, run, health }) => (

@@ -98,31 +98,32 @@ export function ContactForm({ action, values, owners, fields, tags, cancelHref }
               autoFocus={!values.id} autoComplete="off" maxLength={200} aria-invalid={Boolean(errors.firstName)}
             />
           </Field>
-          <Field label="Last name" htmlFor="lastName" error={errors.lastName}>
+          <Field label="Last name" htmlFor="lastName" optional error={errors.lastName}>
             <input
               id="lastName" name="lastName" className="input" defaultValue={values.lastName ?? ""} onChange={onType("lastName")}
               autoComplete="off" maxLength={200} aria-invalid={Boolean(errors.lastName)}
             />
           </Field>
-          <Field label="Email" htmlFor="email" error={errors.email}>
+          <Field label="Email" htmlFor="email" optional error={errors.email}>
             <input
               id="email" name="email" type="email" inputMode="email" className="input" defaultValue={values.email ?? ""}
               onChange={onType("email")} autoComplete="off" aria-invalid={Boolean(errors.email)}
             />
           </Field>
-          <Field label="Phone" htmlFor="phone" error={errors.phone}>
+          <Field label="Phone" htmlFor="phone" optional error={errors.phone}>
             <input
               id="phone" name="phone" type="tel" className="input" defaultValue={values.phone ?? ""} autoComplete="off"
               maxLength={50} aria-invalid={Boolean(errors.phone)}
             />
           </Field>
           <SimilarRecords title="You may have this person already" path="/contacts" records={found.similar} />
-          <Field label="Job title" htmlFor="title" error={errors.title}>
+          <Field label="Job title" htmlFor="title" optional error={errors.title}>
             <input id="title" name="title" className="input" defaultValue={values.title ?? ""} autoComplete="off" maxLength={200} />
           </Field>
           <Field
             label="Company"
             htmlFor="company"
+            optional
             error={errors.organizationId}
             hint={
               suggestion ? (
@@ -188,20 +189,20 @@ export function ContactForm({ action, values, owners, fields, tags, cancelHref }
               ))}
             </select>
           </Field>
-          <Field label="LinkedIn" htmlFor="linkedinUrl" error={errors.linkedinUrl}>
+          <Field label="LinkedIn" htmlFor="linkedinUrl" optional error={errors.linkedinUrl}>
             <input
               id="linkedinUrl" name="linkedinUrl" inputMode="url" className="input" defaultValue={values.linkedinUrl ?? ""}
               placeholder="linkedin.com/in/…" autoComplete="off" aria-invalid={Boolean(errors.linkedinUrl)}
             />
           </Field>
-          <Field label="Location" htmlFor="location" error={errors.location}>
+          <Field label="Location" htmlFor="location" optional error={errors.location}>
             <input id="location" name="location" className="input" defaultValue={values.location ?? ""} autoComplete="off" maxLength={200} />
           </Field>
-          <Field label="Tags" htmlFor="tags" error={errors.tags}>
+          <Field label="Tags" htmlFor="tags" optional error={errors.tags}>
             <TagInput id="tags" name="tags" defaultValue={values.tags} suggestions={tags} onChange={() => form.edit("tags")} />
           </Field>
           <CustomFieldInputs fields={fields} values={values.custom} errors={errors} />
-          <Field label="Notes" htmlFor="notes" error={errors.notes} className="sm:col-span-2">
+          <Field label="Notes" htmlFor="notes" optional error={errors.notes} className="sm:col-span-2">
             <textarea id="notes" name="notes" className="input" rows={5} defaultValue={values.notes ?? ""} />
           </Field>
         </MoreDetails>

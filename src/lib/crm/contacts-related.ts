@@ -52,6 +52,7 @@ export async function getQuotes(workspaceId: string, of: Of) {
       id: quotes.id,
       quoteNumber: quotes.quoteNumber,
       status: quotes.status,
+      validUntil: quotes.validUntil,
       totalPence: quotes.totalPence,
       currency: quotes.currency,
       createdAt: quotes.createdAt,

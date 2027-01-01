@@ -77,7 +77,7 @@ export function MicrosoftAppForm({ tenantId, clientId, isSetUp, connected, redir
         <li>In Certificates &amp; secrets, make a new client secret and copy its Value straight away. It is shown once.</li>
         <li>Copy the two IDs from the app&apos;s Overview page into here.</li>
       </ol>
-      <form onSubmit={form.onSubmit} className="grid gap-3">
+      <form {...form.props} className="grid gap-3">
         <Field label="Directory (tenant) ID" htmlFor="ms-tenant" error={errors.tenantId}>
           <input id="ms-tenant" name="tenantId" className="input" defaultValue={tenantId} autoComplete="off" spellCheck={false} />
         </Field>
@@ -93,15 +93,15 @@ export function MicrosoftAppForm({ tenantId, clientId, isSetUp, connected, redir
           <input id="ms-secret" name="clientSecret" type="password" className="input" autoComplete="new-password" />
         </Field>
         <FormError>{form.state?.error}</FormError>
-        <div className="flex gap-2">
-          <SubmitButton pending={form.pending} pendingLabel="Checking with Microsoft…" tone={isSetUp ? "plain" : "primary"}>
-            Save
-          </SubmitButton>
+        <div className="flex justify-end gap-2">
           {isSetUp ? (
             <button type="button" className="btn btn-ghost" onClick={() => setOpen(false)}>
               Cancel
             </button>
           ) : null}
+          <SubmitButton pending={form.pending} pendingLabel="Checking with Microsoft…" tone={isSetUp ? "plain" : "primary"}>
+            Save
+          </SubmitButton>
         </div>
       </form>
     </div>

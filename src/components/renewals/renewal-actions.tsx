@@ -128,11 +128,11 @@ export function RenewalDealButton({
   if (!contract.valuePence) {
     return (
       <FormDialog
-        trigger="Create renewal deal"
+        trigger="New renewal deal"
         triggerClassName={cn(className, TOUCH)}
         title="What is the renewal worth?"
         description={`${contract.name} has no price, so the deal needs one.`}
-        submitLabel="Create deal"
+        submitLabel="Add deal"
         action={async (state, data) => {
           const result = await createRenewalDeal(contract.id, state, data);
           made.current = result.href;
@@ -161,7 +161,7 @@ export function RenewalDealButton({
         })
       }
     >
-      Create renewal deal
+      New renewal deal
     </button>
   );
 }
@@ -210,6 +210,7 @@ export function LapseButton({
       title={`Mark ${name} as lapsed?`}
       description="It stops counting as recurring revenue and moves to Ended. You can renew it or bring it back later."
       confirmLabel="Mark as lapsed"
+      cancelLabel="Keep contract"
       successMessage={`${name} marked as lapsed`}
       className={cn(className, TOUCH)}
     >

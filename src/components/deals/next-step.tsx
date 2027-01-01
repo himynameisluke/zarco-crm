@@ -53,7 +53,7 @@ export function NextStep({ dealId, nextStep, nextStepDate, due }: NextStepProps)
   const done = mode === "done";
   return (
     <form
-      onSubmit={form.onSubmit}
+      {...form.props}
       onKeyDown={(e) => e.key === "Escape" && setMode("show")}
       noValidate
       className="grid gap-3"
@@ -79,7 +79,7 @@ export function NextStep({ dealId, nextStep, nextStepDate, due }: NextStepProps)
             className="input"
           />
         </Field>
-        <Field label="When" htmlFor="next-step-date" error={errors?.nextStepDate}>
+        <Field label="When" htmlFor="next-step-date" optional error={errors?.nextStepDate}>
           <input
             id="next-step-date"
             name="nextStepDate"
@@ -89,13 +89,13 @@ export function NextStep({ dealId, nextStep, nextStepDate, due }: NextStepProps)
           />
         </Field>
       </div>
-      <div className="flex gap-2">
-        <SubmitButton pending={form.pending} tone="plain">
-          Save
-        </SubmitButton>
+      <div className="flex justify-end gap-2">
         <button type="button" className="btn btn-ghost" disabled={form.pending} onClick={() => setMode("show")}>
           Cancel
         </button>
+        <SubmitButton pending={form.pending} tone="plain">
+          Save
+        </SubmitButton>
       </div>
     </form>
   );

@@ -1,10 +1,27 @@
 import { codeWords } from "@/lib/code-words";
 import { formatDateShort, formatMoney } from "@/lib/format";
 import { isUuid } from "@/lib/ids";
+import { SEQUENCE_STATUSES } from "@/lib/marketing/sequence-status";
+import { QUOTE_STATUS_LABEL, quoteStatus, type QuoteStatus } from "@/lib/quotes/status";
 
 // The kinds of record search knows about, and how each is described. Pure.
 
-export const RECORD_KINDS = ["contact", "organization", "deal", "quote", "project", "thread", "licence", "invoice", "task"] as const;
+export const RECORD_KINDS = [
+  "contact",
+  "organization",
+  "deal",
+  "quote",
+  "contract",
+  "project",
+  "thread",
+  "licence",
+  "invoice",
+  "task",
+  "campaign",
+  "sequence",
+  "list",
+  "template",
+] as const;
 export type RecordKind = (typeof RECORD_KINDS)[number];
 
 export const KIND_LABELS: Record<RecordKind, { one: string; many: string }> = {
@@ -12,11 +29,16 @@ export const KIND_LABELS: Record<RecordKind, { one: string; many: string }> = {
   organization: { one: "company", many: "Companies" },
   deal: { one: "deal", many: "Deals" },
   quote: { one: "quote", many: "Quotes" },
+  contract: { one: "contract", many: "Contracts" },
   project: { one: "project", many: "Projects" },
   thread: { one: "email", many: "Emails" },
   licence: { one: "licence", many: "Licences" },
   invoice: { one: "invoice", many: "Invoices" },
   task: { one: "task", many: "Tasks" },
+  campaign: { one: "campaign", many: "Campaigns" },
+  sequence: { one: "sequence", many: "Sequences" },
+  list: { one: "list", many: "Lists" },
+  template: { one: "email template", many: "Email templates" },
 };
 
 export function isRecordKind(value: unknown): value is RecordKind {
@@ -28,11 +50,16 @@ const PATHS: Record<RecordKind, string> = {
   organization: "/organizations",
   deal: "/deals",
   quote: "/quotes",
+  contract: "/renewals",
   project: "/projects",
   thread: "/inbox",
   licence: "/licences",
   invoice: "/invoices",
   task: "/tasks",
+  campaign: "/campaigns",
+  sequence: "/sequences",
+  list: "/lists",
+  template: "/campaigns/templates",
 };
 
 export type RecordRef = { kind: RecordKind; id: string };
@@ -45,7 +72,7 @@ export function recordHref({ kind, id }: RecordRef, about?: { type: string | nul
 
 /** Which record a page is about: "/deals/<id>/edit" is that deal. Null for lists and everything else. */
 export function recordAt(pathname: string): RecordRef | null {
-  const [, folder, id] = /^(\/[a-z]+)\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\/|$)/.exec(pathname) ?? [];
+  const [, folder, id] = /^(\/[a-z]+(?:\/[a-z]+)?)\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\/|$)/.exec(pathname) ?? [];
   const kind = RECORD_KINDS.find((k) => k !== "task" && PATHS[k] === folder);
   return kind ? { kind, id } : null;
 }
@@ -87,12 +114,22 @@ export function describe(row: RecordRow): SearchHit {
     contact: [row.extra, row.company],
     organization: [row.extra],
     deal: [row.company, row.code && codeWords(row.code), money],
-    quote: [row.company, row.code && codeWords(row.code), money],
+    // A quote's `extra` is the last day it is good for: one that has run out is still stored as sent.
+    quote: [
+      row.company,
+      row.code && QUOTE_STATUS_LABEL[quoteStatus({ status: row.code as QuoteStatus, validUntil: row.extra })],
+      money,
+    ],
+    contract: [row.company, row.code && codeWords(row.code), day && `ends ${day}`],
     project: [row.company, row.code && codeWords(row.code)],
     thread: [row.extra, row.company, day],
     licence: [row.company === row.title ? null : row.company, row.code && codeWords(row.code)],
     invoice: [row.company, row.code && codeWords(row.code), money],
     task: [row.code && codeWords(row.code), day && `due ${day}`],
+    campaign: [row.code && codeWords(row.code), day],
+    sequence: [SEQUENCE_STATUSES.find((s) => s.value === row.code)?.label ?? null, row.extra],
+    list: [row.code === "dynamic" ? "Live list" : "Fixed list", row.extra],
+    template: [row.extra],
   };
   return {
     kind: row.kind,

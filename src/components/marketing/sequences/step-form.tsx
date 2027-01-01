@@ -45,7 +45,7 @@ export function StepForm({ sequenceId, position, step, followsEmail, templates }
   const subject = useRef<HTMLInputElement>(null);
 
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-4">
+    <form {...form.props} className="grid gap-4">
       <Section
         title={`Step ${position + 1}`}
         action={
@@ -62,7 +62,7 @@ export function StepForm({ sequenceId, position, step, followsEmail, templates }
         }
       >
         <div className="grid gap-4">
-          <input type="hidden" name="kind" value={kind} />
+          <input type="hidden" name="kind" value={kind} data-unsaved="ignore" />
           {step ? null : (
             <div role="group" aria-label="What happens" className="flex flex-wrap gap-2">
               {KINDS.map(({ value, label, icon: Icon }) => (
@@ -160,11 +160,11 @@ export function StepForm({ sequenceId, position, step, followsEmail, templates }
       </Section>
       <FormError>{form.state?.error}</FormError>
       {step ? <input type="hidden" name="version" value={step.version} /> : null}
-      <div className="flex gap-2">
-        <SubmitButton pending={form.pending}>{step ? "Save step" : "Add step"}</SubmitButton>
+      <div className="flex justify-end gap-2">
         <Link href={`/sequences/${sequenceId}`} className="btn">
           Cancel
         </Link>
+        <SubmitButton pending={form.pending}>{step ? "Save step" : "Add step"}</SubmitButton>
       </div>
     </form>
   );

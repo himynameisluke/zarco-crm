@@ -20,15 +20,19 @@ export function StatStrip({ stats, className }: { stats: Stat[]; className?: str
   return (
     <dl
       className={cn(
-        "card grid grid-cols-2 gap-px overflow-hidden bg-line-soft sm:grid-cols-[repeat(auto-fit,minmax(150px,1fr))]",
+        "card grid grid-cols-2 gap-px overflow-hidden sm:grid-cols-[repeat(auto-fit,minmax(150px,1fr))]",
         className,
       )}
     >
       {stats.map((s) => (
         <div
           key={s.label}
-          // On a phone there are two in a row, so the last of an odd number takes the whole of its own.
-          className={cn("relative bg-surface px-4 py-3 max-sm:last:odd:col-span-2", s.href && "hover:bg-canvas")}
+          // Each draws the line on its right and below it, and the card cuts off the outer ones, so an empty
+          // place at the end stays white. On a phone the last of an odd number takes the whole of its own row.
+          className={cn(
+            "relative px-4 py-3 shadow-[1px_1px_0_var(--line-soft)] max-sm:last:odd:col-span-2",
+            s.href && "hover:bg-canvas",
+          )}
         >
           <dt className="text-[13px] text-ink-3">
             {s.href ? (

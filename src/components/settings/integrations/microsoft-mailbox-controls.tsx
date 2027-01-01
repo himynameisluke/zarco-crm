@@ -88,7 +88,7 @@ export function CalendarSwitch({ on }: { on: boolean }) {
 export function SignatureForm({ signature }: { signature: string }) {
   const form = useActionForm(saveMySignature, { onSuccess: () => toast.success("Signature saved") });
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-2">
+    <form {...form.props} className="grid gap-2">
       <p className="text-[13px] font-semibold text-ink-2">Signature</p>
       <RichTextEditor
         name="signature"
@@ -98,7 +98,7 @@ export function SignatureForm({ signature }: { signature: string }) {
         minHeight={96}
       />
       <FormError>{form.state?.error}</FormError>
-      <SubmitButton tone="plain" pending={form.pending} className="justify-self-start">
+      <SubmitButton tone="plain" pending={form.pending} className="justify-self-end">
         Save signature
       </SubmitButton>
     </form>

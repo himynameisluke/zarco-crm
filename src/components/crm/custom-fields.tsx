@@ -28,7 +28,7 @@ export function CustomFieldInputs({
     const name = customInputName(field.key);
     const id = `custom-${field.key}`;
     return (
-      <Field key={field.id} label={field.label} htmlFor={id} error={errors?.[name]}>
+      <Field key={field.id} label={field.label} htmlFor={id} error={errors?.[name]} optional>
         <CustomFieldInput field={field} id={id} name={name} value={current[field.key]} invalid={Boolean(errors?.[name])} />
       </Field>
     );

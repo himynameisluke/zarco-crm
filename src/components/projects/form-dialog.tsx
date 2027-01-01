@@ -47,7 +47,7 @@ export function FormDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && !form.pending && onClose()}>
       <DialogContent className="sm:max-w-xl">
-        <form onSubmit={form.onSubmit} className="grid gap-4" noValidate>
+        <form {...form.props} className="grid gap-4" noValidate>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
             {description ? <DialogDescription>{description}</DialogDescription> : null}

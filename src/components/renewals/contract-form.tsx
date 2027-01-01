@@ -46,7 +46,7 @@ type ContractFormProps = {
 };
 
 export function ContractForm({ action, defaults, members, submitLabel, cancelHref }: ContractFormProps) {
-  const { state, pending, onSubmit } = useActionForm(action);
+  const { state, pending, props } = useActionForm(action);
   const errors = state?.fieldErrors ?? {};
   const [value, setValue] = useState(defaults.valuePence == null ? "" : (defaults.valuePence / 100).toFixed(2));
   const [period, setPeriod] = useState(defaults.billingPeriod);
@@ -55,7 +55,7 @@ export function ContractForm({ action, defaults, members, submitLabel, cancelHre
   const sign = currencySign(currency);
 
   return (
-    <form onSubmit={onSubmit} className="grid gap-4">
+    <form {...props} className="grid gap-4">
       {/* Visible, or the company and deal pickers are cut off at the edge of the card. */}
       <Section title="What it is" className="overflow-visible">
         <div className="grid gap-4 sm:grid-cols-2">
@@ -119,6 +119,7 @@ export function ContractForm({ action, defaults, members, submitLabel, cancelHre
           <Field
             label={period === "one_off" ? `Amount (${sign})` : `Amount each time (${sign})`}
             htmlFor="valuePence"
+            optional
             error={errors.valuePence ?? errors.currency}
             hint={
               period === "one_off"

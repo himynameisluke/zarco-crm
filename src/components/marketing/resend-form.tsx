@@ -23,7 +23,7 @@ export function ResendForm({
   });
   const errors = form.state?.fieldErrors;
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-4">
+    <form {...form.props} className="grid gap-4">
       <Field
         label="API key"
         htmlFor="apiKey"
@@ -56,7 +56,7 @@ export function ResendForm({
         </Field>
       ) : null}
       <FormError>{form.state?.error}</FormError>
-      <SubmitButton tone="plain" pending={form.pending} pendingLabel="Checking the key…" className="justify-self-start">
+      <SubmitButton tone="plain" pending={form.pending} pendingLabel="Checking the key…" className="justify-self-end">
         {connection ? "Save" : "Connect Resend"}
       </SubmitButton>
     </form>

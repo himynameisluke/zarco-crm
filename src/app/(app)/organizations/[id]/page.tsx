@@ -41,6 +41,7 @@ import { counted, type SearchParams } from "@/lib/crm/views";
 import { COMPANY_KINDS, LEAD_SOURCES, LIFECYCLE_STAGES, term } from "@/lib/crm/vocabulary";
 import { formatAgo, formatDateShort, formatMoney } from "@/lib/format";
 import { idParam, oneParam } from "@/lib/ids";
+import { companyWarnings } from "@/lib/licensing/standing";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
 
@@ -64,12 +65,13 @@ export default async function CompanyPage({ params, searchParams }: PageProps) {
     notFound();
   }
 
-  const [figures, counts, members, tags, subsidiaries] = await Promise.all([
+  const [figures, counts, members, tags, subsidiaries, warnings] = await Promise.all([
     getCompanyFigures(workspace.id, id),
     getCompanyCounts(workspace.id, id),
     getWorkspaceMembers(workspace.id),
     companyTags(workspace.id),
     getSubsidiaries(workspace.id, id),
+    companyWarnings(workspace.id, id),
   ]);
   const base = `/organizations/${id}`;
   const all = [
@@ -108,7 +110,14 @@ export default async function CompanyPage({ params, searchParams }: PageProps) {
         <section className="card flex flex-wrap items-center gap-x-5 gap-y-4 p-4 sm:p-5" aria-label="At a glance">
           <CompanyLogo name={company.name} logoUrl={company.logoUrl} size={56} />
           <div className="min-w-0 flex-[1_1_16rem]">
-            <p className="text-[19px] leading-6 font-semibold [overflow-wrap:anywhere]">{company.name}</p>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <p className="text-[19px] leading-6 font-semibold [overflow-wrap:anywhere]">{company.name}</p>
+              {warnings.map((warning) => (
+                <Link key={warning} href={`${base}?tab=money`} className="inline-flex items-center pointer-coarse:min-h-10">
+                  <Pill tone="crit">{warning}</Pill>
+                </Link>
+              ))}
+            </div>
             <p className="flex flex-wrap gap-x-4 text-[13.5px] text-ink-3">
               {company.industry ? <span>{company.industry}</span> : null}
               {company.website || company.domain ? (
@@ -166,7 +175,7 @@ export default async function CompanyPage({ params, searchParams }: PageProps) {
               <Plus size={15} aria-hidden /> Add contact
             </Link>
             <a href={tab === "overview" ? "#tasks" : `${base}#tasks`} className="btn">
-              <Plus size={15} aria-hidden /> New task
+              <Plus size={15} aria-hidden /> Add task
             </a>
           </div>
         </section>

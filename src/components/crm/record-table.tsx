@@ -20,7 +20,7 @@ export type TableColumn = {
   sorted?: SortDir;
   numeric?: boolean;
   /** Hides the column until there is room for it. */
-  from?: "lg" | "xl";
+  from?: "lg" | "xl" | "2xl";
 };
 
 export type TableRow = {
@@ -44,7 +44,7 @@ type RecordTableProps = {
   bulk: BulkOptions;
 };
 
-const FROM = { lg: "hidden lg:table-cell", xl: "hidden xl:table-cell" };
+const FROM = { lg: "hidden lg:table-cell", xl: "hidden xl:table-cell", "2xl": "hidden 2xl:table-cell" };
 
 /**
  * A list of records: a table with sortable headings, or cards on a phone, with

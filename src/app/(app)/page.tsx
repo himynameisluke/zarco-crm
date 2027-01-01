@@ -127,7 +127,7 @@ export default async function HomePage({
     {
       label: "Recurring revenue",
       value: `${formatTotals(inWhole(recurring.mrr))} a month`,
-      hint: `The whole company's, from ${plural(recurring.activeCount, "customer agreement")}${recurring.endingSoon ? `. ${recurring.endingSoon} ending soon.` : ""}`,
+      hint: `The whole company's, from ${plural(recurring.activeCount, "contract or licence", "contracts and licences")}${recurring.endingSoon ? `. ${recurring.endingSoon} ending soon.` : ""}`,
       href: "/renewals",
     },
     {
@@ -328,7 +328,11 @@ export default async function HomePage({
                 </>
               ) : (
                 <Quiet>
-                  {open.count > 0 ? "Every open deal is moving and has a next step." : "There are no open deals yet."}
+                  {open.count > 0
+                    ? "Every open deal is moving and has a next step."
+                    : everyone
+                      ? "There are no open deals."
+                      : "You have no open deals."}
                 </Quiet>
               )}
             </Section>
@@ -336,7 +340,7 @@ export default async function HomePage({
 
           <div className="min-w-0 space-y-5">
             <MonthFigures title={`${formatMonth(month.from)} so far`} figures={figures} />
-            <Section title="Showing interest" description="Opened, clicked or viewed in the last two weeks" flush>
+            <Section title="Showing interest" description="Who opened or clicked something in the last two weeks" flush>
               {engagement.length > 0 ? (
                 <ul className="divide-y divide-line-soft border-t border-line-soft">
                   {engagement.map((e) => (
@@ -346,8 +350,8 @@ export default async function HomePage({
                         <Link href={e.href} className="font-semibold after:absolute after:inset-0">
                           {e.who}
                         </Link>{" "}
-                        {e.did === "clicked" ? "clicked a link in" : e.did}{" "}
-                        <span className="text-ink-2">{e.did === "viewed" ? e.what : `“${e.what}”`}</span>
+                        {e.did === "clicked" ? "clicked a link in" : e.did === "opened_quote" ? "opened quote" : "opened"}{" "}
+                        <span className="text-ink-2">{e.did === "opened_quote" ? e.what : `“${e.what}”`}</span>
                         <span className="block text-[12.5px] text-ink-3">{formatAgo(e.at)}</span>
                       </p>
                     </li>

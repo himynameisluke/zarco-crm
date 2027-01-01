@@ -19,6 +19,7 @@ import {
 } from "@/lib/db/schema";
 import { addUp } from "@/lib/deals/totals";
 import { overdueInSql } from "@/lib/finance/overdue";
+import { getWorkspaceSettings, hasCompanyDetails } from "@/lib/workspace/settings";
 
 import { combineEngagement, type Engagement } from "./engagement";
 
@@ -135,7 +136,7 @@ export async function getEngagement(workspaceId: string, userId: string | undefi
       })),
       ...viewed.flatMap((q) =>
         q.at
-          ? [{ who: q.recipientName ?? q.companyName, did: "viewed" as const, what: q.quoteNumber, href: `/quotes/${q.id}`, at: q.at }]
+          ? [{ who: q.recipientName ?? q.companyName, did: "opened_quote" as const, what: q.quoteNumber, href: `/quotes/${q.id}`, at: q.at }]
           : [],
       ),
     ],
@@ -148,7 +149,8 @@ export type SetupStep = { key: string; label: string; detail: string; href: stri
 /** The first things to do in a new workspace, and which of them are done. */
 export async function getSetupSteps(workspaceId: string, userId: string): Promise<SetupStep[]> {
   const has = (query: Promise<unknown[]>) => query.then((rows) => rows.length > 0);
-  const [mailbox, company, colleague, invite, licensing] = await Promise.all([
+  const [settings, mailbox, company, colleague, invite, licensing] = await Promise.all([
+    getWorkspaceSettings(workspaceId),
     has(
       db
         .select({ id: mailboxes.id })
@@ -180,6 +182,14 @@ export async function getSetupSteps(workspaceId: string, userId: string): Promis
     ),
   ]);
   return [
+    {
+      key: "details",
+      label: "Add your company details",
+      detail: "Your registered name and address go on every quote and marketing email.",
+      href: "/settings/workspace",
+      done: hasCompanyDetails(settings),
+      adminOnly: true,
+    },
     {
       key: "mailbox",
       label: "Connect your mailbox",

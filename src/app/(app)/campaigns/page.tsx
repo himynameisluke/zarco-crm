@@ -87,8 +87,8 @@ export default async function CampaignsPage({ searchParams }: Props) {
                         const counts = figures.get(c.id);
                         const s = campaignStatus(c.status);
                         const hasGone = Boolean(counts) && c.status !== "draft" && c.status !== "scheduled";
-                        const delivered = counts
-                          ? deliveredCount(counts, c.transport === "resend" && Boolean(connection?.hasWebhook)).value
+                        const reached = counts
+                          ? deliveredCount(counts, c.transport, Boolean(connection?.hasWebhook)).of
                           : 0;
                         return (
                           <tr key={c.id}>
@@ -108,8 +108,8 @@ export default async function CampaignsPage({ searchParams }: Props) {
                                 <span className="text-ink-3">{listName ?? "No list"}</span>
                               )}
                             </td>
-                            <td className="t-num text-right">{hasGone && counts ? percent(counts.opened, delivered) : ""}</td>
-                            <td className="t-num text-right">{hasGone && counts ? percent(counts.clicked, delivered) : ""}</td>
+                            <td className="t-num text-right">{hasGone && counts ? percent(counts.opened, reached) : ""}</td>
+                            <td className="t-num text-right">{hasGone && counts ? percent(counts.clicked, reached) : ""}</td>
                             <td className="hidden text-right whitespace-nowrap text-ink-3 md:table-cell">
                               {c.status === "scheduled"
                                 ? formatDateTime(c.scheduledAt)

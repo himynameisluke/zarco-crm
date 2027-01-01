@@ -1,6 +1,6 @@
 export type Engagement = {
   who: string;
-  did: "opened" | "clicked" | "viewed";
+  did: "opened" | "clicked" | "opened_quote";
   /** The email's subject, or the quote's number. */
   what: string;
   href: string;
@@ -8,7 +8,7 @@ export type Engagement = {
 };
 
 /** A click says more than an open of the same email, so it takes its place. */
-const WEIGHT = { opened: 0, clicked: 1, viewed: 1 };
+const WEIGHT = { opened: 0, clicked: 1, opened_quote: 1 };
 
 /** One line per person per thing, newest first: six opens of one email are one line. */
 export function combineEngagement(events: Engagement[], limit: number): Engagement[] {
