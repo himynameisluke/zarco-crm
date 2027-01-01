@@ -10,16 +10,18 @@ import { Topbar } from "@/components/nav/topbar";
 import { CopyLinkButton } from "@/components/quotes/copy-link-button";
 import { QuoteProgress } from "@/components/quotes/quote-progress";
 import { QuoteSheet } from "@/components/quotes/quote-sheet";
-import { SendQuoteButton } from "@/components/quotes/send-quote-button";
+import { MissingDetails, SendQuoteButton } from "@/components/quotes/send-quote-button";
 import { requireUser } from "@/lib/auth";
 import { contactName } from "@/lib/crm/names";
 import { formatDateShort } from "@/lib/format";
 import { idParam, isUuid } from "@/lib/ids";
+import { canConnectMailbox } from "@/lib/microsoft/config";
 import { getQuote, loadQuoteDocument } from "@/lib/quotes/queries";
 import { findMailbox, quoteLink } from "@/lib/quotes/send";
 import { isPastValidUntil, quoteActions } from "@/lib/quotes/status";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { displayNameFromEmail } from "@/lib/workspace/display-name";
+import { getWorkspaceSettings, hasCompanyDetails } from "@/lib/workspace/settings";
 
 import { duplicate, markSent, remove, revise, sendQuoteByEmail, withdraw } from "../actions";
 
@@ -35,15 +37,18 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function QuotePage({ params }: Props) {
   const [user, workspace] = await Promise.all([requireUser(), requireCurrentWorkspace()]);
   const id = idParam((await params).id);
-  const [found, document, mailbox] = await Promise.all([
+  const [found, document, mailbox, settings, canConnect] = await Promise.all([
     getQuote(workspace.id, id),
     loadQuoteDocument(id),
     findMailbox(workspace.id, user.id),
+    getWorkspaceSettings(workspace.id),
+    canConnectMailbox(workspace),
   ]);
   if (!found || !document) notFound();
 
   const { quote, status, company, deal, contact, revisionOf, revisions } = found;
   const can = quoteActions(status);
+  const missingDetails = hasCompanyDetails(settings) ? null : { canAdd: workspace.role !== "member" };
   const link = quoteLink(quote.publicToken);
   const lapsed = quote.status === "draft" && isPastValidUntil(quote.validUntil);
   const revisionDraft = revisions.find((r) => r.status === "draft");
@@ -99,10 +104,12 @@ export default async function QuotePage({ params }: Props) {
                 action={sendQuoteByEmail.bind(null, id)}
                 quoteNumber={quote.quoteNumber}
                 from={mailbox?.email ?? null}
+                canConnect={canConnect}
                 to={{ name: contact?.id ? contactName(contact) : "", email: contact?.email ?? "" }}
                 subject={`Quote ${quote.quoteNumber} from ${document.issuer.name}`}
                 message={message}
                 link={link}
+                missingDetails={missingDetails}
               />
             ) : null}
           </>
@@ -195,7 +202,16 @@ export default async function QuotePage({ params }: Props) {
                   <ConfirmButton
                     action={markSent.bind(null, id)}
                     title={`Send ${quote.quoteNumber} yourself?`}
-                    description="The CRM will not email anybody. This marks the quote as sent and makes its link work, so you can paste the link into an email of your own. After this it cannot be edited unless you withdraw it."
+                    description={
+                      <div className="grid gap-3">
+                        <p>
+                          The CRM will not email anybody. This marks the quote as sent and makes its link work, so you
+                          can paste the link into an email of your own. After this it cannot be edited unless you
+                          withdraw it.
+                        </p>
+                        {missingDetails ? <MissingDetails {...missingDetails} /> : null}
+                      </div>
+                    }
                     confirmLabel="Mark as sent"
                     tone="primary"
                     className="btn"
@@ -221,6 +237,7 @@ export default async function QuotePage({ params }: Props) {
                     title={`Withdraw ${quote.quoteNumber}?`}
                     description="The client's link stops working straight away, and the quote goes back to being a draft that you can change and send again. Nobody is emailed."
                     confirmLabel="Withdraw quote"
+                    cancelLabel="Keep it open"
                     className="btn"
                     successMessage={`${quote.quoteNumber} is a draft again`}
                   >

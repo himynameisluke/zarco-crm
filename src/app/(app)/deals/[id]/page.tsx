@@ -14,7 +14,7 @@ import { RecordEmails } from "@/components/email/record-emails";
 import { ConfirmButton } from "@/components/kit/confirm-button";
 import { Facts } from "@/components/kit/facts";
 import { Page, Section } from "@/components/kit/page";
-import { Pill, Tag, type Tone } from "@/components/kit/pill";
+import { Pill, Tag } from "@/components/kit/pill";
 import { Topbar } from "@/components/nav/topbar";
 import { RecordTasks } from "@/components/tasks/record-tasks";
 import { RecordTimeline } from "@/components/timeline/record-timeline";
@@ -32,7 +32,7 @@ import { dealWeight, weightedPence } from "@/lib/deals/weights";
 import { formatDateShort, formatMoney } from "@/lib/format";
 import { idParam, isUuid } from "@/lib/ids";
 import { PROJECT_STATUS_LABELS } from "@/lib/projects/labels";
-import { quoteStatus } from "@/lib/quotes/status";
+import { QUOTE_STATUS_LABEL, QUOTE_STATUS_TONE, quoteStatus } from "@/lib/quotes/status";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
@@ -50,7 +50,6 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return { title: deal?.name ?? "Deal" };
 }
 
-const QUOTE_TONES: Record<string, Tone> = { sent: "info", viewed: "petal", accepted: "ok", declined: "crit", expired: "warn" };
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -339,8 +338,13 @@ export default async function DealPage({ params }: Props) {
                                 : "Not sent"}
                           </p>
                         </div>
-                        <span className="t-num">{formatMoney(q.totalPence, q.currency)}</span>
-                        <Pill tone={QUOTE_TONES[state] ?? "neutral"}>{state.replace(/^./, (c) => c.toUpperCase())}</Pill>
+                        <span className="text-right">
+                          <span className="t-num block">{formatMoney(q.totalPence, q.currency)}</span>
+                          {q.totalPence > q.subtotalPence ? (
+                            <span className="block text-[12.5px] text-ink-3">with VAT</span>
+                          ) : null}
+                        </span>
+                        <Pill tone={QUOTE_STATUS_TONE[state]}>{QUOTE_STATUS_LABEL[state]}</Pill>
                       </li>
                     );
                   })}
@@ -350,7 +354,24 @@ export default async function DealPage({ params }: Props) {
               )}
             </Section>
 
-            {links.projects.length + links.contracts.length + links.renewing.length > 0 ? (
+            {links.renewing.length > 0 ? (
+              <Section title="What it renews">
+                <ul className="space-y-2 text-[13.5px]">
+                  {links.renewing.map((c) => (
+                    <li key={c.id} className="flex items-center justify-between gap-3">
+                      <Link href={`/renewals/${c.id}`} className="link min-w-0 truncate">
+                        {c.name}
+                      </Link>
+                      <span className="shrink-0 text-ink-3">
+                        {c.endDate < businessDateString() ? "Ended" : "Ends"} {formatDay(c.endDate)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </Section>
+            ) : null}
+
+            {links.projects.length + links.contracts.length > 0 ? (
               <Section title="What came of it">
                 <ul className="space-y-2 text-[13.5px]">
                   {links.projects.map((p) => (
@@ -361,14 +382,12 @@ export default async function DealPage({ params }: Props) {
                       <span className="shrink-0 text-ink-3">{PROJECT_STATUS_LABELS[p.status]}</span>
                     </li>
                   ))}
-                  {[...links.contracts, ...links.renewing].map((c) => (
+                  {links.contracts.map((c) => (
                     <li key={c.id} className="flex items-center justify-between gap-3">
                       <Link href={`/renewals/${c.id}`} className="link min-w-0 truncate">
                         {c.name}
                       </Link>
-                      <span className="shrink-0 text-ink-3">
-                        {c.dealId === id ? CONTRACT_STATUS[c.status].label : `This deal renews it from ${formatDay(c.endDate)}`}
-                      </span>
+                      <span className="shrink-0 text-ink-3">{CONTRACT_STATUS[c.status].label}</span>
                     </li>
                   ))}
                 </ul>

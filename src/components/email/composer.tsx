@@ -64,6 +64,15 @@ export function Composer(props: ComposerProps) {
     return <EmptyState icon={MailWarning} title="This could not be opened" description="Check your connection, then close this and try again." />;
   }
   if (!setup.mailbox) {
+    if (setup.problem === "not_set_up") {
+      return (
+        <EmptyState
+          icon={MailWarning}
+          title="You cannot send email from here yet"
+          description="An owner or admin has to set up Microsoft 365 first, in Settings, Connections. After that you can connect your own mailbox there."
+        />
+      );
+    }
     const reconnect = setup.problem === "reconnect";
     return (
       <EmptyState

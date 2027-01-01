@@ -10,7 +10,7 @@ export type Term<V extends string> = { value: V; label: string; tone?: Tone };
 export const COMPANY_KINDS = [
   { value: "prospect", label: "Prospect", tone: "info" },
   { value: "customer", label: "Customer", tone: "ok" },
-  { value: "partner", label: "Partner", tone: "petal" },
+  { value: "partner", label: "Partner", tone: "info" },
   { value: "former", label: "Former customer", tone: "neutral" },
   { value: "supplier", label: "Supplier", tone: "neutral" },
   { value: "other", label: "Other", tone: "neutral" },
@@ -21,7 +21,7 @@ export type CompanyKind = (typeof COMPANY_KINDS)[number]["value"];
 export const LIFECYCLE_STAGES = [
   { value: "lead", label: "Lead", tone: "info" },
   { value: "qualified", label: "Qualified", tone: "info" },
-  { value: "opportunity", label: "In a deal", tone: "petal" },
+  { value: "opportunity", label: "In a deal", tone: "info" },
   { value: "customer", label: "Customer", tone: "ok" },
   { value: "former", label: "Former customer", tone: "neutral" },
   { value: "other", label: "Other", tone: "neutral" },

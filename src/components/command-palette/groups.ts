@@ -16,7 +16,7 @@ const ACTIONS: PaletteItem[] = [
   { id: "new-contact", label: "New contact", icon: Plus, href: "/contacts/new" },
   { id: "new-company", label: "New company", icon: Plus, href: "/organizations/new" },
   { id: "new-deal", label: "New deal", icon: Plus, href: "/deals/new" },
-  { id: "new-task", label: "New task", icon: Plus, href: "/tasks" },
+  { id: "new-task", label: "Add task", icon: Plus, href: "/tasks" },
   { id: "new-quote", label: "New quote", icon: Plus, href: "/quotes/new" },
 ];
 

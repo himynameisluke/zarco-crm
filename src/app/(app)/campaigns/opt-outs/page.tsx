@@ -40,8 +40,8 @@ export default async function OptOutsPage({ searchParams }: Props) {
     <>
       <Topbar crumbs={[{ label: "Campaigns" }]} tabs={campaignTabs("opt-outs")} />
       <Page>
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-          <div className="order-2 min-w-0 lg:order-1">
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="order-2 min-w-0 xl:order-1">
             <p className="mb-3 text-[13.5px] text-ink-3">
               Campaigns and sequences never go to these addresses. Ordinary email from you to them still does.
             </p>
@@ -66,9 +66,9 @@ export default async function OptOutsPage({ searchParams }: Props) {
                     <thead>
                       <tr>
                         <th>Address</th>
-                        <th>Reason</th>
+                        <th className="hidden sm:table-cell">Reason</th>
                         <th className="hidden text-right sm:table-cell">Since</th>
-                        <th aria-label="Remove" />
+                        <th aria-label="Allow again" />
                       </tr>
                     </thead>
                     <tbody>
@@ -82,12 +82,12 @@ export default async function OptOutsPage({ searchParams }: Props) {
                             ) : (
                               <span className="[overflow-wrap:anywhere]">{r.email}</span>
                             )}
+                            <div className="mt-1 sm:hidden">
+                              <Reason reason={r.reason} detail={r.detail} />
+                            </div>
                           </td>
-                          <td>
-                            <Pill tone={r.reason === "complained" || r.reason === "bounced" ? "crit" : "neutral"}>
-                              {OPT_OUT_REASONS[r.reason]}
-                            </Pill>
-                            {r.detail ? <p className="mt-0.5 max-w-64 truncate text-[12.5px] text-ink-3" title={r.detail}>{r.detail}</p> : null}
+                          <td className="hidden sm:table-cell">
+                            <Reason reason={r.reason} detail={r.detail} />
                           </td>
                           <td className="hidden text-right whitespace-nowrap text-ink-3 sm:table-cell">{formatDateShort(r.createdAt)}</td>
                           <td className="text-right">
@@ -98,9 +98,9 @@ export default async function OptOutsPage({ searchParams }: Props) {
                               confirmLabel="Allow email again"
                               successMessage="They can be emailed again"
                               className="btn btn-ghost btn-sm"
-                              ariaLabel={`Allow email to ${r.email} again`}
+                              ariaLabel={`Allow again: ${r.email}`}
                             >
-                              Remove
+                              Allow again
                             </ConfirmButton>
                           </td>
                         </tr>
@@ -118,11 +118,24 @@ export default async function OptOutsPage({ searchParams }: Props) {
               hrefFor={(p) => withQuery("/campaigns/opt-outs", { q, reason, page: p })}
             />
           </div>
-          <Section title="Opt somebody out" className="order-1 self-start lg:order-2">
+          <Section title="Opt somebody out" className="order-1 self-start xl:order-2">
             <OptOutForm />
           </Section>
         </div>
       </Page>
+    </>
+  );
+}
+
+function Reason({ reason, detail }: { reason: keyof typeof OPT_OUT_REASONS; detail: string | null }) {
+  return (
+    <>
+      <Pill tone={reason === "complained" || reason === "bounced" ? "crit" : "neutral"}>{OPT_OUT_REASONS[reason]}</Pill>
+      {detail ? (
+        <p className="mt-0.5 max-w-64 truncate text-[12.5px] text-ink-3" title={detail}>
+          {detail}
+        </p>
+      ) : null}
     </>
   );
 }

@@ -142,13 +142,13 @@ export function MakeTaskButton({
     <>
       <button type="button" className="btn" onClick={() => setOpen(true)}>
         <ListPlus size={15} aria-hidden />
-        Make a task
+        Add task
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-md">
-          <form onSubmit={form.onSubmit} className="grid gap-4">
+          <form {...form.props} className="grid gap-4">
             <DialogHeader>
-              <DialogTitle>Make a task</DialogTitle>
+              <DialogTitle>Add a task</DialogTitle>
               <DialogDescription>It is filed under the same deal, contact or company as this conversation.</DialogDescription>
             </DialogHeader>
             <Field label="What needs doing" htmlFor="task-title" error={errors?.title}>

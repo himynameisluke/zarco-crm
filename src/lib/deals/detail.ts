@@ -68,6 +68,7 @@ export async function getDealLinks(workspaceId: string, id: string) {
         id: quotes.id,
         quoteNumber: quotes.quoteNumber,
         status: quotes.status,
+        subtotalPence: quotes.subtotalPence,
         totalPence: quotes.totalPence,
         currency: quotes.currency,
         validUntil: quotes.validUntil,

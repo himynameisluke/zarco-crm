@@ -42,7 +42,6 @@
   --petal: #ffc72e;
   --petal-h: #ffb70f;
   --petal-soft: #fff3cc;
-  --petal-line: #f5d77d;
   --leaf: #467f2f;
 
   /* Interactive blue */
@@ -113,6 +112,12 @@
   --border: var(--line);
   --input: var(--line-2);
   --ring: var(--blue);
+}
+
+/* The step that touch sizes are written in (h-10, min-h-10, size-10). Our rem is
+   14px, so it comes to 35px. On a touch screen it is set to a true 40px below. */
+@theme {
+  --spacing-10: 2.5rem;
 }
 
 @theme inline {
@@ -422,11 +427,6 @@
     border-color: var(--blue-line);
     color: var(--blue-h);
   }
-  .chip.\--petal {
-    background: var(--petal-soft);
-    border-color: var(--petal-line);
-    color: var(--ink-2);
-  }
   .chip.\--mute {
     color: var(--ink-3);
   }
@@ -459,9 +459,6 @@
   .dot.\--accent,
   .dot.\--amber {
     background: var(--blue);
-  }
-  .dot.\--petal {
-    background: var(--petal);
   }
 
   /* Initials ------------------------------------------------------------- */
@@ -634,9 +631,13 @@
 @media (pointer: coarse) {
   :root {
     --ctrl-h: 40px;
+    --spacing-10: 40px;
   }
   .btn-sm {
-    height: 36px;
+    height: 40px;
+  }
+  .btn-sm.btn-icon {
+    width: 40px;
   }
   .nav-item {
     height: 42px;

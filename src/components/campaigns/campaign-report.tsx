@@ -66,7 +66,10 @@ export async function CampaignReport({
   ]);
   const counts = figures.get(campaign.id) ?? NO_SENDS;
   const delivered = deliveredCount(counts, campaign.transport === "resend" && Boolean(connection?.hasWebhook));
-  const ofDelivered = (n: number) => `${percent(n, delivered.value)} of delivered`;
+  // Resend tells us nothing about what arrived until its reports are set up. A mailbox is told about a bounce.
+  const unknown = campaign.transport === "resend" && delivered.isEstimate;
+  const ofDelivered = (n: number) =>
+    unknown ? `${percent(n, counts.sent)} of sent` : `${percent(n, delivered.value)} of delivered`;
   const path = `/campaigns/${campaign.id}`;
   const show = (value: string) => `${withQuery(path, { show: value })}#people`;
 
@@ -74,18 +77,24 @@ export async function CampaignReport({
     <div className="grid gap-4">
       <Progress campaign={campaign} counts={counts} problem={problem} />
       <StatStrip
-        className="max-sm:[&>:last-child]:col-span-2"
         stats={[
           { label: "Sent", value: counts.sent.toLocaleString("en-GB"), hint: counts.notSent > 0 ? `${counts.notSent.toLocaleString("en-GB")} not sent` : `of ${counts.total.toLocaleString("en-GB")}` },
           {
             label: "Delivered",
-            value: delivered.value.toLocaleString("en-GB"),
-            hint: delivered.isEstimate ? "Sent, and did not bounce" : `${percent(delivered.value, counts.sent)} of sent`,
+            value: unknown ? <span className="text-ink-4">–</span> : delivered.value.toLocaleString("en-GB"),
+            hint: unknown
+              ? "Not known until Resend’s reports are set up"
+              : delivered.isEstimate
+                ? "Sent, and did not bounce"
+                : `${percent(delivered.value, counts.sent)} of sent`,
+            href: unknown ? "/settings/integrations" : undefined,
           },
           { label: "Opened", value: counts.opened.toLocaleString("en-GB"), hint: campaign.trackOpens ? ofDelivered(counts.opened) : "Not counted", href: show("opened") },
           { label: "Clicked", value: counts.clicked.toLocaleString("en-GB"), hint: campaign.trackClicks ? ofDelivered(counts.clicked) : "Not counted", href: show("clicked") },
           { label: "Replied", value: counts.replied.toLocaleString("en-GB"), hint: ofDelivered(counts.replied), href: show("replied") },
-          { label: "Bounced", value: counts.bounced.toLocaleString("en-GB"), hint: `${percent(counts.bounced, counts.sent)} of sent`, href: show("bounced") },
+          unknown && counts.bounced === 0
+            ? { label: "Bounced", value: <span className="text-ink-4">–</span>, hint: "Not known either" }
+            : { label: "Bounced", value: counts.bounced.toLocaleString("en-GB"), hint: `${percent(counts.bounced, counts.sent)} of sent`, href: show("bounced") },
           { label: "Opted out", value: counts.optedOut.toLocaleString("en-GB"), hint: ofDelivered(counts.optedOut), href: show("opted_out") },
         ]}
       />
@@ -273,9 +282,10 @@ function Progress({ campaign, counts, problem }: { campaign: Campaign; counts: S
         <div className="flex gap-2">
           <ConfirmButton
             action={stopCampaign.bind(null, campaign.id)}
-            title={`Cancel ${campaign.name}?`}
+            title={`Stop sending ${campaign.name}?`}
             description={`${people(counts.waiting)} still waiting will never get it. The ${counts.sent.toLocaleString("en-GB")} already sent cannot be called back. This cannot be undone.`}
             confirmLabel="Cancel the rest"
+            cancelLabel={isPaused ? "Keep it paused" : "Keep sending"}
             className="btn btn-ghost"
           >
             Cancel the rest

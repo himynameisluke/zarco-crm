@@ -234,8 +234,8 @@ function QuoteTable({
           <th className="w-28">Status</th>
           {heading("total", "Total", "w-36 text-right!")}
           {heading("valid", "Valid until", "w-32")}
-          <th className="w-52">Latest</th>
-          <th className="w-32 max-xl:hidden">Written by</th>
+          <th className="w-52 max-xl:hidden">Latest</th>
+          <th className="w-32 max-[1400px]:hidden">Written by</th>
         </tr>
       </thead>
       <tbody>
@@ -264,8 +264,8 @@ function QuoteTable({
             </td>
             <td className="t-num text-right">{formatMoneyExact(quote.totalPence, quote.currency)}</td>
             <td className="t-num">{formatDateShort(quote.validUntil)}</td>
-            <td className="t-num whitespace-nowrap text-ink-3!">{latestEvent(quote)}</td>
-            <td className="truncate max-xl:hidden">{quote.owner ?? "Someone who has left"}</td>
+            <td className="t-num whitespace-nowrap text-ink-3! max-xl:hidden">{latestEvent(quote)}</td>
+            <td className="truncate max-[1400px]:hidden">{quote.owner ?? "Someone who has left"}</td>
           </tr>
         ))}
       </tbody>

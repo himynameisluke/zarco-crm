@@ -93,7 +93,7 @@ export function listTabs(
     listHref(spec, readListState(spec, Object.fromEntries(new URLSearchParams(query))), { view: id });
   return [
     { id: "all", label: allLabel, href: spec.path, active: !open && !mine },
-    { id: "mine", label: "Yours", href: `${spec.path}?owner=me`, active: !open && mine },
+    { id: "mine", label: "Mine", href: `${spec.path}?owner=me`, active: !open && mine },
     ...views.map((v) => ({ id: v.id, label: v.name, href: inView(v.id, v.query), active: v.id === open })),
   ];
 }

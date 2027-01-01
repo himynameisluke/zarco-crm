@@ -167,7 +167,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
                 { label: "Company", ...sort("company") },
                 { label: "Email and phone", ...sort("email") },
                 { label: "Stage", ...sort("stage") },
-                { label: "Tags", from: "xl" },
+                { label: "Tags", from: "2xl" },
                 { label: "Deals", numeric: true, from: "lg", ...sort("deals") },
                 { label: "Score", ...sort("score") },
                 { label: "Owner", from: "lg", ...sort("owner") },
@@ -221,7 +221,7 @@ function contactRow(row: ContactRow, ownerNames: Map<string, string>): TableRow 
       <div key="company" className="max-w-44">
         {company}
       </div>,
-      <div key="email" className="max-w-48">
+      <div key="email" className="max-w-48 min-[1400px]:max-w-60">
         {row.email ? (
           <a href={`mailto:${row.email}`} className="block truncate hover:underline">
             {row.email}

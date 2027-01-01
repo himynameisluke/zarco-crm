@@ -11,11 +11,11 @@ import type { TriageItem } from "@/lib/email/triage";
 import { useActionForm } from "@/lib/use-action-form";
 import { cn } from "@/lib/utils";
 
-const KINDS: [EntityKind, string][] = [
-  ["contact", "Contact"],
-  ["organization", "Company"],
-  ["deal", "Deal"],
-  ["project", "Project"],
+const KINDS: [EntityKind, string, add: { label: string; href: string }][] = [
+  ["contact", "Contact", { label: "New contact", href: "/contacts/new" }],
+  ["organization", "Company", { label: "New company", href: "/organizations/new" }],
+  ["deal", "Deal", { label: "New deal", href: "/deals/new" }],
+  ["project", "Project", { label: "New project", href: "/projects/new" }],
 ];
 const LOG_AS: [TriageItem["logAs"] | "call", string][] = [
   ["note", "Note"],
@@ -33,6 +33,7 @@ export function TriageCard({ item }: { item: TriageItem & { received: string } }
     onSuccess: () => toast.success("Filed on the timeline"),
   });
   const errors = form.state?.fieldErrors;
+  const add = KINDS.find(([value]) => value === kind)?.[2];
   const isLong = (item.body?.length ?? 0) > 280 || (item.body?.split("\n").length ?? 0) > 4;
 
   function dismiss() {
@@ -59,7 +60,7 @@ export function TriageCard({ item }: { item: TriageItem & { received: string } }
           {whole ? "Show less" : "Show all"}
         </button>
       ) : null}
-      <form onSubmit={form.onSubmit} className="mt-4 grid gap-3 border-t border-line-soft pt-4">
+      <form {...form.props} className="mt-4 grid gap-3 border-t border-line-soft pt-4">
         <div className="grid gap-3 sm:grid-cols-[130px_1fr_130px]">
           <Field label="About a" htmlFor={`kind-${item.id}`} error={errors?.kind}>
             <select
@@ -76,7 +77,22 @@ export function TriageCard({ item }: { item: TriageItem & { received: string } }
               ))}
             </select>
           </Field>
-          <Field label="Which one" htmlFor={`subject-${item.id}`} error={errors?.subjectId}>
+          <Field
+            label="Which one"
+            htmlFor={`subject-${item.id}`}
+            error={errors?.subjectId}
+            hint={
+              add ? (
+                <>
+                  Not in the CRM yet?{" "}
+                  <a href={add.href} target="_blank" rel="noopener" className="link">
+                    {add.label}
+                  </a>{" "}
+                  opens in a new tab. Then choose it here.
+                </>
+              ) : undefined
+            }
+          >
             <EntityPicker key={kind} kind={kind} id={`subject-${item.id}`} name="subjectId" invalid={Boolean(errors?.subjectId)} />
           </Field>
           <Field label="Log it as" htmlFor={`log-${item.id}`} error={errors?.logAs}>

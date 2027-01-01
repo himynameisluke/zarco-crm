@@ -6,7 +6,7 @@ import { and, eq } from "drizzle-orm";
 
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
-import { activities, contracts, deals } from "@/lib/db/schema";
+import { activities, contacts, contracts, deals } from "@/lib/db/schema";
 import { formErrors, formValues, moneyField, STALE_ERROR, type FormState } from "@/lib/forms";
 import { formatDateShort, formatMoney } from "@/lib/format";
 import { isUuid } from "@/lib/ids";
@@ -273,6 +273,20 @@ export async function createRenewalDeal(
       const message = "Enter what the renewal is worth over a year";
       return { error: message, fieldErrors: { valuePence: message } };
     }
+    // Whoever we dealt with last time, if they are still at the company.
+    const [contact] = contract.dealId && contract.organizationId
+      ? await tx
+          .select({ id: contacts.id })
+          .from(deals)
+          .innerJoin(contacts, eq(contacts.id, deals.primaryContactId))
+          .where(
+            and(
+              eq(deals.id, contract.dealId),
+              eq(deals.workspaceId, workspace.id),
+              eq(contacts.organizationId, contract.organizationId),
+            ),
+          )
+      : [];
     const [deal] = await tx
       .insert(deals)
       .values({
@@ -284,6 +298,7 @@ export async function createRenewalDeal(
         currency: contract.currency,
         closeDate: contract.endDate,
         organizationId: contract.organizationId,
+        primaryContactId: contact?.id,
         ownerId: contract.ownerId ?? workspace.userId,
       })
       .returning({ id: deals.id });

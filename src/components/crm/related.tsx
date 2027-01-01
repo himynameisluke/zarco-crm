@@ -1,17 +1,18 @@
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import Link from "next/link";
 
+import { StagePill } from "@/components/deals/marks";
 import { Section } from "@/components/kit/page";
 import { Pill, type Tone } from "@/components/kit/pill";
 import type { getContracts, getDeals, getProjects, getQuotes } from "@/lib/crm/contacts-related";
 import { formatDateShort, formatMoney } from "@/lib/format";
+import { QUOTE_STATUS_LABEL, QUOTE_STATUS_TONE, quoteStatus } from "@/lib/quotes/status";
 
 /** A database word as people read it: "not_started" as "Not started". */
 const words = (value: string) => `${value[0].toUpperCase()}${value.slice(1)}`.replaceAll("_", " ");
 
 const TONES: Record<string, Tone> = {
-  won: "ok", accepted: "ok", active: "ok", completed: "ok", renewed: "ok",
-  lost: "neutral", declined: "crit", lapsed: "crit", expired: "warn", on_hold: "warn", cancelled: "neutral", draft: "neutral",
+  active: "ok", completed: "ok", renewed: "ok", lapsed: "crit", on_hold: "warn", cancelled: "neutral",
 };
 
 type RelatedRow = {
@@ -19,7 +20,8 @@ type RelatedRow = {
   href: string;
   title: string;
   detail?: ReactNode;
-  status: string;
+  /** The word as the database has it, or the pill that kind of record has everywhere else. */
+  status: string | ReactElement;
   value?: string | null;
 };
 
@@ -42,7 +44,11 @@ function Related({ title, rows, total, action }: RelatedProps) {
             </div>
             <div className="flex shrink-0 items-center gap-2.5">
               {row.value ? <span className="t-num text-[13.5px]">{row.value}</span> : null}
-              <Pill tone={TONES[row.status] ?? "info"}>{words(row.status)}</Pill>
+              {typeof row.status === "string" ? (
+                <Pill tone={TONES[row.status] ?? "info"}>{words(row.status)}</Pill>
+              ) : (
+                row.status
+              )}
             </div>
           </li>
         ))}
@@ -68,7 +74,7 @@ export function RelatedDeals({ deals, action }: { deals: Rows<typeof getDeals>; 
         id: d.id,
         href: `/deals/${d.id}`,
         title: d.name,
-        status: d.stage,
+        status: <StagePill stage={d.stage} />,
         value: d.valuePence === null ? null : formatMoney(d.valuePence, d.currency),
       }))}
     />
@@ -80,14 +86,17 @@ export function RelatedQuotes({ quotes }: { quotes: Rows<typeof getQuotes> }) {
     <Related
       title="Quotes"
       total={quotes[0]?.total ?? 0}
-      rows={quotes.map((q) => ({
-        id: q.id,
-        href: `/quotes/${q.id}`,
-        title: q.quoteNumber,
-        detail: `${q.dealName}, ${formatDateShort(q.createdAt)}`,
-        status: q.status,
-        value: formatMoney(q.totalPence, q.currency),
-      }))}
+      rows={quotes.map((q) => {
+        const status = quoteStatus(q);
+        return {
+          id: q.id,
+          href: `/quotes/${q.id}`,
+          title: q.quoteNumber,
+          detail: `${q.dealName}, ${formatDateShort(q.createdAt)}`,
+          status: <Pill tone={QUOTE_STATUS_TONE[status]}>{QUOTE_STATUS_LABEL[status]}</Pill>,
+          value: formatMoney(q.totalPence, q.currency),
+        };
+      })}
     />
   );
 }

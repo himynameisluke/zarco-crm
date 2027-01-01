@@ -9,7 +9,7 @@ import { INTERRUPTED, NOT_SENT, buildSendRow, readyToSend } from "@/lib/email/ou
 import { htmlToText } from "@/lib/email/sanitize";
 import { unchangedSince } from "@/lib/forms";
 import { displayNameFromEmail } from "@/lib/workspace/display-name";
-import { getWorkspaceSettings } from "@/lib/workspace/settings";
+import { getWorkspaceSettings, hasCompanyDetails } from "@/lib/workspace/settings";
 
 import {
   countAudience,
@@ -117,7 +117,7 @@ export async function reviewCampaign(
     audience: list && counts ? { listId: list.id, total: counts.total, reachable: counts.reachable } : null,
     unknownFields: unknownMergeFields(campaign.subject, campaign.previewText ?? "", campaign.bodyHtml),
     missing,
-    hasCompanyDetails: Boolean(settings.legalName.trim() && settings.registeredAddress.trim()),
+    hasCompanyDetails: hasCompanyDetails(settings),
     sender,
     isAdmin: viewer.isAdmin,
   });

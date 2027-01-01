@@ -23,6 +23,8 @@ type ConfirmButtonProps = {
   description: ReactNode;
   /** The verb on the button that does it: "Delete company". */
   confirmLabel: string;
+  /** The way out, when "Cancel" could be taken for the thing itself: "Keep sending", "Keep invite". */
+  cancelLabel?: string;
   tone?: "danger" | "primary";
   /** Holds back the button that does it, while the dialog is still finding out what would happen. */
   confirmDisabled?: boolean;
@@ -39,6 +41,7 @@ export function ConfirmButton({
   title,
   description,
   confirmLabel,
+  cancelLabel = "Cancel",
   tone = "danger",
   confirmDisabled = false,
   successMessage,
@@ -81,7 +84,7 @@ export function ConfirmButton({
           ) : null}
           <DialogFooter>
             <button type="button" className="btn" disabled={pending} onClick={() => setOpen(false)}>
-              Cancel
+              {cancelLabel}
             </button>
             <button
               type="button"

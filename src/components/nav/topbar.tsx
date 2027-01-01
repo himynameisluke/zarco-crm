@@ -47,7 +47,8 @@ export function Topbar({ crumbs, tabs, actions }: TopbarProps) {
             className={
               parents.length > 0
                 ? "min-w-0 truncate text-[15px] font-semibold"
-                : "t-display min-w-0 truncate text-[21px]"
+                : // Room for the tails of g and y, which truncate would cut off.
+                  "t-display min-w-0 truncate py-1 text-[21px]"
             }
           >
             {title?.label}

@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Search } from "lucide-react";
@@ -24,8 +25,14 @@ function NavLink({ item, counts }: { item: NavItem; counts: SidebarCounts }) {
       : pathname === item.href || pathname.startsWith(`${item.href}/`);
   const count = item.count ? (counts[item.count] ?? 0) : 0;
   const Icon = item.icon;
+  const link = useRef<HTMLAnchorElement>(null);
+  // The menu is taller than a small laptop's screen, and the page you are on can be at the bottom of it.
+  useEffect(() => {
+    if (active) link.current?.scrollIntoView({ block: "nearest" });
+  }, [active]);
   return (
     <Link
+      ref={link}
       href={item.href}
       className={cn("nav-item", active && "--active")}
       aria-current={active ? "page" : undefined}

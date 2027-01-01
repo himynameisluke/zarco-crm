@@ -16,6 +16,7 @@ import { identify, mergeDataFor, replyToOf, sendMessage, type Recipient, type Se
 import { getMyMailbox } from "@/lib/email/transports/mailbox";
 import { isUuid } from "@/lib/ids";
 import { entityInWorkspace } from "@/lib/mcp/scope";
+import { canConnectMailbox } from "@/lib/microsoft/config";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { displayNameFromEmail, getWorkspaceMembers } from "@/lib/workspace/members";
 
@@ -26,7 +27,7 @@ export type ComposeSetup = {
   userId: string;
   mailbox: { email: string; name: string; signatureHtml: string | null } | null;
   /** Why there is no mailbox to send from. */
-  problem: "none" | "reconnect" | null;
+  problem: "none" | "reconnect" | "not_set_up" | null;
   templates: { id: string; name: string }[];
   deal: EntityOption | null;
 };
@@ -48,6 +49,7 @@ export async function openComposer(dealId: string | null): Promise<ComposeSetup>
       : [],
   ]);
   const usable = mailbox && mailbox.status !== "needs_reconnect" ? mailbox : null;
+  const waiting = !mailbox && !(await canConnectMailbox(workspace));
   return {
     userId: workspace.userId,
     mailbox: usable && {
@@ -55,7 +57,7 @@ export async function openComposer(dealId: string | null): Promise<ComposeSetup>
       name: usable.displayName || displayNameFromEmail(usable.email),
       signatureHtml: usable.signatureHtml,
     },
-    problem: usable ? null : mailbox ? "reconnect" : "none",
+    problem: usable ? null : mailbox ? "reconnect" : waiting ? "not_set_up" : "none",
     templates,
     deal: deal[0] ?? null,
   };
