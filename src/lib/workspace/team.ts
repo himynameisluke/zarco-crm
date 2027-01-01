@@ -143,7 +143,7 @@ export async function removeMember(actor: Actor, targetId: string, heirId: strin
       .update(mailboxes)
       .set({
         tokensEnc: "",
-        status: "needs_reconnect",
+        status: "disconnected",
         lastError: `Disconnected when ${target.name} left the team`,
         updatedAt: new Date(),
       })
@@ -324,12 +324,16 @@ export async function getTeam(workspaceId: string): Promise<TeamMember[]> {
       .where(eq(mailboxes.workspaceId, workspaceId)),
   ]);
   const number = (rows: Array<{ id: string | null; n: number }>, id: string) => rows.find((r) => r.id === id)?.n ?? 0;
+  const mailboxOf = (userId: string) => {
+    const status = boxes.find((b) => b.userId === userId)?.status;
+    return status && status !== "disconnected" ? status : null;
+  };
   return people.map((p) => ({
     ...p,
     role: p.role as WorkspaceRole,
     name: displayNameFromEmail(p.email),
     openDeals: number(openDeals, p.id),
     openTasks: number(openTasks, p.id),
-    mailbox: boxes.find((b) => b.userId === p.id)?.status ?? null,
+    mailbox: mailboxOf(p.id),
   }));
 }
