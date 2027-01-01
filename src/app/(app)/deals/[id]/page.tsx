@@ -211,7 +211,7 @@ export default async function DealPage({ params }: Props) {
             ) : null}
 
             <RecordTasks workspaceId={workspace.id} subject={{ type: "deal", id }} />
-            <RecordEmails workspaceId={workspace.id} subject={{ type: "deal", id }} />
+            <RecordEmails workspaceId={workspace.id} userId={workspace.userId} subject={{ type: "deal", id }} />
             <RecordTimeline workspaceId={workspace.id} subject={{ type: "deal", id }} />
           </div>
 

@@ -207,6 +207,8 @@ export const mailboxes = pgTable(
       .default("active"),
     signatureHtml: text("signature_html"),
     syncCalendar: boolean("sync_calendar").notNull().default(true),
+    // Addresses and domains its owner keeps out of the CRM (src/lib/email/private.ts). For their eyes only.
+    privateAddresses: text("private_addresses").array().notNull().default([]),
     // Where the sync has got to, and the next meetings (src/lib/email/sync-state.ts).
     syncState: jsonb("sync_state").$type<Record<string, unknown>>().notNull().default({}),
     lastSyncedAt: at("last_synced_at"),
@@ -294,7 +296,8 @@ export const emailMessages = pgTable(
   ],
 );
 
-// People who email us (or we email) that the CRM does not know yet.
+// People who email us (or we email) that the CRM does not know yet. Each
+// mailbox has its own, and only its owner is shown them.
 export const suggestedContacts = pgTable(
   "suggested_contacts",
   {
@@ -310,7 +313,7 @@ export const suggestedContacts = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
-    uniqueIndex("suggested_contacts_email_idx").on(t.workspaceId, t.email),
+    uniqueIndex("suggested_contacts_email_idx").on(t.mailboxId, t.email),
     index("suggested_contacts_status_idx").on(t.workspaceId, t.status, t.lastSeenAt),
   ],
 );

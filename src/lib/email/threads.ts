@@ -21,6 +21,8 @@ import { getWorkspaceSettings } from "@/lib/workspace/settings";
 
 import { cleanAddress, companyDomains, domainFromWebsite, domainOf } from "./addresses";
 import { makeDirectory, makeUs, type Directory, type Match, type Us } from "./matching";
+import { hasPrivate } from "./private";
+import { holdPrivateList } from "./private-list";
 
 // Putting messages into conversations, and conversations beside the right
 // people. Used by the sync, by sending, and by the search for past mail, so
@@ -133,7 +135,9 @@ export async function storeMessages(mailbox: Mailbox, messages: NewMessage[]): P
   }
 
   await db.transaction(async (tx) => {
+    const kept = await holdPrivateList(mailbox.id, tx);
     for (const m of messages) {
+      if (hasPrivate(kept, m)) continue;
       const threadId = await threadFor(tx, mailbox, m, dealFor.get(m.conversationId) ?? null);
       const [inserted] = await tx
         .insert(emailMessages)

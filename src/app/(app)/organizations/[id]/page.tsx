@@ -215,7 +215,7 @@ export default async function CompanyPage({ params, searchParams }: PageProps) {
                 />
               </div>
             ) : null}
-            <RecordEmails workspaceId={workspace.id} subject={{ type: "organization", id }} />
+            <RecordEmails workspaceId={workspace.id} userId={workspace.userId} subject={{ type: "organization", id }} />
           </>
         ) : null}
         {tab === "money" ? (

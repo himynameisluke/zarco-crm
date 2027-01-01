@@ -20,6 +20,7 @@ import {
 
 import { cleanAddress } from "./addresses";
 import type { InboxFilters } from "./filters";
+import { suggestedTo } from "./people";
 import { withAddress } from "./threads";
 
 // Reading conversations, for the inbox and for the pages of contacts,
@@ -281,7 +282,7 @@ async function findSends(workspaceId: string, where: SQL | undefined, limit: num
   }));
 }
 
-/** What is waiting on each tab. Unread counts only the person's own mailbox: nobody else's is theirs to clear. */
+/** What is waiting on each tab. Unread and suggested people count only the person's own mailbox: nobody else's is theirs to clear. */
 export async function inboxCounts(workspaceId: string, userId: string) {
   const [[email], [people], [triage]] = await Promise.all([
     db
@@ -299,7 +300,7 @@ export async function inboxCounts(workspaceId: string, userId: string) {
     db
       .select({ n: count() })
       .from(suggestedContacts)
-      .where(and(eq(suggestedContacts.workspaceId, workspaceId), eq(suggestedContacts.status, "pending"))),
+      .where(and(suggestedTo({ workspaceId, userId }), eq(suggestedContacts.status, "pending"))),
     db
       .select({ n: count() })
       .from(inboxItems)

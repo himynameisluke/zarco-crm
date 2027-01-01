@@ -2,7 +2,7 @@ import "server-only";
 import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
-import { contacts, organizations, suggestedContacts } from "@/lib/db/schema";
+import { contacts, mailboxes, organizations, suggestedContacts } from "@/lib/db/schema";
 
 import { cleanAddress, companyDomains, companyNameFromDomain, domainOf, isFreeMail, splitName } from "./addresses";
 import { attachContact, loadDirectory } from "./threads";
@@ -10,6 +10,22 @@ import { attachContact, loadDirectory } from "./threads";
 // Turning addresses the mailboxes have come across into contacts.
 
 type Who = { workspaceId: string; userId: string };
+
+/**
+ * SQL for the suggestions from a person's own mailbox. Whom somebody writes to,
+ * and about what, is for them alone until they add that person.
+ */
+export const suggestedTo = ({ workspaceId, userId }: Who) =>
+  and(
+    eq(suggestedContacts.workspaceId, workspaceId),
+    inArray(
+      suggestedContacts.mailboxId,
+      db
+        .select({ id: mailboxes.id })
+        .from(mailboxes)
+        .where(and(eq(mailboxes.workspaceId, workspaceId), eq(mailboxes.userId, userId))),
+    ),
+  );
 
 /** The company an address belongs to: one we have, a name for a new one, or neither for a free mail address. */
 export type CompanyGuess = { id: string; name: string } | { id: null; name: string; domain: string } | null;
@@ -117,9 +133,9 @@ export async function addPeopleAsGuessed(who: Who, people: { email: string; name
 
 export const PEOPLE_PAGE = 50;
 
-/** People the mailboxes have come across who are not contacts, the most recent first. */
-export async function listSuggestions(workspaceId: string, status: "pending" | "ignored", page: number) {
-  const where = and(eq(suggestedContacts.workspaceId, workspaceId), eq(suggestedContacts.status, status));
+/** People a person's own mailbox has come across who are not contacts, the most recent first. */
+export async function listSuggestions(who: Who, status: "pending" | "ignored", page: number) {
+  const where = and(suggestedTo(who), eq(suggestedContacts.status, status));
   const [rows, [total]] = await Promise.all([
     db
       .select()
@@ -130,7 +146,7 @@ export async function listSuggestions(workspaceId: string, status: "pending" | "
       .offset((page - 1) * PEOPLE_PAGE),
     db.select({ n: count() }).from(suggestedContacts).where(where),
   ]);
-  const guesses = await guessCompanies(workspaceId, rows.map((r) => r.email));
+  const guesses = await guessCompanies(who.workspaceId, rows.map((r) => r.email));
   return {
     people: rows.map((r) => ({
       id: r.id,
@@ -147,13 +163,13 @@ export async function listSuggestions(workspaceId: string, status: "pending" | "
 export type Suggestion = Awaited<ReturnType<typeof listSuggestions>>["people"][number];
 
 /** Hides people from the list, or puts them back. Returns how many changed. */
-export async function setIgnored(workspaceId: string, ids: string[], ignored: boolean): Promise<number> {
+export async function setIgnored(who: Who, ids: string[], ignored: boolean): Promise<number> {
   const rows = await db
     .update(suggestedContacts)
     .set({ status: ignored ? "ignored" : "pending" })
     .where(
       and(
-        eq(suggestedContacts.workspaceId, workspaceId),
+        suggestedTo(who),
         inArray(suggestedContacts.id, ids),
         eq(suggestedContacts.status, ignored ? "pending" : "ignored"),
       ),

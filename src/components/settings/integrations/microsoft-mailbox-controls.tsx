@@ -77,8 +77,8 @@ export function CalendarSwitch({ on }: { on: boolean }) {
       <span>
         <span className="font-medium">Use my calendar too</span>
         <span className="block text-[13px] text-ink-3">
-          Meetings with customers show on the home page, and on the customer&apos;s timeline once they are over. Private
-          appointments never do.
+          Meetings with customers show to the team on the home page, and on the customer&apos;s timeline once they are over.
+          Private appointments never do.
         </span>
       </span>
     </label>
@@ -127,7 +127,7 @@ export function DisconnectButton({ mailboxId, email, isOwn }: { mailboxId: strin
               />
               <span>
                 Also delete the email and meetings it brought into the CRM. This cannot be undone here, but connecting again
-                brings back the last 90 days.
+                brings back the last 90 days. Your private addresses stay private.
               </span>
             </label>
           ) : null}

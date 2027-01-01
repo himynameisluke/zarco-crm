@@ -6,6 +6,8 @@ import { db } from "@/lib/db";
 import { emailSends, mailboxes, quotes } from "@/lib/db/schema";
 import { escapeHtml } from "@/lib/email/merge";
 import { sendEmail } from "@/lib/email/outbound";
+import { isPrivate } from "@/lib/email/private";
+import { keptPrivate, privateList } from "@/lib/email/private-list";
 import { getMailboxTransport } from "@/lib/email/transports/mailbox";
 
 import { publishQuote, recordSent, type Actor, type Quote, type Refusal } from "./writes";
@@ -71,6 +73,7 @@ export async function emailQuote(
   const mailbox = await findMailbox(actor.workspaceId, actor.userId);
   const transport = mailbox && (await getMailboxTransport(actor.workspaceId, mailbox.id));
   if (!mailbox || !transport) return { error: NO_MAILBOX };
+  if (isPrivate(await privateList(mailbox.id), email.toEmail)) return { error: keptPrivate(email.toEmail) };
 
   const published = await db.transaction((tx) =>
     publishQuote(tx, actor, quoteId, { name: email.toName, email: email.toEmail }),

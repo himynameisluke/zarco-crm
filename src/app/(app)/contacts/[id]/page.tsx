@@ -175,7 +175,7 @@ export default async function ContactPage({ params }: PageProps) {
           </div>
           <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
             <RecordTimeline workspaceId={workspace.id} subject={subject} />
-            <RecordEmails workspaceId={workspace.id} subject={subject} />
+            <RecordEmails workspaceId={workspace.id} userId={workspace.userId} subject={subject} />
           </div>
         </div>
       </Page>

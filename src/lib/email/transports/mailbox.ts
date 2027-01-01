@@ -6,6 +6,8 @@ import { db } from "@/lib/db";
 import { emailSends, mailboxes, type EmailAddress } from "@/lib/db/schema";
 import { matchMessage, type Match } from "@/lib/email/matching";
 import { stripTracking } from "@/lib/email/message-view";
+import { hasPrivate } from "@/lib/email/private";
+import { privateList } from "@/lib/email/private-list";
 import { htmlToText, snippetOf } from "@/lib/email/sanitize";
 import { loadDirectory, loadUs, storeMessages } from "@/lib/email/threads";
 import type { EmailTransport, OutgoingEmail, SendResult } from "@/lib/email/transport";
@@ -62,6 +64,10 @@ type Draft = { id: string; conversationId: string; internetMessageId: string | n
  * about the message it made, and we need its ids to recognise the answer.
  */
 async function sendFrom(box: Mailbox, email: OutgoingEmail, sendId: string): Promise<SendResult> {
+  // Whoever asked has been told why already, if it is their own mailbox. This is for a colleague's campaign.
+  if (hasPrivate(await privateList(box.id), { from: email.from, to: email.to, cc: email.cc ?? [], bcc: email.bcc })) {
+    return { ok: false, error: "Not sent: this mailbox does not write to them from the CRM.", retryable: false };
+  }
   const graph = new GraphClient(box.id, Date.now() + 30_000);
   let draft: Draft;
   try {
