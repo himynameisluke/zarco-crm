@@ -160,7 +160,8 @@ export async function getUpcomingMeetings(workspaceId: string, userId?: string):
     if (!contactId && !organizationId) return [];
     return [
       {
-        id: m.id,
+        // Every occurrence of a repeating meeting has the same id.
+        id: `${m.id} ${m.startsAt}`,
         title: m.title,
         startsAt: new Date(m.startsAt),
         endsAt: new Date(m.endsAt),
