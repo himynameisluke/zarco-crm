@@ -128,19 +128,22 @@ export async function decideQuote(
       metadata: { quoteId: quote.id, quoteNumber: quote.quoteNumber },
       occurredAt: now,
     });
-    const dealWon = accepted && (await winDeal(tx, decided));
-    return { decided, dealWon };
+    return { decided, deal: accepted ? await winDeal(tx, decided) : null };
   });
   if (outcome.refused) return outcome.refused;
 
-  const { decided: quote, dealWon } = outcome;
+  const { decided: quote, deal } = outcome;
+  const won = deal?.won ? " The deal is now Won." : "";
+  const differs = deal?.differs
+    ? ` The deal still says ${deal.differs.dealSays}, and what they accepted comes to ${deal.differs.accepted} before VAT. You can change it on the deal.`
+    : "";
   const who = quote.decidedByName ?? quote.recipientName ?? "The client";
   await tellOwner(quote, {
     kind: "quote_decided",
     title: `${await companyName(quote)} ${decision.decision} quote ${quote.quoteNumber}`,
     body:
       decision.decision === "accepted"
-        ? `${who} accepted ${formatMoneyExact(quote.totalPence, quote.currency)}.${dealWon ? " The deal is now Won." : ""}`
+        ? `${who} accepted ${formatMoneyExact(quote.totalPence, quote.currency)}.${won}${differs}`
         : quote.declineReason
           ? `“${quote.declineReason}”`
           : "No reason given.",

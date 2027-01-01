@@ -80,6 +80,7 @@ async function sendFrom(box: Mailbox, email: OutgoingEmail, sendId: string): Pro
         ok: false,
         error: "Microsoft did not confirm that it was sent. Check your Sent Items before trying again.",
         retryable: false,
+        unsure: true,
       };
     }
     if (fate === "not sent") {

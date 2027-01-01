@@ -449,6 +449,7 @@ export function registerHighStakesTools(server: McpServer) {
       return textResult({
         sent: { to: found.email },
         quote: { id: quoteId, quoteNumber: found.quoteNumber },
+        ...(result.unsure ? { warning: result.unsure } : {}),
       });
     },
   );
