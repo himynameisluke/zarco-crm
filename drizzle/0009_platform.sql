@@ -551,6 +551,30 @@ UPDATE "quotes" q SET
   "recipient_name" = nullif(concat_ws(' ', c."first_name", c."last_name"), ''),
   "recipient_email" = c."email"
 FROM "contacts" c WHERE c."id" = q."contact_id";--> statement-breakpoint
+-- When somebody was last in touch, from the calls, meetings and emails on record.
+-- One with a contact or on a deal counts for the company too.
+UPDATE "contacts" c SET "last_contacted_at" = a."at"
+FROM (
+  SELECT "subject_id", max("occurred_at") AS "at" FROM "activities"
+  WHERE "subject_type" = 'contact' AND "type" IN ('call', 'meeting', 'email') AND "occurred_at" <= now()
+  GROUP BY "subject_id"
+) a WHERE a."subject_id" = c."id";--> statement-breakpoint
+UPDATE "organizations" o SET "last_contacted_at" = a."at"
+FROM (
+  SELECT coalesce(c."organization_id", d."organization_id", act."subject_id") AS "organization_id", max(act."occurred_at") AS "at"
+  FROM "activities" act
+  LEFT JOIN "contacts" c ON act."subject_type" = 'contact' AND c."id" = act."subject_id"
+  LEFT JOIN "deals" d ON act."subject_type" = 'deal' AND d."id" = act."subject_id"
+  WHERE act."subject_type" IN ('organization', 'contact', 'deal')
+    AND act."type" IN ('call', 'meeting', 'email') AND act."occurred_at" <= now()
+  GROUP BY 1
+) a WHERE a."organization_id" = o."id";--> statement-breakpoint
+UPDATE "deals" d SET "last_activity_at" = a."at"
+FROM (
+  SELECT "subject_id", max("occurred_at") AS "at" FROM "activities"
+  WHERE "subject_type" = 'deal' AND "occurred_at" <= now()
+  GROUP BY "subject_id"
+) a WHERE a."subject_id" = d."id";--> statement-breakpoint
 -- The app reads and writes only through its own server-side Postgres
 -- connection, so nothing needs Supabase's REST API. Close it over these tables:
 -- row security on everywhere, no policies, no grants.

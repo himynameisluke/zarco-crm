@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Download, RefreshCw } from "lucide-react";
+import { Download, Plus, RefreshCw } from "lucide-react";
 
 import { DEAL_STAGE_LABELS, type DealStage } from "@/app/(app)/deals/schema";
 import { EmptyState } from "@/components/empty-state";
@@ -62,7 +62,7 @@ export default async function RenewalsPage({ searchParams }: { searchParams: Pro
               <Download size={15} aria-hidden /> Export
             </a>
             <Link href="/renewals/new" className="btn btn-primary pointer-coarse:h-10">
-              New contract
+              <Plus size={15} aria-hidden /> New contract
             </Link>
           </>
         }
