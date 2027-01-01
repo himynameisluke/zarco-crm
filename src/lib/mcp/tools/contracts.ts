@@ -178,6 +178,7 @@ export function registerContractTools(server: McpServer) {
         name: z.string().trim().min(1).max(200).optional(),
         status: z.enum(STATUS_VALUES).optional(),
         valuePence: z.number().int().min(0).max(1_000_000_000_00).optional(),
+        currency: z.string().trim().regex(/^[A-Za-z]{3}$/, "Use a currency code such as GBP").toUpperCase().optional(),
         billingPeriod: z.enum(PERIOD_VALUES).optional(),
         startDate: dateInput.optional(),
         endDate: dateInput.optional(),

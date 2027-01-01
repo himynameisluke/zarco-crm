@@ -6,6 +6,7 @@ import { audit } from "@/lib/audit";
 import { businessDateString } from "@/lib/dates/business";
 import { db } from "@/lib/db";
 import { auditLog, contracts, deals, organizations } from "@/lib/db/schema";
+import { isClosed } from "@/lib/deals/transition";
 import { formatDateShort, formatMoney } from "@/lib/format";
 import type { Job } from "@/lib/jobs/types";
 import type { JobEvent } from "@/lib/notifications/events";
@@ -14,8 +15,8 @@ import { getAgreements } from "@/lib/reports/recurring";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
 
-import { addDays, rollForward } from "./dates";
-import { LAPSE_AFTER_DAYS, mayLapse, noticeDue } from "./rules";
+import { rollForward } from "./dates";
+import { endedMessage, mayLapse, noticeDue, noticeMessage } from "./rules";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Contract = typeof contracts.$inferSelect;
@@ -155,21 +156,27 @@ async function close(tx: Tx, contract: Contract, today: string): Promise<{ lapse
         .orderBy(desc(auditLog.createdAt))
         .limit(1),
       contract.renewalDealId
-        ? tx.select({ stage: deals.stage }).from(deals).where(eq(deals.id, contract.renewalDealId)).limit(1)
+        ? tx
+            .select({ stage: deals.stage, since: deals.stageChangedAt })
+            .from(deals)
+            .where(and(eq(deals.id, contract.renewalDealId), eq(deals.workspaceId, contract.workspaceId)))
+            .limit(1)
         : Promise.resolve([]),
     ]);
-    const toldOn = told ? businessDateString(told.at) : null;
+    // That its renewal deal was won or lost is news to people who were told
+    // before then. What is left to do has changed, and they get their two weeks
+    // from hearing so.
+    const closed = deal && isClosed(deal.stage) ? deal.since : null;
+    const toldOn = told && (!closed || told.at >= closed) ? businessDateString(told.at) : null;
     if (!toldOn) {
       return {
         lapsed: false,
         events: [
           {
             ...about(contract),
-            key: `contract-ended:${contract.id}:${contract.endDate}`,
-            title: `${contract.name} has ended`,
-            body: deal
-              ? `It ended on ${formatDateShort(contract.endDate)}. Its renewal deal is still to be finished.`
-              : `It ended on ${formatDateShort(contract.endDate)}. Renew it, or it will be marked as lapsed on ${formatDateShort(addDays(today, LAPSE_AFTER_DAYS))}.`,
+            key: `contract-ended:${contract.id}:${contract.endDate}${closed ? `:closed:${closed.toISOString()}` : ""}`,
+            title: deal?.stage === "won" ? `${contract.name} has ended and needs renewing` : `${contract.name} has ended`,
+            body: endedMessage(contract.endDate, deal?.stage ?? null, today),
             metadata: { contractId: contract.id, endDate: contract.endDate },
           },
         ],
@@ -193,7 +200,7 @@ async function close(tx: Tx, contract: Contract, today: string): Promise<{ lapse
         title: oneOff ? `${contract.name} has finished` : `${contract.name} has lapsed`,
         body: oneOff
           ? `It ran until ${formatDateShort(contract.endDate)} and is now marked as ${word}.`
-          : `It ended on ${formatDateShort(contract.endDate)} and nobody renewed it. You can still renew it.`,
+          : `It ended on ${formatDateShort(contract.endDate)} and nobody renewed it here. You can still renew it.`,
       },
     ],
   };
@@ -213,15 +220,20 @@ async function recordTold(workspaceId: string, event: JobEvent) {
 
 /** Contracts and yearly licences that end soon. Each is said twice at most: the key holds the date and which warning it is. */
 async function warningsFor(workspaceId: string, noticeDays: number, today: string): Promise<JobEvent[]> {
-  const agreements = await getAgreements(workspaceId, today);
-  const owners = new Map(
-    (
-      await db
-        .select({ id: organizations.id, ownerId: organizations.ownerId })
-        .from(organizations)
-        .where(eq(organizations.workspaceId, workspaceId))
-    ).map((o) => [o.id, o.ownerId]),
-  );
+  const [agreements, companies, renewalDeals] = await Promise.all([
+    getAgreements(workspaceId, today),
+    db
+      .select({ id: organizations.id, ownerId: organizations.ownerId })
+      .from(organizations)
+      .where(eq(organizations.workspaceId, workspaceId)),
+    db
+      .select({ contractId: contracts.id, stage: deals.stage })
+      .from(contracts)
+      .innerJoin(deals, eq(deals.id, contracts.renewalDealId))
+      .where(and(eq(contracts.workspaceId, workspaceId), eq(deals.workspaceId, workspaceId))),
+  ]);
+  const owners = new Map(companies.map((o) => [o.id, o.ownerId]));
+  const stages = new Map(renewalDeals.map((d) => [d.contractId, d.stage]));
   return agreements.flatMap((a): JobEvent[] => {
     const on = formatDateShort(a.endsOn);
     if (a.kind === "contract") {
@@ -229,11 +241,7 @@ async function warningsFor(workspaceId: string, noticeDays: number, today: strin
       const which = a.standing === "one-off" ? null : noticeDue(contract, noticeDays, today);
       if (!which) return [];
       const title = contract.autoRenew ? `${contract.name} renews by itself on ${on}` : `${contract.name} ends on ${on}`;
-      const body = contract.autoRenew
-        ? "If anything about it should change, now is the time."
-        : contract.renewalDealId
-          ? "There is already a renewal deal for it."
-          : "Nobody has started on renewing it yet.";
+      const body = noticeMessage(contract.autoRenew, stages.get(contract.id) ?? null);
       return [{ ...about(contract), key: `renewal-notice:${contract.id}:${contract.endDate}:${which}`, title, body, only: "bell" }];
     }
     const { licence } = a;

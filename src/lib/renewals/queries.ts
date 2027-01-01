@@ -6,12 +6,13 @@ import { businessDateString } from "@/lib/dates/business";
 import { db } from "@/lib/db";
 import { auditLog, contracts, deals, organizations } from "@/lib/db/schema";
 import { getAgreements } from "@/lib/reports/recurring";
-import { countedPence, type Agreement, type RecurringLicence, type Standing } from "@/lib/reports/recurring-figures";
+import { countedPence, renewsItself, type Agreement, type ContractTerm, type RecurringLicence, type Standing } from "@/lib/reports/recurring-figures";
 
-import { bandOf, type RenewalBand } from "./rules";
+import { bandOf, needsSomebody, type RenewalBand } from "./rules";
 
 export type Contract = typeof contracts.$inferSelect;
-type RenewalDeal = { id: string; name: string; stage: string };
+type RenewalDeal = Pick<typeof deals.$inferSelect, "id" | "name" | "stage" | "valuePence" | "currency">;
+const renewalDeal = { id: deals.id, name: deals.name, stage: deals.stage, valuePence: deals.valuePence, currency: deals.currency };
 
 export type RenewalRow = {
   key: string;
@@ -22,6 +23,8 @@ export type RenewalRow = {
   ownerId: string | null;
   endsOn: string;
   band: RenewalBand;
+  /** It is for somebody here to renew, and nobody has started. The sidebar counts these. */
+  waiting: boolean;
   standing: Standing;
   /** What it comes to in a year, whether or not it is counted. */
   yearlyPence: number;
@@ -30,6 +33,8 @@ export type RenewalRow = {
   currency: string;
   deal: RenewalDeal | null;
   contract: Contract | null;
+  /** The term in force, when the contract has already been renewed and holds the next one. */
+  running: ContractTerm | null;
   licence: RecurringLicence | null;
 };
 
@@ -55,7 +60,7 @@ export async function getRenewals(workspaceId: string, noticeDays: number, filte
       : [],
     dealIds.size
       ? db
-          .select({ id: deals.id, name: deals.name, stage: deals.stage })
+          .select(renewalDeal)
           .from(deals)
           .where(and(eq(deals.workspaceId, workspaceId), inArray(deals.id, [...dealIds])))
       : [],
@@ -67,6 +72,7 @@ export async function getRenewals(workspaceId: string, noticeDays: number, filte
     const contract = a.kind === "contract" ? a.contract : null;
     const companyId = contract ? contract.organizationId : (a.licence?.organizationId ?? null);
     const company = companyId ? (companies.get(companyId) ?? null) : null;
+    const deal = contract?.renewalDealId ? (dealsById.get(contract.renewalDealId) ?? null) : null;
     return {
       key: contract ? contract.id : a.licence!.id,
       kind: a.kind,
@@ -76,13 +82,15 @@ export async function getRenewals(workspaceId: string, noticeDays: number, filte
       ownerId: contract?.ownerId ?? company?.ownerId ?? null,
       endsOn: a.endsOn,
       // One that renews itself never waits for a decision, even before the job has moved it on.
-      band: contract?.autoRenew && a.endsOn < today ? "soon" : bandOf(a.endsOn, noticeDays, today),
+      band: renewsItself(a) ? "rolling" : a.standing === "one-off" && a.endsOn >= today ? "one-off" : bandOf(a.endsOn, noticeDays, today),
+      waiting: contract !== null && needsSomebody(contract, deal?.stage ?? null, noticeDays, today),
       standing: a.standing,
       yearlyPence: a.yearlyPence,
       countedPence: countedPence(a),
       currency: a.currency,
-      deal: contract?.renewalDealId ? (dealsById.get(contract.renewalDealId) ?? null) : null,
+      deal,
       contract,
+      running: a.kind === "contract" ? a.running : null,
       licence: a.licence,
     };
   });
@@ -162,7 +170,7 @@ export async function getContract(workspaceId: string, id: string) {
   const [dealRows, renewals, agreements] = await Promise.all([
     linked.length
       ? db
-          .select({ id: deals.id, name: deals.name, stage: deals.stage })
+          .select(renewalDeal)
           .from(deals)
           .where(and(eq(deals.workspaceId, workspaceId), inArray(deals.id, linked)))
       : [],
@@ -193,6 +201,8 @@ export async function getContract(workspaceId: string, id: string) {
     renewalDeal: dealRows.find((d) => d.id === row.contract.renewalDealId) ?? null,
     history,
     standing: mine?.standing ?? null,
+    /** The term in force, when the contract has already been renewed and holds the next one. */
+    running: mine?.kind === "contract" ? mine.running : null,
     pairedByHand: mine?.kind === "contract" && mine.pairedByHand,
     licence: mine?.licence ?? null,
     /** Live licences of the same company that are counted beside this contract. */

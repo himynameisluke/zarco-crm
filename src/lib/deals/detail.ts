@@ -1,9 +1,9 @@
 import "server-only";
-import { and, count, desc, eq, inArray, max, or } from "drizzle-orm";
+import { and, count, desc, eq, inArray, max, or, sql } from "drizzle-orm";
 
 import { contactName } from "@/lib/crm/names";
 import { db } from "@/lib/db";
-import { activities, contacts, contracts, dealContacts, deals, organizations, projects, quotes, tasks } from "@/lib/db/schema";
+import { activities, auditLog, contacts, contracts, dealContacts, deals, organizations, projects, quotes, tasks } from "@/lib/db/schema";
 
 export type DealPerson = {
   id: string;
@@ -62,17 +62,19 @@ export async function getDealPeople(
 
 /** The quotes, projects and contracts that hang off a deal, and what deleting it would take away. */
 export async function getDealLinks(workspaceId: string, id: string) {
-  const [dealQuotes, dealProjects, dealContracts, [entries], [jobs]] = await Promise.all([
+  const [dealQuotes, dealProjects, dealContracts, renewed, [entries], [jobs]] = await Promise.all([
     db
       .select({
         id: quotes.id,
         quoteNumber: quotes.quoteNumber,
         status: quotes.status,
+        subtotalPence: quotes.subtotalPence,
         totalPence: quotes.totalPence,
         currency: quotes.currency,
         validUntil: quotes.validUntil,
         sentAt: quotes.sentAt,
         viewedAt: quotes.viewedAt,
+        revisionOfId: quotes.revisionOfId,
       })
       .from(quotes)
       .where(and(eq(quotes.workspaceId, workspaceId), eq(quotes.dealId, id)))
@@ -93,6 +95,18 @@ export async function getDealLinks(workspaceId: string, id: string) {
       .where(
         and(eq(contracts.workspaceId, workspaceId), or(eq(contracts.dealId, id), eq(contracts.renewalDealId, id))),
       ),
+    // Renewing a contract frees it for its next renewal deal, so which deal it was is in the history.
+    db
+      .selectDistinct({ id: contracts.id, name: contracts.name, endDate: contracts.endDate })
+      .from(auditLog)
+      .innerJoin(contracts, and(eq(contracts.id, auditLog.entityId), eq(contracts.workspaceId, workspaceId)))
+      .where(
+        and(
+          eq(auditLog.workspaceId, workspaceId),
+          eq(auditLog.action, "contract.renewed"),
+          sql`${auditLog.before}->>'renewalDealId' = ${id}`,
+        ),
+      ),
     db
       .select({ n: count(), last: max(activities.occurredAt) })
       .from(activities)
@@ -111,6 +125,8 @@ export async function getDealLinks(workspaceId: string, id: string) {
     contracts: dealContracts.filter((c) => c.dealId === id),
     /** This deal is to renew them. */
     renewing: dealContracts.filter((c) => c.dealId !== id),
+    /** They have been renewed since. */
+    renewed: renewed.filter((r) => !dealContracts.some((c) => c.id === r.id)),
     activityCount: entries.n,
     lastActivityAt: entries.last,
     taskCount: jobs.n,

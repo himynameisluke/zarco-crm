@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { FileText, Mail, Pencil, Trash2 } from "lucide-react";
 
 import { SunMark } from "@/components/brand/sun-mark";
+import { AcceptedValueButton } from "@/components/deals/accepted-value";
 import { DealPeople } from "@/components/deals/deal-people";
 import { DealField } from "@/components/deals/inline-field";
 import { days, DealMarks } from "@/components/deals/marks";
@@ -29,9 +30,10 @@ import { dealHealth, lastTouch } from "@/lib/deals/health";
 import { moneyInput } from "@/lib/deals/totals";
 import { isClosed } from "@/lib/deals/transition";
 import { dealWeight, weightedPence } from "@/lib/deals/weights";
-import { formatDateShort, formatMoney } from "@/lib/format";
+import { formatDateShort, formatMoney, formatMoneyExact } from "@/lib/format";
 import { idParam, isUuid } from "@/lib/ids";
 import { PROJECT_STATUS_LABELS } from "@/lib/projects/labels";
+import { acceptedInstead } from "@/lib/quotes/accepted";
 import { quoteStatus } from "@/lib/quotes/status";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
@@ -77,6 +79,8 @@ export default async function DealPage({ params }: Props) {
   const main = people.find((p) => p.main) ?? people[0];
   const owner = members.find((m) => m.id === deal.ownerId);
   const newProject = `/projects/new?dealId=${id}${deal.organizationId ? `&organizationId=${deal.organizationId}` : ""}`;
+  const accepted = acceptedInstead(deal, links.quotes);
+  const renewals = [...links.renewing, ...links.renewed];
   const chance = Math.round(dealWeight(deal) * 100);
 
   const deleted = [
@@ -147,6 +151,21 @@ export default async function DealPage({ params }: Props) {
                 </p>
                 <DealMarks health={health} />
               </div>
+              {accepted ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13.5px] text-ink-2">
+                  <p>
+                    The client accepted {accepted.totals.map((t) => formatMoneyExact(t.pence, t.currency)).join(" and ")} before
+                    VAT.
+                  </p>
+                  {accepted.use ? (
+                    <AcceptedValueButton
+                      dealId={id}
+                      was={{ valuePence: deal.valuePence, currency: deal.currency }}
+                      accepted={accepted.use}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
               <StagePath
                 deal={{
                   id,
@@ -171,18 +190,31 @@ export default async function DealPage({ params }: Props) {
                 <div className="min-w-0 flex-1">
                   <h2 className="text-[15px] font-semibold">Won. Well done.</h2>
                   <p className="text-[13.5px] text-ink-2">
-                    {links.projects.length > 0 && links.contracts.length > 0
-                      ? "The project and the contract are both set up."
-                      : "Here is what usually comes next."}
+                    {links.renewing.length > 0
+                      ? `Renew ${links.renewing.length === 1 ? "the contract" : "the contracts"} to start the new term.`
+                      : links.renewed.length > 0
+                        ? "The contract has been renewed."
+                        : links.projects.length > 0 && links.contracts.length > 0
+                          ? "The project and the contract are both set up."
+                          : "Here is what usually comes next."}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  {links.renewing.map((c, i) => (
+                    <Link
+                      key={c.id}
+                      href={`/renewals/${c.id}?renew=1`}
+                      className={`btn max-w-full ${i === 0 ? "btn-primary" : ""}`}
+                    >
+                      <span className="truncate">Renew {c.name}</span>
+                    </Link>
+                  ))}
                   {links.projects.length === 0 ? (
-                    <Link href={newProject} className="btn btn-primary">
+                    <Link href={newProject} className={`btn ${renewals.length === 0 ? "btn-primary" : ""}`}>
                       Start a project
                     </Link>
                   ) : null}
-                  {links.contracts.length === 0 ? (
+                  {links.contracts.length + renewals.length === 0 ? (
                     <Link href={`/renewals/new?dealId=${id}`} className="btn">
                       Track a contract
                     </Link>
@@ -350,7 +382,7 @@ export default async function DealPage({ params }: Props) {
               )}
             </Section>
 
-            {links.projects.length + links.contracts.length + links.renewing.length > 0 ? (
+            {links.projects.length + links.contracts.length + renewals.length > 0 ? (
               <Section title="What came of it">
                 <ul className="space-y-2 text-[13.5px]">
                   {links.projects.map((p) => (
@@ -369,6 +401,14 @@ export default async function DealPage({ params }: Props) {
                       <span className="shrink-0 text-ink-3">
                         {c.dealId === id ? CONTRACT_STATUS[c.status].label : `This deal renews it from ${formatDay(c.endDate)}`}
                       </span>
+                    </li>
+                  ))}
+                  {links.renewed.map((c) => (
+                    <li key={c.id} className="flex items-center justify-between gap-3">
+                      <Link href={`/renewals/${c.id}`} className="link min-w-0 truncate">
+                        {c.name}
+                      </Link>
+                      <span className="shrink-0 text-ink-3">Renewed by this deal</span>
                     </li>
                   ))}
                 </ul>

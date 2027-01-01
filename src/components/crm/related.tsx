@@ -4,7 +4,9 @@ import Link from "next/link";
 import { Section } from "@/components/kit/page";
 import { Pill, type Tone } from "@/components/kit/pill";
 import type { getContracts, getDeals, getProjects, getQuotes } from "@/lib/crm/contacts-related";
+import { businessDateString } from "@/lib/dates/business";
 import { formatDateShort, formatMoney } from "@/lib/format";
+import { endWord } from "@/lib/renewals/rules";
 
 /** A database word as people read it: "not_started" as "Not started". */
 const words = (value: string) => `${value[0].toUpperCase()}${value.slice(1)}`.replaceAll("_", " ");
@@ -99,9 +101,9 @@ export function RelatedContracts({ contracts }: { contracts: Rows<typeof getCont
       total={contracts[0]?.total ?? 0}
       rows={contracts.map((c) => ({
         id: c.id,
-        href: `/renewals/${c.id}/edit`,
+        href: `/renewals/${c.id}`,
         title: c.name,
-        detail: `${c.status === "active" ? "Renews" : "Ended"} ${formatDateShort(c.endDate)}`,
+        detail: `${endWord(c, businessDateString())} ${formatDateShort(c.endDate)}`,
         status: c.status,
         value: c.valuePence === null ? null : `${formatMoney(c.valuePence, c.currency)} ${c.billingPeriod.replace("_", " ")}`,
       }))}
