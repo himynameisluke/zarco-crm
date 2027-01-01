@@ -17,6 +17,7 @@ import {
   header,
   isAutoReply,
   isNewsletter,
+  isTemporaryFailure,
   looksLikeBounce,
   repliesTo,
   type Envelope,
@@ -247,11 +248,13 @@ async function recordBounce(mailbox: Mailbox, graph: GraphClient, e: Envelope, u
   });
   // One bad address in Cc must not mark the person we wrote to as unreachable.
   if (!send || (failed && failed !== send.toEmail)) return;
+  const reason = failureReason(notice);
   await recordEmailEvent(send, {
     type: "bounced",
     externalId: `bounce:${e.internetMessageId ?? e.id}`,
     occurredAt: e.sentAt,
-    detail: failureReason(notice),
+    detail: reason,
+    isTemporary: isTemporaryFailure(reason),
   });
 }
 

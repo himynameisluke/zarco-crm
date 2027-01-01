@@ -24,6 +24,8 @@ type ConfirmButtonProps = {
   /** The verb on the button that does it: "Delete company". */
   confirmLabel: string;
   tone?: "danger" | "primary";
+  /** Holds back the button that does it, while the dialog is still finding out what would happen. */
+  confirmDisabled?: boolean;
   successMessage?: string;
   /** The button that opens the dialog. */
   className?: string;
@@ -38,6 +40,7 @@ export function ConfirmButton({
   description,
   confirmLabel,
   tone = "danger",
+  confirmDisabled = false,
   successMessage,
   className = "btn",
   ariaLabel,
@@ -83,7 +86,7 @@ export function ConfirmButton({
             <button
               type="button"
               className={cn("btn", tone === "danger" ? "btn-danger" : "btn-primary")}
-              disabled={pending}
+              disabled={pending || confirmDisabled}
               onClick={run}
             >
               {pending ? <Loader2 size={15} className="animate-spin" aria-hidden /> : null}

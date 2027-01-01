@@ -1,64 +1,57 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { and, desc, eq } from "drizzle-orm";
-import { Users } from "lucide-react";
 
-import { db } from "@/lib/db";
-import { contacts, organizations } from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
-import { Topbar } from "@/components/nav/topbar";
 import { ContactForm } from "@/components/contacts/contact-form";
+import { Page } from "@/components/kit/page";
+import { Topbar } from "@/components/nav/topbar";
+import { requireUser } from "@/lib/auth";
+import { contactTags, getContact } from "@/lib/crm/contacts-queries";
+import { getCustomFields } from "@/lib/crm/custom-fields";
+import { contactName } from "@/lib/crm/names";
+import { formVersion } from "@/lib/forms";
+import { idParam } from "@/lib/ids";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
+
 import { updateContact } from "../../actions";
 
-export default async function EditContactPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export const metadata: Metadata = { title: "Edit contact" };
+
+export default async function EditContactPage({ params }: { params: Promise<{ id: string }> }) {
   await requireUser();
   const workspace = await requireCurrentWorkspace();
-  const { id } = await params;
-
-  const [[contact], orgOptions] = await Promise.all([
-    db
-      .select()
-      .from(contacts)
-      .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspace.id)))
-      .limit(1),
-    db
-      .select({ id: organizations.id, name: organizations.name })
-      .from(organizations)
-      .where(eq(organizations.workspaceId, workspace.id))
-      .orderBy(desc(organizations.updatedAt))
-      .limit(200),
+  const id = idParam((await params).id);
+  const [contact, owners, fields, tags] = await Promise.all([
+    getContact(workspace.id, id),
+    getWorkspaceMembers(workspace.id),
+    getCustomFields(workspace.id, "contact"),
+    contactTags(workspace.id),
   ]);
-
-  if (!contact) {
-    notFound();
-  }
-
-  const fullName = [contact.firstName, contact.lastName].filter(Boolean).join(" ") || "contact";
+  if (!contact) notFound();
 
   return (
     <>
       <Topbar
         crumbs={[
-          { icon: Users, label: "Contacts" },
-          { label: fullName, href: `/contacts/${id}` },
+          { label: "Contacts", href: "/contacts" },
+          { label: contactName(contact), href: `/contacts/${id}` },
           { label: "Edit" },
         ]}
       />
-      <main className="screen flex-1 overflow-auto" style={{ minWidth: 0 }}>
-        <div className="mx-auto max-w-3xl p-4 lg:p-8">
-          <ContactForm
-            action={updateContact.bind(null, id)}
-            defaultValues={contact}
-            organizationOptions={orgOptions}
-            submitLabel="Save changes"
-            cancelHref={`/contacts/${id}`}
-          />
-        </div>
-      </main>
+      <Page width="narrow">
+        <ContactForm
+          action={updateContact.bind(null, id)}
+          values={{
+            ...contact,
+            version: formVersion(contact.updatedAt),
+            company: contact.organizationId ? { id: contact.organizationId, label: contact.company ?? "" } : null,
+          }}
+          owners={owners}
+          fields={fields}
+          tags={tags}
+          cancelHref={`/contacts/${id}`}
+        />
+      </Page>
     </>
   );
 }

@@ -1,311 +1,388 @@
+import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
-import { and, desc, eq } from "drizzle-orm";
-import {
-  Briefcase,
-  Building2,
-  Globe,
-  Pencil,
-  Users as UsersIcon,
-  Activity as ActivityIcon,
-} from "lucide-react";
+import { notFound, redirect } from "next/navigation";
+import { Globe, Mail, Merge, Pencil, Phone, Plus, Trash2, Users } from "lucide-react";
 
-import { db } from "@/lib/db";
-import {
-  activities,
-  authUsers,
-  contacts,
-  deals,
-  organizations,
-} from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
-import { displayNameFromEmail } from "@/lib/workspace/members";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Separator } from "@/components/ui/separator";
-import { Badge } from "@/components/ui/badge";
-import { Topbar } from "@/components/nav/topbar";
-import { PageHeader } from "@/components/page-header";
+import { CustomFieldFacts } from "@/components/crm/custom-fields";
+import { DeleteButton } from "@/components/crm/delete-button";
+import { InlineSelect } from "@/components/crm/inline-select";
+import { InlineTags } from "@/components/crm/inline-tags";
+import { RecordTasks } from "@/components/crm/record-tasks";
+import { RelatedContracts, RelatedDeals, RelatedProjects, RelatedQuotes } from "@/components/crm/related";
+import { StepLinks } from "@/components/crm/step-links";
+import { RecordEmails } from "@/components/email/record-emails";
 import { EmptyState } from "@/components/empty-state";
-import { DeleteOrganizationButton } from "@/components/organizations/delete-organization-button";
-import { ActivityComposer } from "@/components/timeline/composer";
+import { OrganizationInsights } from "@/components/enrichment/organization-insights";
+import { CompanyLogo, PersonAvatar } from "@/components/kit/avatar";
+import { Facts } from "@/components/kit/facts";
+import { Page, Section } from "@/components/kit/page";
+import { Pill } from "@/components/kit/pill";
+import { StatStrip } from "@/components/kit/stat-strip";
+import { OrganizationLicencePanel } from "@/components/licensing/organization-licence-panel";
+import { Topbar } from "@/components/nav/topbar";
+import { RecordTimeline } from "@/components/timeline/record-timeline";
+import { requireUser } from "@/lib/auth";
+import {
+  getCompanyCounts,
+  getContracts,
+  getDeals,
+  getPeople,
+  getProjects,
+  getQuotes,
+  getSubsidiaries,
+} from "@/lib/crm/contacts-related";
+import { getCustomFields } from "@/lib/crm/custom-fields";
+import { customText, customValues } from "@/lib/crm/custom-fields-values";
+import { mergedInto } from "@/lib/crm/merge-run";
+import { contactName } from "@/lib/crm/names";
+import { formatTotals } from "@/lib/crm/organizations-figures";
+import { companyTags, getCompany, getCompanyFigures } from "@/lib/crm/organizations-queries";
+import { counted, type SearchParams } from "@/lib/crm/views";
+import { COMPANY_KINDS, LEAD_SOURCES, LIFECYCLE_STAGES, term } from "@/lib/crm/vocabulary";
+import { formatAgo, formatDateShort, formatMoney } from "@/lib/format";
+import { idParam, oneParam } from "@/lib/ids";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
 
-function contactName(c: { firstName: string | null; lastName: string | null }) {
-  return [c.firstName, c.lastName].filter(Boolean).join(" ") || "Unnamed";
+type PageProps = { params: Promise<{ id: string }>; searchParams: Promise<SearchParams> };
+type Company = NonNullable<Awaited<ReturnType<typeof getCompany>>>;
+
+export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+  const workspace = await requireCurrentWorkspace();
+  const company = await getCompany(workspace.id, idParam((await params).id));
+  return { title: company?.name ?? "Company" };
 }
 
-function formatMoney(pence: number | null, currency: string) {
-  if (pence == null) return "—";
-  return new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(
-    pence / 100,
-  );
-}
-
-function DetailRow({
-  icon: Icon,
-  label,
-  value,
-  href,
-}: {
-  icon: typeof Globe;
-  label: string;
-  value: string | number | null;
-  href?: string;
-}) {
-  if (value == null || value === "") return null;
-  return (
-    <div className="flex items-start gap-3 text-sm">
-      <Icon className="mt-0.5 h-4 w-4 text-muted-foreground" />
-      <div className="flex-1 space-y-0.5">
-        <p className="text-xs text-muted-foreground">{label}</p>
-        {href ? (
-          <a href={href} target="_blank" rel="noreferrer" className="text-foreground hover:underline">
-            {value}
-          </a>
-        ) : (
-          <p className="text-foreground">{value}</p>
-        )}
-      </div>
-    </div>
-  );
-}
-
-export default async function OrganizationDetailPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function CompanyPage({ params, searchParams }: PageProps) {
   await requireUser();
   const workspace = await requireCurrentWorkspace();
-  const { id } = await params;
-
-  const [org] = await db
-    .select({
-      id: organizations.id,
-      name: organizations.name,
-      domain: organizations.domain,
-      website: organizations.website,
-      industry: organizations.industry,
-      employeeCount: organizations.employeeCount,
-      notes: organizations.notes,
-      ownerEmail: authUsers.email,
-    })
-    .from(organizations)
-    .leftJoin(authUsers, eq(organizations.ownerId, authUsers.id))
-    .where(
-      and(
-        eq(organizations.id, id),
-        eq(organizations.workspaceId, workspace.id),
-      ),
-    )
-    .limit(1);
-
-  if (!org) {
+  const id = idParam((await params).id);
+  const company = await getCompany(workspace.id, id);
+  if (!company) {
+    const winner = await mergedInto(workspace.id, "organization", id);
+    if (winner) redirect(`/organizations/${winner}`);
     notFound();
   }
 
-  const [orgContacts, orgDeals, timeline] = await Promise.all([
-    db
-      .select()
-      .from(contacts)
-      .where(
-        and(
-          eq(contacts.workspaceId, workspace.id),
-          eq(contacts.organizationId, id),
-        ),
-      )
-      .orderBy(desc(contacts.updatedAt))
-      .limit(50),
-    db
-      .select()
-      .from(deals)
-      .where(
-        and(
-          eq(deals.workspaceId, workspace.id),
-          eq(deals.organizationId, id),
-        ),
-      )
-      .orderBy(desc(deals.updatedAt))
-      .limit(50),
-    db
-      .select()
-      .from(activities)
-      .where(
-        and(
-          eq(activities.workspaceId, workspace.id),
-          eq(activities.subjectType, "organization"),
-          eq(activities.subjectId, id),
-        ),
-      )
-      .orderBy(desc(activities.occurredAt))
-      .limit(20),
+  const [figures, counts, members, tags, subsidiaries] = await Promise.all([
+    getCompanyFigures(workspace.id, id),
+    getCompanyCounts(workspace.id, id),
+    getWorkspaceMembers(workspace.id),
+    companyTags(workspace.id),
+    getSubsidiaries(workspace.id, id),
   ]);
+  const base = `/organizations/${id}`;
+  const all = [
+    { id: "overview", label: "Overview", href: base },
+    { id: "people", label: "People", href: `${base}?tab=people`, count: figures.people },
+    { id: "deals", label: "Deals and quotes", href: `${base}?tab=deals`, count: counts.deals },
+    { id: "email", label: "Email", href: `${base}?tab=email` },
+    { id: "money", label: "Licences and money", href: `${base}?tab=money`, hidden: counts.money === 0 && company.kind === "prospect" },
+    { id: "projects", label: "Projects", href: `${base}?tab=projects`, count: counts.projects, hidden: counts.projects === 0 },
+  ];
+  const wanted = oneParam((await searchParams).tab);
+  const tab = all.some((t) => t.id === wanted) ? wanted! : "overview";
+  const tabs = all.filter((t) => !t.hidden || t.id === tab).map((t) => ({ ...t, active: t.id === tab }));
 
   return (
     <>
       <Topbar
-        crumbs={[
-          { icon: Building2, label: "Organizations" },
-          { label: org.name },
-        ]}
+        crumbs={[{ label: "Companies", href: "/organizations" }, { label: company.name }]}
+        tabs={tabs}
         actions={
           <>
-            <Button variant="outline" size="sm" asChild>
-              <Link href={`/organizations/${org.id}/edit`}>
-                <Pencil className="h-4 w-4" />
-                Edit
-              </Link>
-            </Button>
-            <DeleteOrganizationButton organizationId={org.id} organizationName={org.name} />
+            <StepLinks entity="organizations" id={id} />
+            <Link href={`${base}/edit`} className="btn">
+              <Pencil size={14} aria-hidden /> Edit
+            </Link>
+            <Link href={`/organizations/merge?keep=${id}`} className="btn">
+              <Merge size={14} aria-hidden /> <span className="max-sm:sr-only">Merge</span>
+            </Link>
+            <DeleteButton entity="organizations" ids={[id]} name={company.name} leave>
+              <Trash2 size={14} aria-hidden /> <span className="max-sm:sr-only">Delete</span>
+            </DeleteButton>
           </>
         }
       />
-      <main className="screen flex-1 overflow-auto" style={{ minWidth: 0 }}>
-        <PageHeader
-          title={org.name}
-          description={org.industry ?? undefined}
+      <Page className="grid grid-cols-[minmax(0,1fr)] content-start gap-4">
+        <section className="card flex flex-wrap items-center gap-x-5 gap-y-4 p-4 sm:p-5" aria-label="At a glance">
+          <CompanyLogo name={company.name} logoUrl={company.logoUrl} size={56} />
+          <div className="min-w-0 flex-[1_1_16rem]">
+            <p className="text-[19px] leading-6 font-semibold [overflow-wrap:anywhere]">{company.name}</p>
+            <p className="flex flex-wrap gap-x-4 text-[13.5px] text-ink-3">
+              {company.industry ? <span>{company.industry}</span> : null}
+              {company.website || company.domain ? (
+                <a
+                  href={company.website ?? `https://${company.domain}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="link inline-flex items-center gap-1"
+                >
+                  <Globe size={13} aria-hidden /> {company.domain ?? company.website}
+                </a>
+              ) : null}
+              {company.phone ? (
+                <a href={`tel:${company.phone}`} className="link inline-flex items-center gap-1">
+                  <Phone size={13} aria-hidden /> {company.phone}
+                </a>
+              ) : null}
+            </p>
+            {company.parentId ? (
+              <p className="text-[13px] text-ink-3">
+                Part of{" "}
+                <Link href={`/organizations/${company.parentId}`} className="link">
+                  {company.parentName}
+                </Link>
+              </p>
+            ) : null}
+            {subsidiaries.length > 0 ? (
+              <p className="text-[13px] text-ink-3">
+                Includes{" "}
+                {subsidiaries.map((s, i) => (
+                  <span key={s.id}>
+                    {i > 0 ? ", " : ""}
+                    <Link href={`/organizations/${s.id}`} className="link">
+                      {s.name}
+                    </Link>
+                  </span>
+                ))}
+                {subsidiaries[0].total > subsidiaries.length ? (
+                  <>
+                    {" "}
+                    and{" "}
+                    <Link href={`/organizations?parent=${id}`} className="link">
+                      {subsidiaries[0].total - subsidiaries.length} more
+                    </Link>
+                  </>
+                ) : null}
+              </p>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link href={`/deals/new?organizationId=${id}`} className="btn btn-primary">
+              <Plus size={15} aria-hidden /> New deal
+            </Link>
+            <Link href={`/contacts/new?organizationId=${id}`} className="btn">
+              <Plus size={15} aria-hidden /> Add contact
+            </Link>
+            <a href={tab === "overview" ? "#tasks" : `${base}#tasks`} className="btn">
+              <Plus size={15} aria-hidden /> New task
+            </a>
+          </div>
+        </section>
+
+        <StatStrip
+          stats={[
+            {
+              label: "Open pipeline",
+              value: formatTotals(figures.openValue) ?? "£0",
+              hint: figures.openDeals ? counted(figures.openDeals, "open deal") : "No open deals",
+              href: `${base}?tab=deals`,
+            },
+            {
+              label: "Won so far",
+              value: formatTotals(figures.wonValue) ?? "£0",
+              hint: figures.wonDeals ? counted(figures.wonDeals, "deal") : "Nothing yet",
+            },
+            { label: "People", value: figures.people, href: `${base}?tab=people` },
+            {
+              label: "Last contacted",
+              value: (
+                <span className="inline-block first-letter:uppercase">
+                  {figures.lastContactedAt ? formatAgo(figures.lastContactedAt) : "Never"}
+                </span>
+              ),
+              hint: "The company or anyone in it",
+            },
+          ]}
         />
 
-      <div className="grid gap-6 p-4 lg:grid-cols-3 lg:p-8">
-        <Card className="lg:col-span-1">
-          <CardHeader>
-            <CardTitle>Details</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <DetailRow icon={Globe} label="Domain" value={org.domain} />
-            <DetailRow
-              icon={Globe}
-              label="Website"
-              value={org.website}
-              href={org.website ?? undefined}
-            />
-            <DetailRow icon={Building2} label="Industry" value={org.industry} />
-            <DetailRow icon={UsersIcon} label="Employees" value={org.employeeCount} />
-            <DetailRow
-              icon={Briefcase}
-              label="Owner"
-              value={displayNameFromEmail(org.ownerEmail)}
-            />
-
-            {org.notes ? (
-              <>
-                <Separator />
-                <div className="space-y-1">
-                  <p className="text-xs text-muted-foreground">Notes</p>
-                  <p className="whitespace-pre-wrap text-sm">{org.notes}</p>
-                </div>
-              </>
-            ) : null}
-          </CardContent>
-        </Card>
-
-        <div className="space-y-6 lg:col-span-2">
-          <ActivityComposer subject={{ type: "organization", id: org.id }} />
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
-              <CardTitle>Contacts ({orgContacts.length})</CardTitle>
-              <Button asChild variant="ghost" size="sm">
-                <Link href={`/contacts/new?organizationId=${org.id}`}>Add contact</Link>
-              </Button>
-            </CardHeader>
-            <CardContent>
-              {orgContacts.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No contacts linked yet.</p>
-              ) : (
-                <ul className="space-y-2">
-                  {orgContacts.map((c) => (
-                    <li key={c.id}>
-                      <Link
-                        href={`/contacts/${c.id}`}
-                        className="flex items-baseline justify-between rounded-md px-2 py-1.5 hover:bg-muted"
-                      >
-                        <span className="text-sm font-medium">{contactName(c)}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {c.title ?? c.email ?? ""}
-                        </span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between">
-              <CardTitle>Deals ({orgDeals.length})</CardTitle>
-              <Button asChild variant="ghost" size="sm">
-                <Link href={`/deals/new?organizationId=${org.id}`}>Add deal</Link>
-              </Button>
-            </CardHeader>
-            <CardContent>
-              {orgDeals.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No deals linked yet.</p>
-              ) : (
-                <ul className="space-y-2">
-                  {orgDeals.map((d) => (
-                    <li key={d.id}>
-                      <Link
-                        href={`/deals/${d.id}`}
-                        className="flex items-center justify-between rounded-md px-2 py-1.5 hover:bg-muted"
-                      >
-                        <span className="flex items-center gap-2 text-sm font-medium">
-                          <Briefcase className="h-3.5 w-3.5 text-muted-foreground" />
-                          {d.name}
-                          <Badge variant="secondary" className="text-xs">
-                            {d.stage}
-                          </Badge>
-                        </span>
-                        <span className="text-xs text-muted-foreground">
-                          {formatMoney(d.valuePence, d.currency)}
-                        </span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Activity</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {timeline.length === 0 ? (
+        {tab === "overview" ? <Overview workspaceId={workspace.id} company={company} members={members} tags={tags} /> : null}
+        {tab === "people" ? <People workspaceId={workspace.id} company={company} /> : null}
+        {tab === "deals" ? <Deals workspaceId={workspace.id} id={id} /> : null}
+        {tab === "email" ? (
+          <>
+            {counts.emails === 0 ? (
+              <div className="card">
                 <EmptyState
-                  icon={ActivityIcon}
-                  title="No activity yet"
-                  description="Notes, calls, and meetings logged against this organization will appear here."
+                  icon={Mail}
+                  title="No email yet"
+                  description={
+                    figures.people
+                      ? "Email to and from the people here shows up by itself."
+                      : "Add the people you deal with here, and email with them shows up by itself."
+                  }
                 />
-              ) : (
-                <ol className="space-y-4">
-                  {timeline.map((event) => (
-                    <li key={event.id} className="rounded-md border p-3">
-                      <p className="text-sm font-medium">{event.subject ?? event.type}</p>
-                      {event.body ? (
-                        <p className="mt-1 text-sm text-muted-foreground line-clamp-3">
-                          {event.body}
-                        </p>
-                      ) : null}
-                      <p className="mt-2 text-xs text-muted-foreground">
-                        {event.type} · {event.occurredAt.toLocaleString("en-GB")}
-                      </p>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </CardContent>
-          </Card>
+              </div>
+            ) : null}
+            <RecordEmails workspaceId={workspace.id} subject={{ type: "organization", id }} />
+          </>
+        ) : null}
+        {tab === "money" ? (
+          <>
+            {counts.money === 0 ? (
+              <p className="text-[13.5px] text-ink-3">No licences, contracts or invoices for this company yet.</p>
+            ) : null}
+            <OrganizationLicencePanel workspaceId={workspace.id} organizationId={id} />
+            <RelatedContracts contracts={await getContracts(workspace.id, id)} />
+          </>
+        ) : null}
+        {tab === "projects" ? <RelatedProjects projects={await getProjects(workspace.id, id)} /> : null}
+      </Page>
+    </>
+  );
+}
+
+async function Overview({
+  workspaceId,
+  company,
+  members,
+  tags,
+}: {
+  workspaceId: string;
+  company: Company;
+  members: Array<{ id: string; name: string }>;
+  tags: string[];
+}) {
+  const subject = { type: "organization", id: company.id } as const;
+  const fields = await getCustomFields(workspaceId, "organization");
+  const custom = customValues(company.custom);
+  const address = [company.addressLine, company.city, company.postcode, company.country].filter(Boolean).join(", ");
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+        <Section title="Details">
+          <div className="mb-4 grid grid-cols-2 gap-3">
+            <InlineSelect entity="organizations" id={company.id} field="stage" label="Kind" value={company.kind} options={[...COMPANY_KINDS]} />
+            <InlineSelect
+              entity="organizations" id={company.id} field="owner" label="Owner" value={company.ownerId}
+              options={members.map((m) => ({ value: m.id, label: m.name }))}
+            />
+            <div className="col-span-2">
+              <InlineTags entity="organizations" id={company.id} tags={company.tags} suggestions={tags} />
+            </div>
+          </div>
+          <Facts
+            items={[
+              { label: "What they do", value: company.description },
+              { label: "Employees", value: company.employeeCount?.toLocaleString("en-GB") },
+              { label: "Revenue", value: company.annualRevenuePence === null ? null : formatMoney(company.annualRevenuePence) },
+              { label: "Address", value: address },
+              { label: "Number", value: company.companyNumber },
+              company.linkedinUrl !== null && {
+                label: "LinkedIn",
+                value: (
+                  <a href={company.linkedinUrl} target="_blank" rel="noopener noreferrer" className="link">
+                    {company.linkedinUrl.replace(/^https?:\/\/(www\.)?/, "")}
+                  </a>
+                ),
+              },
+              { label: "Source", value: company.leadSource && term(LEAD_SOURCES, company.leadSource).label },
+              { label: "Added", value: formatDateShort(company.createdAt) },
+            ]}
+          />
+          {fields.some((f) => customText(f, custom[f.key]) !== null) ? (
+            <div className="mt-4 border-t border-line-soft pt-4">
+              <CustomFieldFacts fields={fields} values={company.custom} />
+            </div>
+          ) : null}
+        </Section>
+        {company.notes ? (
+          <Section title="Notes">
+            <p className="text-[13.5px] [overflow-wrap:anywhere] whitespace-pre-wrap">{company.notes}</p>
+          </Section>
+        ) : null}
+        <div id="tasks" className="scroll-mt-4">
+          <RecordTasks workspaceId={workspaceId} subject={subject} />
         </div>
+        <OrganizationInsights workspaceId={workspaceId} organizationId={company.id} />
       </div>
-      </main>
+      <RecordTimeline workspaceId={workspaceId} subject={subject} />
+    </div>
+  );
+}
+
+async function People({ workspaceId, company }: { workspaceId: string; company: Company }) {
+  const people = await getPeople(workspaceId, company.id);
+  if (people.length === 0) {
+    return (
+      <div className="card">
+        <EmptyState
+          icon={Users}
+          title="Nobody here yet"
+          description={`Add the people you deal with at ${company.name}.`}
+          action={
+            <Link className="btn" href={`/contacts/new?organizationId=${company.id}`}>
+              Add contact
+            </Link>
+          }
+        />
+      </div>
+    );
+  }
+  return (
+    <Section
+      title="People"
+      flush
+      action={
+        <Link className="btn btn-sm" href={`/contacts?company=${company.id}`}>
+          {people[0].total > people.length ? `See all ${people[0].total}` : "Open as a list"}
+        </Link>
+      }
+    >
+      <ul className="divide-y divide-line-soft">
+        {people.map((p) => {
+          const name = contactName(p);
+          const stage = term(LIFECYCLE_STAGES, p.stage);
+          return (
+            <li key={p.id} className="relative flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2.5 hover:bg-canvas">
+              <PersonAvatar name={name} size={32} />
+              <div className="min-w-0 flex-[1_1_10rem]">
+                <Link href={`/contacts/${p.id}`} className="block truncate text-[13.5px] font-semibold after:absolute after:inset-0">
+                  {name}
+                </Link>
+                <p className="truncate text-[12.5px] text-ink-3">{p.title}</p>
+              </div>
+              <div className="relative grid min-w-0 flex-[1_1_12rem] justify-items-start text-[13px]">
+                {p.email ? (
+                  <a href={`mailto:${p.email}`} className="link max-w-full truncate">
+                    {p.email}
+                  </a>
+                ) : null}
+                {p.phone ? (
+                  <a href={`tel:${p.phone}`} className="text-ink-3 hover:underline">
+                    {p.phone}
+                  </a>
+                ) : null}
+              </div>
+              <p className="flex-[0_1_9rem] text-[13px] text-ink-3">
+                {p.lastContactedAt ? `Contacted ${formatAgo(p.lastContactedAt)}` : "Never contacted"}
+              </p>
+              <Pill tone={stage.tone}>{stage.label}</Pill>
+            </li>
+          );
+        })}
+      </ul>
+    </Section>
+  );
+}
+
+async function Deals({ workspaceId, id }: { workspaceId: string; id: string }) {
+  const [deals, quotes] = await Promise.all([
+    getDeals(workspaceId, { organizationId: id }),
+    getQuotes(workspaceId, { organizationId: id }),
+  ]);
+  return (
+    <>
+      <RelatedDeals
+        deals={deals}
+        action={
+          <Link className="btn btn-sm" href={`/deals/new?organizationId=${id}`}>
+            New deal
+          </Link>
+        }
+      />
+      <RelatedQuotes quotes={quotes} />
     </>
   );
 }

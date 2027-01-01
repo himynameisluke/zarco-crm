@@ -1,0 +1,172 @@
+import "server-only";
+import { sql, type SQL } from "drizzle-orm";
+
+import { db } from "@/lib/db";
+
+import { describe, RECORD_KINDS, type RecordKind, type RecordRef, type RecordRow, type SearchHit } from "./records";
+import type { Suggestions } from "./suggestions";
+import type { SearchTerms } from "./text";
+
+// One statement searches every kind of record, so that the palette makes one
+// trip to the database for each pause in typing.
+
+/** The columns every kind gives, plus the words to match on and when it last mattered. */
+type Source = {
+  select: SQL;
+  phone?: SQL;
+  /** Where in the title a word is says nothing, so the newest comes first. */
+  newestFirst?: boolean;
+};
+
+const contactName = sql`coalesce(nullif(trim(concat_ws(' ', c.first_name, c.last_name)), ''), c.email)`;
+
+const SOURCES: Record<RecordKind, Source> = {
+  contact: {
+    select: sql`c.id, ${contactName} as title, o.name as company, c.title as extra, null as code, null::bigint as pence,
+      null as currency, null::timestamptz as day, null as about_type, null::uuid as about_id, c.updated_at as at,
+      concat_ws(' ', c.first_name, c.last_name, c.email, o.name, c.title) as words
+      from contacts c left join organizations o on o.id = c.organization_id where c.workspace_id = `,
+    phone: sql`c.phone`,
+  },
+  organization: {
+    select: sql`o.id, o.name as title, null as company, coalesce(o.domain, o.industry) as extra, null as code, null::bigint as pence,
+      null as currency, null::timestamptz as day, null as about_type, null::uuid as about_id, o.updated_at as at,
+      concat_ws(' ', o.name, o.domain, o.company_number, o.city, o.postcode) as words
+      from organizations o where o.workspace_id = `,
+    phone: sql`o.phone`,
+  },
+  deal: {
+    select: sql`d.id, d.name as title, o.name as company, null as extra, d.stage::text as code, d.value_pence as pence,
+      d.currency, null::timestamptz as day, null as about_type, null::uuid as about_id, d.updated_at as at,
+      concat_ws(' ', d.name, o.name) as words
+      from deals d left join organizations o on o.id = d.organization_id where d.workspace_id = `,
+  },
+  quote: {
+    select: sql`q.id, q.quote_number as title, o.name as company, null as extra, q.status::text as code, q.total_pence as pence,
+      q.currency, null::timestamptz as day, null as about_type, null::uuid as about_id, q.updated_at as at,
+      concat_ws(' ', q.quote_number, o.name, d.name, q.recipient_name) as words
+      from quotes q join organizations o on o.id = q.organization_id join deals d on d.id = q.deal_id where q.workspace_id = `,
+  },
+  project: {
+    select: sql`p.id, p.name as title, o.name as company, null as extra, p.status::text as code, null::bigint as pence,
+      null as currency, null::timestamptz as day, null as about_type, null::uuid as about_id, p.updated_at as at,
+      concat_ws(' ', p.name, o.name) as words
+      from projects p left join organizations o on o.id = p.organization_id where p.workspace_id = `,
+  },
+  thread: {
+    newestFirst: true,
+    select: sql`t.id, t.subject as title, o.name as company, ${contactName} as extra, null as code, null::bigint as pence,
+      null as currency, t.last_message_at as day, null as about_type, null::uuid as about_id, t.last_message_at as at,
+      concat_ws(' ', t.subject, c.first_name, c.last_name, c.email, o.name) as words
+      from email_threads t left join contacts c on c.id = t.contact_id left join organizations o on o.id = t.organization_id
+      where t.workspace_id = `,
+  },
+  licence: {
+    select: sql`l.id, l.name as title, o.name as company, null as extra, l.status as code, null::bigint as pence,
+      null as currency, null::timestamptz as day, null as about_type, null::uuid as about_id, l.created_at as at,
+      concat_ws(' ', l.name, l.slug, l.billing_email, o.name) as words
+      from licence_accounts l left join organizations o on o.id = l.organization_id where l.workspace_id = `,
+  },
+  invoice: {
+    select: sql`i.id, i.number as title, i.customer_name as company, null as extra, i.status as code, i.total_pence as pence,
+      i.currency, null::timestamptz as day, null as about_type, null::uuid as about_id, i.issue_date::timestamptz as at,
+      concat_ws(' ', i.number, i.customer_name, i.po_number) as words
+      from invoices i where i.workspace_id = `,
+  },
+  task: {
+    select: sql`k.id, k.title, null as company, null as extra, k.status::text as code, null::bigint as pence,
+      null as currency, k.due_at as day, k.subject_type::text as about_type, k.subject_id as about_id, k.updated_at as at,
+      k.title as words
+      from tasks k where k.workspace_id = `,
+  },
+};
+
+/**
+ * The matches of one kind, each with a rank: 0 the very thing, 1 starts with
+ * what was typed, 2 a later word starts with it, 3 it is somewhere in the
+ * name, 4 the name has every word of it, 5 only something else about it does.
+ */
+function matches(kind: RecordKind, workspaceId: string, { phrase, words, phone }: SearchTerms): SQL {
+  const { select, phone: phoneColumn, newestFirst } = SOURCES[kind];
+  const has = (column: SQL, pattern: string) => sql`${column} ~* ${pattern}`;
+  const hasAll = (column: SQL) => sql.join(words.map((w) => has(column, w)), sql` and `);
+  const title = sql`s.title`;
+  const byPhone = phone && phoneColumn ? sql`strpos(regexp_replace(${phoneColumn}, '\\D', '', 'g'), ${phone}) > 0` : sql`false`;
+  const rank = newestFirst
+    ? sql`case when ${hasAll(title)} then 2 else 5 end`
+    : sql`case
+        when ${has(title, `^\\W*${phrase}\\W*$`)} then 0
+        when ${has(title, `^\\W*${phrase}`)} then 1
+        when ${has(title, `\\m${phrase}`)} then 2
+        when ${has(title, phrase)} then 3
+        when ${hasAll(title)} then 4
+        else 5 end`;
+  return sql`
+    select ${kind}::text as kind, s.*, ${rank} as rank
+    from (select ${byPhone} as by_phone, ${select}${workspaceId}) s
+    where s.by_phone or (${hasAll(sql`s.words`)})`;
+}
+
+const unionAll = (parts: SQL[]) => sql.join(parts.map((p) => sql`(${p})`), sql` union all `);
+
+type Ranked = RecordRow & { rank: number; total: number };
+
+/** The best matches of each kind, best first, with how many there are altogether. */
+export async function searchRecords(
+  workspaceId: string,
+  terms: SearchTerms,
+  { kinds = RECORD_KINDS, limit, offset = 0 }: { kinds?: readonly RecordKind[]; limit: number; offset?: number },
+): Promise<Suggestions["groups"]> {
+  const best = kinds.map(
+    (kind) => sql`select *, count(*) over ()::int as total from (${matches(kind, workspaceId, terms)}) hits
+      order by rank, at desc, id limit ${limit} offset ${offset}`,
+  );
+  const rows = (await db.execute(sql`
+    select kind, id, title, company, extra, code, pence, currency, day, about_type, about_id, rank, total
+    from (${unionAll(best)}) found order by rank, at desc, id`)) as unknown as Ranked[];
+
+  return kinds
+    .map((kind) => {
+      const mine = rows.filter((r) => r.kind === kind);
+      return { kind, total: mine[0]?.total ?? 0, rank: mine[0]?.rank ?? 9, hits: mine.map(describe) };
+    })
+    .filter((g) => g.hits.length > 0)
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ kind, total, hits }) => ({ kind, total, hits }));
+}
+
+/** How many records of each kind match. */
+export async function countRecords(workspaceId: string, terms: SearchTerms): Promise<Record<RecordKind, number>> {
+  const rows = (await db.execute(sql`
+    select kind, count(*)::int as total from (${unionAll(RECORD_KINDS.map((k) => matches(k, workspaceId, terms)))}) h
+    group by kind`)) as unknown as Array<{ kind: RecordKind; total: number }>;
+  const counts = Object.fromEntries(RECORD_KINDS.map((k) => [k, 0])) as Record<RecordKind, number>;
+  for (const row of rows) counts[row.kind] = row.total;
+  return counts;
+}
+
+/** These records, in this order. Ones that have been deleted or belong to another workspace are left out. */
+export async function findRecords(workspaceId: string, refs: RecordRef[]): Promise<SearchHit[]> {
+  const kinds = RECORD_KINDS.filter((k) => refs.some((r) => r.kind === k));
+  if (kinds.length === 0) return [];
+  const rows = (await db.execute(
+    unionAll(
+      kinds.map((kind) => {
+        const ids = refs.filter((r) => r.kind === kind).map((r) => sql`${r.id}::uuid`);
+        return sql`select ${kind}::text as kind, s.* from (select ${SOURCES[kind].select}${workspaceId}) s where s.id in (${sql.join(ids, sql`, `)})`;
+      }),
+    ),
+  )) as unknown as RecordRow[];
+  const found = new Map(rows.map((r) => [`${r.kind}:${r.id}`, describe(r)]));
+  return refs.flatMap((r) => found.get(`${r.kind}:${r.id}`) ?? []);
+}
+
+/** What changed last, for somebody who has not opened anything yet. */
+export async function latestRecords(workspaceId: string, limit: number): Promise<SearchHit[]> {
+  const kinds: RecordKind[] = ["contact", "organization", "deal"];
+  const rows = (await db.execute(sql`
+    select * from (${unionAll(
+      kinds.map((kind) => sql`select ${kind}::text as kind, s.* from (select ${SOURCES[kind].select}${workspaceId}) s order by s.at desc limit ${limit}`),
+    )}) latest order by at desc limit ${limit}`)) as unknown as RecordRow[];
+  return rows.map(describe);
+}

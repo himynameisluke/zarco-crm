@@ -6,6 +6,7 @@ import {
   failureReason,
   isAutoReply,
   isNewsletter,
+  isTemporaryFailure,
   looksLikeBounce,
   readEnvelope,
   repliesTo,
@@ -99,6 +100,11 @@ describe("bounces", () => {
     expect(failureReason("Your message couldn’t be delivered. jo wasn’t found at example.org.")).toBe("That address does not exist");
     expect(failureReason("552 5.2.2 mailbox full")).toBe("Their mailbox is full");
     expect(failureReason("554 5.7.1 rejected due to policy")).toBe("Their mail system refused it");
+    expect(failureReason("550 5.4.300 Message expired")).toBe("Their mail server did not answer in time");
     expect(failureReason("Something else")).toBe("It could not be delivered");
+  });
+  it("knows a full mailbox from a wrong address", () => {
+    expect(isTemporaryFailure(failureReason("552 5.2.2 mailbox full"))).toBe(true);
+    expect(isTemporaryFailure(failureReason("550 5.1.10 RecipientNotFound"))).toBe(false);
   });
 });

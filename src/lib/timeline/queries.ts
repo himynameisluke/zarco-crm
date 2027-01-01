@@ -1,10 +1,13 @@
 import "server-only";
-import { and, desc, eq, inArray, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, gte, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { activities, contacts, deals, projects, quotes } from "@/lib/db/schema";
+import { isUuid } from "@/lib/ids";
 import { subjectHref, subjectNames, type SubjectRef, type SubjectType } from "@/lib/crm/subjects";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
+
+import { plainTitle } from "./words";
 
 export type TimelineItem = {
   id: string;
@@ -21,7 +24,15 @@ export type TimelineItem = {
   metadata: Record<string, unknown>;
 };
 
-export type TimelineFilter = { types?: TimelineItem["type"][]; authorId?: string };
+export type TimelineFilter = {
+  types?: TimelineItem["type"][];
+  authorId?: string;
+  source?: TimelineItem["source"];
+  /** From this moment on. */
+  from?: Date;
+  /** Up to this moment, but not at it. */
+  until?: Date;
+};
 
 /**
  * The history of a record together with everything under it. A company shows
@@ -44,18 +55,18 @@ export async function getTimeline(args: {
   if (subject) where.push(await aboutAny(workspaceId, subject));
   if (filter?.types?.length) where.push(inArray(activities.type, filter.types));
   if (filter?.authorId) where.push(eq(activities.createdBy, filter.authorId));
+  if (filter?.source) where.push(eq(activities.source, filter.source));
+  if (filter?.from) where.push(gte(activities.occurredAt, filter.from));
+  if (filter?.until) where.push(lt(activities.occurredAt, filter.until));
   const cursor = parseCursor(args.before);
   if (cursor) {
-    where.push(
-      or(
-        lt(activities.occurredAt, cursor.at),
-        and(eq(activities.occurredAt, cursor.at), sql`${activities.id} < ${cursor.id}`),
-      ),
-    );
+    where.push(sql`(${activities.occurredAt}, ${activities.id}) < (${cursor.at}::timestamptz, ${cursor.id}::uuid)`);
   }
 
   const rows = await db
-    .select()
+    // The time as text, because a Date drops the microseconds and the next
+    // page would then miss whatever happened in the same millisecond.
+    .select({ ...getTableColumns(activities), at: sql<string>`to_char(${activities.occurredAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')` })
     .from(activities)
     .where(and(...where))
     .orderBy(desc(activities.occurredAt), desc(activities.id))
@@ -76,7 +87,7 @@ export async function getTimeline(args: {
         id: r.id,
         type: r.type,
         source: r.source,
-        title: r.subject,
+        title: plainTitle(r.subject),
         body: r.body,
         occurredAt: r.occurredAt,
         author: members.find((m) => m.id === r.createdBy)?.name ?? null,
@@ -85,14 +96,16 @@ export async function getTimeline(args: {
         metadata: (r.metadata ?? {}) as Record<string, unknown>,
       };
     }),
-    nextCursor: rows.length > limit && last ? `${last.occurredAt.toISOString()}_${last.id}` : null,
+    nextCursor: rows.length > limit && last ? `${last.at}_${last.id}` : null,
   };
 }
 
-function parseCursor(cursor: string | null | undefined): { at: Date; id: string } | null {
-  const [iso, id] = cursor?.split("_") ?? [];
-  const at = new Date(iso ?? "");
-  return id && /^[0-9a-f-]{36}$/i.test(id) && !Number.isNaN(at.getTime()) ? { at, id } : null;
+function parseCursor(cursor: string | null | undefined): { at: string; id: string } | null {
+  const [at, id] = cursor?.split("_") ?? [];
+  // There and back again, because a Date reads 30 February as 2 March and Postgres refuses it.
+  const date = new Date(/^[12]\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$/.test(at ?? "") ? at : "");
+  const isTime = !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 19) === at.slice(0, 19);
+  return isTime && isUuid(id) ? { at, id } : null;
 }
 
 /** Activities about this record or anything that belongs to it. */

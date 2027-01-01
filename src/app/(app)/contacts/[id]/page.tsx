@@ -1,294 +1,184 @@
+import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
-import { eq, desc, and } from "drizzle-orm";
-import {
-  Mail,
-  Phone,
-  Briefcase,
-  Building2,
-  Link as LinkIcon,
-  Pencil,
-  Activity as ActivityIcon,
-  SquareKanban,
-  User as UserIcon,
-  Users,
-} from "lucide-react";
+import { notFound, redirect } from "next/navigation";
+import { ExternalLink, Mail, Merge, Pencil, Phone, Plus, Trash2 } from "lucide-react";
 
-import { db } from "@/lib/db";
-import {
-  activities,
-  authUsers,
-  contacts,
-  deals,
-  organizations,
-} from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
-import { displayNameFromEmail } from "@/lib/workspace/members";
-import { formatMoney } from "@/lib/format";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Separator } from "@/components/ui/separator";
+import { CustomFieldFacts } from "@/components/crm/custom-fields";
+import { DeleteButton } from "@/components/crm/delete-button";
+import { InlineSelect } from "@/components/crm/inline-select";
+import { InlineTags } from "@/components/crm/inline-tags";
+import { RecordTasks } from "@/components/crm/record-tasks";
+import { RelatedDeals, RelatedQuotes } from "@/components/crm/related";
+import { ScoreBadge } from "@/components/crm/score-badge";
+import { StepLinks } from "@/components/crm/step-links";
+import { ComposeButton } from "@/components/email/compose-button";
+import { RecordEmails } from "@/components/email/record-emails";
+import { PersonAvatar } from "@/components/kit/avatar";
+import { Facts } from "@/components/kit/facts";
+import { Page, Section } from "@/components/kit/page";
+import { ContactMarketingPanel } from "@/components/marketing/contact-marketing-panel";
 import { Topbar } from "@/components/nav/topbar";
-import { PageHeader } from "@/components/page-header";
-import { EmptyState } from "@/components/empty-state";
-import { DeleteContactButton } from "@/components/contacts/delete-contact-button";
-import { ActivityComposer } from "@/components/timeline/composer";
+import { RecordTimeline } from "@/components/timeline/record-timeline";
+import { requireUser } from "@/lib/auth";
+import { contactTags, getContact } from "@/lib/crm/contacts-queries";
+import { getDeals, getQuotes } from "@/lib/crm/contacts-related";
+import { customText, customValues } from "@/lib/crm/custom-fields-values";
+import { getCustomFields } from "@/lib/crm/custom-fields";
+import { mergedInto } from "@/lib/crm/merge-run";
+import { contactName } from "@/lib/crm/names";
+import { readScores } from "@/lib/crm/score-refresh";
+import { LEAD_SOURCES, LIFECYCLE_STAGES, term } from "@/lib/crm/vocabulary";
+import { formatAgo, formatDateShort } from "@/lib/format";
+import { idParam } from "@/lib/ids";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
 
-function fullName(c: { firstName: string | null; lastName: string | null }) {
-  return [c.firstName, c.lastName].filter(Boolean).join(" ") || "Unnamed contact";
+type PageProps = { params: Promise<{ id: string }> };
+
+export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+  const workspace = await requireCurrentWorkspace();
+  const contact = await getContact(workspace.id, idParam((await params).id));
+  return { title: contact ? contactName(contact) : "Contact" };
 }
 
-function DetailRow({
-  icon: Icon,
-  label,
-  value,
-  href,
-}: {
-  icon: typeof Mail;
-  label: string;
-  value: string | null;
-  href?: string;
-}) {
-  if (!value) return null;
-  return (
-    <div className="flex items-start gap-3 text-sm">
-      <Icon className="mt-0.5 h-4 w-4 text-muted-foreground" />
-      <div className="flex-1 space-y-0.5">
-        <p className="text-xs text-muted-foreground">{label}</p>
-        {href ? (
-          <a href={href} className="text-foreground hover:underline">
-            {value}
-          </a>
-        ) : (
-          <p className="text-foreground">{value}</p>
-        )}
-      </div>
-    </div>
-  );
-}
-
-export default async function ContactDetailPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function ContactPage({ params }: PageProps) {
   await requireUser();
   const workspace = await requireCurrentWorkspace();
-  const { id } = await params;
-
-  const [contact] = await db
-    .select({
-      id: contacts.id,
-      firstName: contacts.firstName,
-      lastName: contacts.lastName,
-      email: contacts.email,
-      phone: contacts.phone,
-      title: contacts.title,
-      linkedinUrl: contacts.linkedinUrl,
-      notes: contacts.notes,
-      organizationId: contacts.organizationId,
-      organizationName: organizations.name,
-      ownerEmail: authUsers.email,
-    })
-    .from(contacts)
-    .leftJoin(organizations, eq(contacts.organizationId, organizations.id))
-    .leftJoin(authUsers, eq(contacts.ownerId, authUsers.id))
-    .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspace.id)))
-    .limit(1);
-
+  const id = idParam((await params).id);
+  const contact = await getContact(workspace.id, id);
   if (!contact) {
+    const winner = await mergedInto(workspace.id, "contact", id);
+    if (winner) redirect(`/contacts/${winner}`);
     notFound();
   }
 
-  const [timeline, contactDeals] = await Promise.all([
-    db
-      .select()
-      .from(activities)
-      .where(
-        and(
-          eq(activities.workspaceId, workspace.id),
-          eq(activities.subjectType, "contact"),
-          eq(activities.subjectId, id),
-        ),
-      )
-      .orderBy(desc(activities.occurredAt))
-      .limit(50),
-    // Deals where this person is the primary contact — the detail page never
-    // showed them, so the relationship was invisible from this side.
-    db
-      .select({
-        id: deals.id,
-        name: deals.name,
-        stage: deals.stage,
-        valuePence: deals.valuePence,
-        currency: deals.currency,
-      })
-      .from(deals)
-      .where(
-        and(
-          eq(deals.workspaceId, workspace.id),
-          eq(deals.primaryContactId, id),
-        ),
-      )
-      .orderBy(desc(deals.updatedAt))
-      .limit(20),
+  const [members, tags, fields, deals, quotes, scores] = await Promise.all([
+    getWorkspaceMembers(workspace.id),
+    contactTags(workspace.id),
+    getCustomFields(workspace.id, "contact"),
+    getDeals(workspace.id, { contactId: id }),
+    getQuotes(workspace.id, { contactId: id }),
+    readScores([id]),
   ]);
+  const name = contactName(contact);
+  const score = scores.get(id);
+  const subject = { type: "contact", id } as const;
+  const custom = customValues(contact.custom);
+  const newDeal = new URLSearchParams({
+    contactId: id,
+    ...(contact.organizationId && { organizationId: contact.organizationId }),
+  });
 
   return (
     <>
       <Topbar
-        crumbs={[
-          { icon: Users, label: "Contacts" },
-          { label: fullName(contact) },
-        ]}
+        crumbs={[{ label: "Contacts", href: "/contacts" }, { label: name }]}
         actions={
           <>
-            <Button variant="outline" size="sm" asChild>
-              <Link href={`/contacts/${contact.id}/edit`}>
-                <Pencil className="h-4 w-4" />
-                Edit
-              </Link>
-            </Button>
-            <DeleteContactButton contactId={contact.id} contactName={fullName(contact)} />
+            <StepLinks entity="contacts" id={id} />
+            <Link href={`/contacts/${id}/edit`} className="btn">
+              <Pencil size={14} aria-hidden /> Edit
+            </Link>
+            <Link href={`/contacts/merge?keep=${id}`} className="btn">
+              <Merge size={14} aria-hidden /> <span className="max-sm:sr-only">Merge</span>
+            </Link>
+            <DeleteButton entity="contacts" ids={[id]} name={name} leave>
+              <Trash2 size={14} aria-hidden /> <span className="max-sm:sr-only">Delete</span>
+            </DeleteButton>
           </>
         }
       />
-      <main className="screen flex-1 overflow-auto" style={{ minWidth: 0 }}>
-        <PageHeader
-          title={fullName(contact)}
-          description={contact.title ?? undefined}
-        />
-
-      <div className="grid gap-6 p-4 lg:grid-cols-3 lg:p-8">
-        <Card className="lg:col-span-1">
-          <CardHeader>
-            <CardTitle>Details</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <DetailRow
-              icon={Mail}
-              label="Email"
-              value={contact.email}
-              href={contact.email ? `mailto:${contact.email}` : undefined}
-            />
-            <DetailRow
-              icon={Phone}
-              label="Phone"
-              value={contact.phone}
-              href={contact.phone ? `tel:${contact.phone}` : undefined}
-            />
-            <DetailRow icon={Briefcase} label="Title" value={contact.title} />
-            <DetailRow
-              icon={LinkIcon}
-              label="LinkedIn"
-              value={contact.linkedinUrl}
-              href={contact.linkedinUrl ?? undefined}
-            />
-            {contact.organizationId && contact.organizationName ? (
-              <div className="flex items-start gap-3 text-sm">
-                <Building2 className="mt-0.5 h-4 w-4 text-muted-foreground" />
-                <div className="flex-1 space-y-0.5">
-                  <p className="text-xs text-muted-foreground">Organization</p>
-                  <Link
-                    href={`/organizations/${contact.organizationId}`}
-                    className="text-foreground hover:underline"
-                  >
-                    {contact.organizationName}
-                  </Link>
-                </div>
-              </div>
-            ) : null}
-            <div className="flex items-start gap-3 text-sm">
-              <UserIcon className="mt-0.5 h-4 w-4 text-muted-foreground" />
-              <div className="flex-1 space-y-0.5">
-                <p className="text-xs text-muted-foreground">Owner</p>
-                <p className="text-foreground">
-                  {displayNameFromEmail(contact.ownerEmail)}
-                </p>
-              </div>
+      <Page className="grid grid-cols-[minmax(0,1fr)] content-start gap-4">
+        <section className="card flex flex-wrap items-center gap-x-5 gap-y-4 p-4 sm:p-5" aria-label="At a glance">
+          <PersonAvatar name={name} size={56} />
+          <div className="min-w-0 flex-[1_1_16rem]">
+            <p className="text-[19px] leading-6 font-semibold [overflow-wrap:anywhere]">{name}</p>
+            <p className="text-[14px] text-ink-2 [overflow-wrap:anywhere]">
+              {contact.title}
+              {contact.title && contact.company ? " at " : null}
+              {contact.company ? (
+                <Link href={`/organizations/${contact.organizationId}`} className="link">
+                  {contact.company}
+                </Link>
+              ) : null}
+            </p>
+            <div className="mt-1 flex flex-wrap items-center gap-x-4 text-[13px] text-ink-3">
+              <span>{contact.lastContactedAt ? `Last contacted ${formatAgo(contact.lastContactedAt)}` : "Never contacted"}</span>
+              <span>{contact.lastReplyAt ? `Last replied ${formatAgo(contact.lastReplyAt)}` : "No reply yet"}</span>
+              {score ? <ScoreBadge contactId={id} score={score.score} parts={score.parts} /> : null}
             </div>
-
-            {contact.notes ? (
-              <>
-                <Separator />
-                <div className="space-y-1">
-                  <p className="text-xs text-muted-foreground">Notes</p>
-                  <p className="whitespace-pre-wrap text-sm">{contact.notes}</p>
-                </div>
-              </>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {contact.email ? (
+              <ComposeButton to={{ contactId: id, name, email: contact.email }} className="btn btn-primary">
+                <Mail size={15} aria-hidden /> Email
+              </ComposeButton>
             ) : null}
-          </CardContent>
-        </Card>
+            {contact.phone ? (
+              <a href={`tel:${contact.phone}`} className="btn">
+                <Phone size={15} aria-hidden /> Call
+              </a>
+            ) : null}
+            {contact.linkedinUrl ? (
+              <a href={contact.linkedinUrl} target="_blank" rel="noopener noreferrer" className="btn">
+                <ExternalLink size={15} aria-hidden /> LinkedIn
+              </a>
+            ) : null}
+            <Link href={`/deals/new?${newDeal}`} className="btn">
+              <Plus size={15} aria-hidden /> New deal
+            </Link>
+            <a href="#tasks" className="btn">
+              <Plus size={15} aria-hidden /> New task
+            </a>
+          </div>
+        </section>
 
-        <div className="lg:col-span-2 space-y-4">
-          <ActivityComposer subject={{ type: "contact", id: contact.id }} />
-          {contactDeals.length > 0 ? (
-            <Card>
-              <CardHeader>
-                <CardTitle>Deals ({contactDeals.length})</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <ul className="space-y-2">
-                  {contactDeals.map((d) => (
-                    <li key={d.id}>
-                      <Link
-                        href={`/deals/${d.id}`}
-                        className="flex items-center justify-between rounded-md border p-2 hover:bg-muted/50"
-                      >
-                        <span className="flex items-center gap-2 text-sm font-medium">
-                          <SquareKanban className="h-3.5 w-3.5 text-muted-foreground" />
-                          {d.name}
-                          <Badge variant="secondary" className="text-xs">
-                            {d.stage}
-                          </Badge>
-                        </span>
-                        <span className="text-sm text-muted-foreground">
-                          {d.valuePence != null
-                            ? formatMoney(d.valuePence, d.currency)
-                            : "—"}
-                        </span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </CardContent>
-            </Card>
-          ) : null}
-          <Card>
-          <CardHeader>
-            <CardTitle>Activity</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {timeline.length === 0 ? (
-              <EmptyState
-                icon={ActivityIcon}
-                title="No activity yet"
-                description="Emails, calls, meetings and notes will appear here once we wire up the ingest pipeline."
+        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+            <Section title="Details">
+              <div className="mb-4 grid grid-cols-2 gap-3">
+                <InlineSelect entity="contacts" id={id} field="stage" label="Stage" value={contact.lifecycleStage} options={[...LIFECYCLE_STAGES]} />
+                <InlineSelect
+                  entity="contacts" id={id} field="owner" label="Owner" value={contact.ownerId}
+                  options={members.map((m) => ({ value: m.id, label: m.name }))}
+                />
+                <div className="col-span-2">
+                  <InlineTags entity="contacts" id={id} tags={contact.tags} suggestions={tags} />
+                </div>
+              </div>
+              <Facts
+                items={[
+                  contact.email !== null && { label: "Email", value: <a href={`mailto:${contact.email}`} className="link">{contact.email}</a> },
+                  contact.phone !== null && { label: "Phone", value: <a href={`tel:${contact.phone}`} className="link">{contact.phone}</a> },
+                  { label: "Location", value: contact.location },
+                  { label: "Source", value: contact.leadSource && term(LEAD_SOURCES, contact.leadSource).label },
+                  { label: "Added", value: formatDateShort(contact.createdAt) },
+                ]}
               />
-            ) : (
-              <ol className="space-y-4">
-                {timeline.map((event) => (
-                  <li key={event.id} className="rounded-md border p-3">
-                    <p className="text-sm font-medium">{event.subject ?? event.type}</p>
-                    {event.body ? (
-                      <p className="mt-1 text-sm text-muted-foreground line-clamp-3">
-                        {event.body}
-                      </p>
-                    ) : null}
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      {event.type} · {event.occurredAt.toLocaleString("en-GB")}
-                    </p>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </CardContent>
-        </Card>
+              {fields.some((f) => customText(f, custom[f.key]) !== null) ? (
+                <div className="mt-4 border-t border-line-soft pt-4">
+                  <CustomFieldFacts fields={fields} values={contact.custom} />
+                </div>
+              ) : null}
+            </Section>
+            {contact.notes ? (
+              <Section title="Notes">
+                <p className="text-[13.5px] [overflow-wrap:anywhere] whitespace-pre-wrap">{contact.notes}</p>
+              </Section>
+            ) : null}
+            <div id="tasks" className="scroll-mt-4">
+              <RecordTasks workspaceId={workspace.id} subject={subject} />
+            </div>
+            <RelatedDeals deals={deals} />
+            <RelatedQuotes quotes={quotes} />
+            <ContactMarketingPanel workspaceId={workspace.id} contactId={id} />
+          </div>
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+            <RecordTimeline workspaceId={workspace.id} subject={subject} />
+            <RecordEmails workspaceId={workspace.id} subject={subject} />
+          </div>
         </div>
-      </div>
-      </main>
+      </Page>
     </>
   );
 }

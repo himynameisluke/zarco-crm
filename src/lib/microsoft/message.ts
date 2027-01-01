@@ -141,10 +141,13 @@ export function looksLikeBounce(envelope: Pick<Envelope, "from" | "subject">): b
   );
 }
 
+const FULL = "Their mailbox is full";
+const EXPIRED = "Their mail server did not answer in time";
 const REASONS: [RegExp, string][] = [
   [/\b5\.1\.(1|10|351)\b|(user|recipient|address|mailbox)[^.]{0,30}(unknown|not found|does not exist|doesn't exist|wasn't found|couldn't be found)|wasn't found at /i,
     "That address does not exist"],
-  [/\b5\.2\.2\b|(mailbox|quota)[^.]{0,20}(full|exceeded)/i, "Their mailbox is full"],
+  [/\b5\.2\.2\b|(mailbox|quota)[^.]{0,20}(full|exceeded)/i, FULL],
+  [/\b4\.4\.7\b|\b5\.4\.300\b|message expired/i, EXPIRED],
   [/\b5\.1\.2\b|\b5\.4\.\d+\b|domain[^.]{0,30}(not found|does not exist|doesn't exist)/i, "Their mail server could not be found"],
   [/\b5\.7\.\d+\b|blocked|spam|rejected|not accepted/i, "Their mail system refused it"],
 ];
@@ -168,3 +171,6 @@ export function failureReason(notice: string): string {
   const text = notice.replaceAll("’", "'");
   return REASONS.find(([pattern]) => pattern.test(text))?.[1] ?? "It could not be delivered";
 }
+
+/** Whether an email to the same address may well get through another day. */
+export const isTemporaryFailure = (reason: string): boolean => reason === FULL || reason === EXPIRED;

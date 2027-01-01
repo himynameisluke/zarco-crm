@@ -79,67 +79,87 @@ export type DeliverOptions = {
   replyToProviderMessageId?: string | null;
   forwardProviderMessageId?: string | null;
   quotedHtml?: string | null;
+  /** A marketing email sent to ourselves to see how it looks: there is no contact, and no opt-out to respect. */
+  test?: boolean;
 };
 
 export type DeliverResult =
   | { status: "sent"; result: Extract<SendResult, { ok: true }> }
-  | { status: "failed"; error: string }
-  | { status: "retry"; error: string }
+  | { status: "failed"; error: string; /** We refused to send it, rather than the provider. */ refused?: boolean }
+  | {
+      status: "retry";
+      error: string;
+      /** Set when the next email would be turned away as well. See SendResult. */
+      blocked?: "limit" | "account";
+      retryAfterMs?: number;
+    }
   | { status: "skipped" };
 
 const MAX_ATTEMPTS = 4;
 /** After this long a claim is taken to be from a worker that died. */
 const CLAIM_MINUTES = 10;
+/** Providers forget idempotency keys after a day. Past this, asking again could send twice. */
+const IDEMPOTENT_MINUTES = 23 * 60;
+
+/** How every reason we ourselves give for not sending begins. */
+export const NOT_SENT = "Not sent";
+export const INTERRUPTED = "Interrupted while sending. Check the Sent folder before trying again.";
+
+const claimOlderThan = (minutes: number) =>
+  sql`${emailSends.claimedAt} < now() - make_interval(mins => ${minutes})`;
+
+/** SQL for "waiting to be sent, and not in the hands of a worker". */
+export const readyToSend = and(
+  eq(emailSends.status, "queued"),
+  sql`(${isNull(emailSends.claimedAt)} or ${claimOlderThan(CLAIM_MINUTES)})`,
+);
 
 /**
  * Sends one queued row. Safe to call from several workers: only the one that
  * claims the row sends it, the rest get "skipped".
  *
  * If a worker dies between sending and saving, nobody knows whether the email
- * went. An idempotent transport is simply asked again. For the others the row
- * is marked failed rather than risk sending twice.
+ * went. An idempotent transport is simply asked again, for as long as it
+ * remembers. After that, and for the others, the row is marked failed rather
+ * than risk sending twice.
  */
 export async function deliverSend(
   sendId: string,
   transport: EmailTransport,
   options: DeliverOptions = {},
 ): Promise<DeliverResult> {
-  const stale = sql`${emailSends.claimedAt} < now() - make_interval(mins => ${CLAIM_MINUTES})`;
-  if (!transport.idempotent) {
-    await db
-      .update(emailSends)
-      .set({ status: "failed", failureReason: "Interrupted while sending. Check the Sent folder before trying again." })
-      .where(and(eq(emailSends.id, sendId), eq(emailSends.status, "queued"), stale));
-  }
+  const unknown = claimOlderThan(transport.idempotent ? IDEMPOTENT_MINUTES : CLAIM_MINUTES);
+  const interrupted = await db
+    .update(emailSends)
+    .set({ status: "failed", failureReason: INTERRUPTED })
+    .where(and(eq(emailSends.id, sendId), eq(emailSends.status, "queued"), unknown))
+    .returning({ id: emailSends.id });
+  if (interrupted.length > 0) return { status: "failed", error: INTERRUPTED };
   const [send] = await db
     .update(emailSends)
     .set({ claimedAt: new Date(), attempts: sql`${emailSends.attempts} + 1` })
-    .where(
-      and(
-        eq(emailSends.id, sendId),
-        eq(emailSends.status, "queued"),
-        sql`(${isNull(emailSends.claimedAt)} or ${stale})`,
-      ),
-    )
+    .where(and(eq(emailSends.id, sendId), readyToSend))
     .returning();
   if (!send) return { status: "skipped" };
 
   const marketing = send.kind !== "direct";
-  // Checked at the last moment: someone can opt out after the row was queued.
-  if (marketing) {
-    const reason = (await findSuppressed(send.workspaceId, [send.toEmail])).get(send.toEmail);
+  // Checked at the last moment: someone can be deleted or opt out after the row was queued.
+  if (marketing && !options.test) {
+    const reason = send.contactId
+      ? (await findSuppressed(send.workspaceId, [send.toEmail])).get(send.toEmail)
+      : "contact deleted";
     if (reason) {
-      await fail(send.id, `Not sent: ${reason}`);
-      return { status: "failed", error: `This address is opted out (${reason})` };
+      const error = `${NOT_SENT}: ${reason}`;
+      await fail(send.id, error);
+      return { status: "failed", error, refused: true };
     }
   }
 
   const token = send.trackingToken ?? "";
   const footer = marketing ? await marketingFooter(send.workspaceId, token) : { html: "", text: "" };
-  const body = send.trackClicks ? trackLinks(send.bodyHtml, token) : send.bodyHtml;
   const html = wrapHtml({
     preview: options.previewText,
-    body: body + footer.html,
+    body: (send.trackClicks ? trackLinks(send.bodyHtml, token) : send.bodyHtml) + footer.html,
     pixel: send.trackOpens ? openPixelUrl(token) : null,
   });
 
@@ -177,30 +197,52 @@ export async function deliverSend(
   }
 
   if (!result.ok) {
+    const { error, blocked } = result;
+    if (blocked) {
+      await db
+        .update(emailSends)
+        .set({
+          // An earlier try may have gone unanswered: then keep the time of this one.
+          ...(transport.idempotent && send.attempts > 1 ? {} : { claimedAt: null }),
+          attempts: sql`${emailSends.attempts} - 1`,
+          failureReason: error.slice(0, 500),
+        })
+        .where(eq(emailSends.id, send.id));
+      return { status: "retry", error, blocked, retryAfterMs: result.retryAfterMs };
+    }
     if (result.retryable && send.attempts < MAX_ATTEMPTS) {
       await db
         .update(emailSends)
-        .set({ claimedAt: null, failureReason: result.error.slice(0, 500) })
+        .set({
+          // An outage may have hidden a success. Keeping the claim leaves ten
+          // minutes before the next try, and remembers when this one was.
+          ...(transport.idempotent ? {} : { claimedAt: null }),
+          failureReason: error.slice(0, 500),
+        })
         .where(eq(emailSends.id, send.id));
-      return { status: "retry", error: result.error };
+      return { status: "retry", error };
     }
-    await fail(send.id, result.error);
-    return { status: "failed", error: result.error };
+    await fail(send.id, error);
+    return { status: "failed", error };
   }
 
+  const sent = result;
   const sentAt = new Date();
-  await db
-    .update(emailSends)
-    .set({
-      status: "sent",
-      sentAt,
-      failureReason: null,
-      resendMessageId: transport.name === "resend" ? (result.providerMessageId ?? null) : null,
-      internetMessageId: result.internetMessageId ?? null,
-    })
-    .where(eq(emailSends.id, send.id));
-  if (send.contactId) await logSent(send, sentAt);
-  return { status: "sent", result };
+  await db.transaction(async (tx) => {
+    await tx
+      .update(emailSends)
+      .set({
+        // A webhook can get here first and say it was delivered. Do not go back from that.
+        status: sql`case when ${emailSends.status} in ('queued', 'failed') then 'sent'::email_send_status else ${emailSends.status} end`,
+        sentAt,
+        failureReason: sql`case when ${emailSends.status} = 'bounced' then ${emailSends.failureReason} end`,
+        resendMessageId: transport.name === "resend" ? (sent.providerMessageId ?? null) : null,
+        internetMessageId: sql`coalesce(${sent.internetMessageId ?? null}, ${emailSends.internetMessageId})`,
+      })
+      .where(eq(emailSends.id, send.id));
+    if (send.contactId) await logSent(tx, send, sentAt);
+  });
+  return { status: "sent", result: sent };
 }
 
 /** Writes and delivers one email now. */
@@ -220,10 +262,12 @@ async function fail(sendId: string, reason: string) {
     .where(eq(emailSends.id, sendId));
 }
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 /** Puts the email on the contact's timeline and moves their "last contacted" date. */
-async function logSent(send: typeof emailSends.$inferSelect, sentAt: Date) {
+async function logSent(tx: Tx, send: typeof emailSends.$inferSelect, sentAt: Date) {
   const contactId = send.contactId as string;
-  await db
+  await tx
     .insert(activities)
     .values({
       workspaceId: send.workspaceId,
@@ -239,13 +283,13 @@ async function logSent(send: typeof emailSends.$inferSelect, sentAt: Date) {
       externalId: `send:${send.id}`,
     })
     .onConflictDoNothing();
-  const [contact] = await db
+  const [contact] = await tx
     .update(contacts)
     .set({ lastContactedAt: sentAt })
     .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, send.workspaceId)))
     .returning({ organizationId: contacts.organizationId });
   if (contact?.organizationId) {
-    await db
+    await tx
       .update(organizations)
       .set({ lastContactedAt: sentAt })
       .where(eq(organizations.id, contact.organizationId));
@@ -260,6 +304,18 @@ async function contactName(contactId: string | null): Promise<string | null> {
     .where(eq(contacts.id, contactId))
     .limit(1);
   return [c?.first, c?.last].filter(Boolean).join(" ") || null;
+}
+
+/** How a marketing email will look to one person, without sending or tracking anything. */
+export async function previewMarketingEmail(args: {
+  workspaceId: string;
+  bodyHtml: string;
+  previewText?: string | null;
+  merge: MergeData;
+}): Promise<string> {
+  const footer = await marketingFooter(args.workspaceId, "preview");
+  const body = mergeHtml(sanitizeOutgoing(args.bodyHtml), args.merge);
+  return wrapHtml({ preview: args.previewText, body: body + footer.html, pixel: null });
 }
 
 /** Who sent this and how to stop it. UK law asks for both on marketing email. */

@@ -1,54 +1,56 @@
-import { desc, eq } from "drizzle-orm";
-import { Users } from "lucide-react";
+import type { Metadata } from "next";
 
-import { db } from "@/lib/db";
-import { organizations } from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
-import { requireCurrentWorkspace } from "@/lib/workspace/current";
-import { Topbar } from "@/components/nav/topbar";
 import { ContactForm } from "@/components/contacts/contact-form";
+import { Page } from "@/components/kit/page";
+import { Topbar } from "@/components/nav/topbar";
+import { requireUser } from "@/lib/auth";
+import { contactTags, getCompanyName } from "@/lib/crm/contacts-queries";
+import { getCustomFields } from "@/lib/crm/custom-fields";
+import type { SearchParams } from "@/lib/crm/views";
+import { isUuid, oneParam } from "@/lib/ids";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
+
 import { createContact } from "../actions";
 
-export default async function NewContactPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ organizationId?: string }>;
-}) {
-  await requireUser();
-  const workspace = await requireCurrentWorkspace();
-  const { organizationId } = await searchParams;
+export const metadata: Metadata = { title: "New contact" };
 
-  const orgOptions = await db
-    .select({ id: organizations.id, name: organizations.name })
-    .from(organizations)
-    .where(eq(organizations.workspaceId, workspace.id))
-    .orderBy(desc(organizations.updatedAt))
-    .limit(200);
+/** `organizationId`, `name`, `email` and `phone` in the address fill in the form, for links from other pages. */
+export default async function NewContactPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+  const user = await requireUser();
+  const workspace = await requireCurrentWorkspace();
+  const params = await searchParams;
+  const param = (key: string) => oneParam(params[key])?.replaceAll("\0", "").trim().slice(0, 200) ?? "";
+  const companyId = param("organizationId");
+  const [firstName, ...rest] = param("name").split(/\s+/);
+
+  const [companyName, owners, fields, tags] = await Promise.all([
+    isUuid(companyId) ? getCompanyName(workspace.id, companyId) : null,
+    getWorkspaceMembers(workspace.id),
+    getCustomFields(workspace.id, "contact"),
+    contactTags(workspace.id),
+  ]);
 
   return (
     <>
-      <Topbar
-        crumbs={[
-          { icon: Users, label: "Contacts" },
-          { label: "New" },
-        ]}
-      />
-      <main className="screen flex-1 overflow-auto" style={{ minWidth: 0 }}>
-        <div className="mx-auto max-w-3xl p-4 lg:p-8">
-          <ContactForm
-            action={createContact}
-            defaultValues={
-              // Pre-select the org when arriving from its detail page —
-              // validity is enforced by the options list + server check.
-              organizationId && orgOptions.some((o) => o.id === organizationId)
-                ? { organizationId }
-                : undefined
-            }
-            organizationOptions={orgOptions}
-            cancelHref="/contacts"
-          />
-        </div>
-      </main>
+      <Topbar crumbs={[{ label: "Contacts", href: "/contacts" }, { label: "New contact" }]} />
+      <Page width="narrow">
+        <ContactForm
+          action={createContact}
+          values={{
+            firstName,
+            lastName: rest.join(" "),
+            email: param("email"),
+            phone: param("phone"),
+            company: companyName ? { id: companyId, label: companyName } : null,
+            ownerId: user.id,
+          }}
+          owners={owners}
+          fields={fields}
+          tags={tags}
+          cancelHref={companyName ? `/organizations/${companyId}` : "/contacts"}
+        />
+      </Page>
     </>
   );
 }

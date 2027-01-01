@@ -1,4 +1,4 @@
-import { getInitials } from "@/lib/format";
+import { firstCharacter, getInitials } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /** Soft grounds that all take brown text. Picked by name, so a record keeps its colour. */
@@ -58,7 +58,7 @@ export function CompanyLogo({
       className={cn("inline-grid shrink-0 place-items-center font-bold text-ink-2 select-none", className)}
       style={{ ...style, fontSize: Math.round(size * 0.44), background: groundFor(name) }}
     >
-      {name.trim()[0]?.toUpperCase() ?? "?"}
+      {firstCharacter(name) || "?"}
     </span>
   );
 }
