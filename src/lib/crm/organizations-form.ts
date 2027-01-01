@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { idField, moneyField, requiredText, textField, urlField } from "@/lib/forms";
+import { plainNumber } from "@/lib/numbers";
 
 import { sourceField, tagsField } from "./contacts-form";
 import { toDomain } from "./organizations-names";
@@ -23,7 +24,7 @@ const domainField = z.preprocess(
 );
 
 const employeesField = z.preprocess(
-  (v) => (typeof v === "string" ? v.replace(/[,\s]/g, "") || null : v),
+  (v) => (typeof v === "string" ? (v.trim() ? (plainNumber(v) ?? v) : null) : v),
   z
     .string()
     .regex(/^\d{1,8}$/, "Enter a whole number, such as 250")

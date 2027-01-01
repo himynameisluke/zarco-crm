@@ -36,7 +36,7 @@ describe("amounts as typed", () => {
   });
 
   it("refuses what is not a price", () => {
-    for (const bad of ["", "abc", "-5", "1.234", "1e3", "10000000.01", "Infinity", "1.2.3"]) {
+    for (const bad of ["", "abc", "-5", "1.234", "1e3", "10000000.01", "Infinity", "1.2.3", "12,50", "1234,50"]) {
       expect(readPricePence(bad)).toBeNull();
     }
   });
@@ -45,7 +45,7 @@ describe("amounts as typed", () => {
     expect(readQuantity("1.5")).toBe(1.5);
     expect(readQuantity("1,000")).toBe(1000);
     expect(readQuantity("0")).toBe(0);
-    for (const bad of ["1.555", "", "two", "-1", "100001"]) expect(readQuantity(bad)).toBeNull();
+    for (const bad of ["1.555", "", "two", "-1", "100001", "1,5", "12,50"]) expect(readQuantity(bad)).toBeNull();
   });
 });
 
@@ -102,6 +102,13 @@ describe("readQuoteForm", () => {
   it("reads a good form", () => {
     const result = readQuoteForm(form({ vatPercent: "17.5", notes: " Hello " }));
     expect(result.values).toMatchObject({ taxRate: 0.175, notes: "Hello", terms: null, contactId: null });
+  });
+
+  it("reads a VAT rate as it was meant or not at all", () => {
+    expect(readQuoteForm(form({ vatPercent: "17.5%" })).values?.taxRate).toBe(0.175);
+    for (const vatPercent of ["17,5", "1,7", "100.5"]) {
+      expect(readQuoteForm(form({ vatPercent })).errors?.fieldErrors?.vatPercent).toBe("Enter a percentage from 0 to 100, such as 17.5");
+    }
   });
 
   it("charges no VAT when told to, whatever is left in the box", () => {

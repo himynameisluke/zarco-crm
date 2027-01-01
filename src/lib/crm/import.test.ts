@@ -82,7 +82,7 @@ describe("reading a contact row", () => {
     expect(row.warnings).toEqual([
       "Stage left out: “Hot”. Choose one from the list",
       "LinkedIn left out: “javascript:alert(1)”. That is not a web address",
-      "Seats left out: “many”. Enter a number",
+      "Seats left out: “many”. Enter a number, such as 1250 or 12.5",
     ]);
   });
 });
@@ -94,6 +94,22 @@ describe("reading a company row", () => {
     });
     expect(company({ name: "Acme", website: "https://linkedin.com/company/acme" }).values).not.toHaveProperty("domain");
     expect(company({ website: "acme.test" }).errors).toEqual(["Give the company a name"]);
+  });
+});
+
+describe("numbers in a file", () => {
+  it("are read when the commas mark thousands, and left out when they could mean something else", () => {
+    const row = company({ name: "Acme", employeeCount: "1,250", annualRevenuePence: "£1,250.50" });
+    expect(row.warnings).toEqual([]);
+    expect(row.values).toMatchObject({ employeeCount: 1250, annualRevenuePence: 125_050 });
+    const unclear = company({ name: "Acme", employeeCount: "12,5", annualRevenuePence: "1234,50" });
+    expect(unclear.values).not.toHaveProperty("employeeCount");
+    expect(unclear.values).not.toHaveProperty("annualRevenuePence");
+    expect(unclear.warnings).toEqual([
+      "Employees left out: “12,5”. Enter a whole number, such as 250",
+      "Annual revenue left out: “1234,50”. Enter an amount, such as 12500 or 12,500.50",
+    ]);
+    expect(contact({ firstName: "Jo", "custom.seats": "12,5" }).warnings).toEqual(["Seats left out: “12,5”. Enter a number, such as 1250 or 12.5"]);
   });
 });
 

@@ -41,6 +41,14 @@ describe("the contact form", () => {
 });
 
 describe("the company form", () => {
+  it("counts employees in whole numbers, and does not guess at a comma", () => {
+    expect(companySchema.safeParse({ name: "Acme", employeeCount: "1,250" }).data?.employeeCount).toBe(1250);
+    expect(companySchema.safeParse({ name: "Acme", employeeCount: " " }).data?.employeeCount).toBeNull();
+    for (const employeeCount of ["12,5", "1,25", "12.5"]) {
+      expect(errorsOf(companySchema.safeParse({ name: "Acme", employeeCount }))).toEqual({ employeeCount: "Enter a whole number, such as 250" });
+    }
+  });
+
   it("finds the domain in a web address", () => {
     expect(companySchema.safeParse({ name: "Acme", domain: "https://www.acme.co.uk/contact" }).data?.domain).toBe("acme.co.uk");
     expect(companySchema.safeParse({ name: "Acme", domain: "" }).data?.domain).toBeNull();

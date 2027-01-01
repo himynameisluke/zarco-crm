@@ -9,6 +9,7 @@ import { Section } from "@/components/kit/page";
 import type { EntityOption } from "@/lib/crm/search";
 import { formatMoneyExact } from "@/lib/format";
 import type { FormState } from "@/lib/forms";
+import { readPercent } from "@/lib/numbers";
 import { createFromPicker, lookUpContactCompany, lookUpDeal } from "@/lib/quotes/links";
 import type { LineDraft } from "@/lib/quotes/input";
 import { taxPence, vatLabel } from "@/lib/quotes/totals";
@@ -133,7 +134,7 @@ export function QuoteForm({
     };
 
   const subtotal = lines.reduce((sum, line) => sum + (draftTotalPence(line) ?? 0), 0);
-  const rate = chargeVat && Number(vatPercent) <= 100 ? Number(vatPercent) / 100 || 0 : 0;
+  const rate = chargeVat ? (readPercent(vatPercent) ?? 0) / 100 : 0;
   const tax = taxPence(subtotal, rate);
 
   return (
