@@ -78,6 +78,13 @@
       "when": 1798828121774,
       "tag": "0010_quote_terms",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798833042846,
+      "tag": "0011_mail_search",
+      "breakpoints": true
     }
   ]
 }

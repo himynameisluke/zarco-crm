@@ -12,6 +12,7 @@ import {
   timestamp,
   uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 import {
@@ -258,6 +259,14 @@ export const emailThreads = pgTable(
 
 export type EmailAddress = { email: string; name?: string | null };
 
+/**
+ * Everything in a message that the inbox search looks through: who it is from
+ * and to, and what it says. The index below holds this exact expression, so a
+ * query has to use this too or it reads every message.
+ */
+export const mailText = (m: Record<"fromName" | "fromEmail" | "toRecipients" | "ccRecipients" | "bodyText", AnyPgColumn>) =>
+  sql`(coalesce(${m.fromName}, '') || ' ' || ${m.fromEmail} || ' ' || jsonb_path_query_array(${m.toRecipients} || ${m.ccRecipients}, '$[*].*')::text || ' ' || coalesce(${m.bodyText}, ''))`;
+
 export const emailMessages = pgTable(
   "email_messages",
   {
@@ -291,6 +300,8 @@ export const emailMessages = pgTable(
     index("email_messages_thread_idx").on(t.threadId, t.sentAt),
     index("email_messages_workspace_idx").on(t.workspaceId, t.sentAt),
     index("email_messages_internet_idx").on(t.internetMessageId),
+    // Finds any three letters or more, and so an address too.
+    index("email_messages_text_idx").using("gin", sql`${mailText(t)} gin_trgm_ops`),
   ],
 );
 
@@ -683,7 +694,10 @@ export const savedViews = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     workspaceId: workspaceId(),
-    userId: uuid("user_id").references(() => authUsers.id, { onDelete: "cascade" }),
+    // Who made it. Null where that was never recorded, or they have left.
+    userId: uuid("user_id").references(() => authUsers.id, { onDelete: "set null" }),
+    /** Everyone in the team sees it. Otherwise only its maker does. */
+    shared: boolean("shared").notNull().default(false),
     entity: text("entity").$type<"contacts" | "organizations" | "deals">().notNull(),
     name: text("name").notNull(),
     // The list page's query string, without the leading "?".
