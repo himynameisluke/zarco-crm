@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 
 import { audit } from "@/lib/audit";
+import { becomeCustomer } from "@/lib/crm/customers";
 import { db } from "@/lib/db";
 import { activities, contacts, contracts, deals } from "@/lib/db/schema";
 import { announceWin, changeDealStageIn } from "@/lib/deals/stage";
@@ -122,6 +123,7 @@ export async function createContract(_: FormState, formData: FormData): Promise<
       .values({ ...values, workspaceId: workspace.id })
       .returning();
     await record(tx, workspace, contract, { subject: `Contract added: ${contract.name}`, body: terms(contract) });
+    if (contract.status === "active") await becomeCustomer(tx, workspace.id, contract);
     return contract.id;
   });
   revalidate();

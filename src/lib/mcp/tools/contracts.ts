@@ -4,6 +4,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { contractProblem } from "@/app/(app)/renewals/schema";
 import { businessDateString } from "@/lib/dates/business";
+import { becomeCustomer } from "@/lib/crm/customers";
 import { db } from "@/lib/db";
 import { contracts, organizations } from "@/lib/db/schema";
 import { addDays } from "@/lib/renewals/dates";
@@ -144,6 +145,7 @@ export function registerContractTools(server: McpServer) {
           ownerId: userId,
         })
         .returning();
+      if (inserted.status === "active") await becomeCustomer(db, workspaceId, inserted);
 
       if (input.dealId) {
         await auditMcpWrite({

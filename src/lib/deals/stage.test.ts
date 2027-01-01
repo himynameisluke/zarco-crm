@@ -7,7 +7,7 @@ import { db } from "@/lib/db";
 import * as t from "@/lib/db/schema";
 import { one, testDatabase, testWorkspace, type TestWorkspace } from "@/lib/db/workspace.fixture";
 
-import { changeDealStage } from "./stage";
+import { changeDealStage, createDealRecord } from "./stage";
 
 describe.skipIf(!testDatabase)("closing a deal, against a real database", () => {
   let ws: TestWorkspace;
@@ -35,6 +35,25 @@ describe.skipIf(!testDatabase)("closing a deal, against a real database", () => 
     expect(await deal()).toEqual(first);
     expect(first).toMatchObject({ stage: "won", closeDate: "2026-12-01", valuePence: 500_000 });
     expect(await timeline()).toHaveLength(1);
+  });
+
+  it("makes a customer of the company and the main contact when it is won, and only then", async () => {
+    const company = (kind: string) =>
+      one(db.insert(t.organizations).values({ workspaceId: ws.id, name: kind, kind }).returning());
+    const kindOf = async (id: string) => (await one(db.select().from(t.organizations).where(eq(t.organizations.id, id)))).kind;
+    const [prospect, partner] = [await company("prospect"), await company("partner")];
+    const contact = await one(
+      db.insert(t.contacts).values({ workspaceId: ws.id, firstName: "Jo", organizationId: prospect.id }).returning(),
+    );
+    await db.update(t.deals).set({ organizationId: prospect.id, primaryContactId: contact.id }).where(eq(t.deals.id, dealId));
+    await change(ws.userId, { to: "lost", lostReason: "Price" });
+    expect(await kindOf(prospect.id)).toBe("prospect");
+    await change(ws.userId, { to: "won" }, { from: "lost" });
+    expect(await kindOf(prospect.id)).toBe("customer");
+    expect((await one(db.select().from(t.contacts).where(eq(t.contacts.id, contact.id)))).lifecycleStage).toBe("customer");
+
+    await createDealRecord({ workspaceId: ws.id, userId: ws.userId, move: { to: "won" }, values: { name: "Two", organizationId: partner.id } });
+    expect(await kindOf(partner.id)).toBe("partner");
   });
 
   it("keeps the first reason when two people lose it", async () => {

@@ -2,6 +2,7 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 
 import type { DealStage } from "@/app/(app)/deals/schema";
+import { becomeCustomer } from "@/lib/crm/customers";
 import { businessDateString } from "@/lib/dates/business";
 import { formatDay } from "@/lib/dates/calendar";
 import { db } from "@/lib/db";
@@ -33,6 +34,14 @@ export type StageResult =
    */
   | { ok: false; problem: "gone" | "moved" | "stale" | "valued"; stage?: DealStage }
   | { ok: false; problem: "invalid"; message: string };
+
+/** What follows, in the same save, from a deal being put at a stage: its timeline entry, and a win makes a customer. */
+async function afterMove(tx: Tx, deal: Deal, from: DealStage | null, by: Actor & { note?: string }) {
+  await logMove(tx, deal, from, by);
+  if (deal.stage === "won") {
+    await becomeCustomer(tx, deal.workspaceId, { organizationId: deal.organizationId, contactId: deal.primaryContactId });
+  }
+}
 
 async function logMove(
   tx: Tx,
@@ -107,7 +116,7 @@ export async function createDealRecord(
       .insert(deals)
       .values({ ...args.values, ...plan.values, workspaceId: args.workspaceId })
       .returning();
-    if (isClosed(created.stage)) await logMove(tx, created, null, args);
+    if (isClosed(created.stage)) await afterMove(tx, created, null, args);
     return created;
   });
   if (deal.stage === "won") await announceWin(deal, args.userId);
@@ -190,7 +199,7 @@ export async function changeDealStageIn(tx: Tx, args: ChangeStageArgs): Promise<
     .where(and(mine, unchangedSince(deals.updatedAt, args.version)))
     .returning();
   if (!deal) return { ok: false, problem: "stale" };
-  if (moving) await logMove(tx, deal, before.stage, args);
+  if (moving) await afterMove(tx, deal, before.stage, args);
   else await logCorrection(tx, before, deal, args);
   return { ok: true, deal, from: before.stage };
 }
