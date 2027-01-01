@@ -3,7 +3,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
 import { isIP } from "node:net";
-import type { Readable } from "node:stream";
+import { Readable } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
 import { decodeText } from "./decode";
@@ -103,6 +103,32 @@ export function createSafeFetch(overrides: Partial<Dependencies> = {}) {
   };
 }
 
+/**
+ * Asks one address, checked in the same way, for a caller that reads the answer
+ * itself. It takes any port, sends the headers it is given, and hands back a
+ * redirect as the answer instead of following it.
+ */
+export async function askPublicAddress(
+  address: string | URL,
+  options: { accept: string[]; headers: Record<string, string>; signal: AbortSignal },
+  overrides: Partial<Dependencies> = {},
+): Promise<Response> {
+  const anyPort = (url: URL) => Number(url.port) || (url.protocol === "https:" ? 443 : 80);
+  const deps = { ...production, portFor: anyPort, ...overrides };
+  const url = parse(address);
+  const response = await request(url, await publicAddressOf(url, deps, options.signal), options, deps, options.signal);
+  const status = response.statusCode ?? 502;
+  const headers = new Headers();
+  for (const name of ["location", "content-type"]) {
+    const value = response.headers[name];
+    if (typeof value === "string") headers.set(name, value);
+  }
+  // These have no body, and Response refuses to be given one.
+  const isEmpty = status === 204 || status === 205 || status === 304;
+  if (isEmpty) response.destroy();
+  return new Response(isEmpty ? null : (Readable.toWeb(decompress(response)) as ReadableStream), { status, headers });
+}
+
 export const safeFetch = createSafeFetch();
 export type SafeFetch = typeof safeFetch;
 
@@ -153,7 +179,7 @@ async function publicAddressOf(url: URL, deps: Dependencies, signal: AbortSignal
 function request(
   url: URL,
   ip: string,
-  options: SafeFetchOptions,
+  options: SafeFetchOptions & { headers?: Record<string, string> },
   deps: Dependencies,
   signal: AbortSignal,
 ): Promise<http.IncomingMessage> {
@@ -179,6 +205,7 @@ function request(
           accept: options.accept.map((t) => (t.endsWith("/") ? `${t}*` : t)).join(", "),
           "accept-language": "en-GB, en;q=0.8",
           "accept-encoding": "gzip, deflate, br",
+          ...options.headers,
         },
         // The certificate is checked against the name that was asked for, not the address.
         ...(secure ? { servername: isIP(host) ? "" : host.replace(/\.$/, ""), ca: deps.ca } : {}),

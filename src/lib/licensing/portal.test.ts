@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
@@ -54,6 +54,25 @@ describe("the portal's address", () => {
   it.each(["http://control.example.co.uk", "http://localhost.example.com", "ftp://example.com", "https://jo:secret@example.com", "https://portal", "not an address", "", "javascript:alert(1)"])(
     "refuses %s",
     (bad) => expect(() => portalOrigin(bad)).toThrow(PortalError),
+  );
+});
+
+describe("on the live site", () => {
+  beforeEach(() => void vi.stubEnv("NODE_ENV", "production"));
+  afterEach(() => void vi.unstubAllEnvs());
+
+  it.each(["http://localhost:3100", "http://127.0.0.1:3100", "https://localhost", "http://[::1]:3100"])(
+    "does not take %s, which is this computer",
+    (bad) => expect(() => portalOrigin(bad)).toThrow(PortalError),
+  );
+
+  it.each(["https://127.0.0.1", "https://10.0.0.5:8443", "https://169.254.169.254", "https://[::1]"])(
+    "does not send the key to %s",
+    async (inside) => {
+      const error = await problemWith(fetchOverview({ url: inside, key: "a-key" }));
+      expect(error.problem).toBe("address");
+      expect(error.message).not.toContain("a-key");
+    },
   );
 });
 

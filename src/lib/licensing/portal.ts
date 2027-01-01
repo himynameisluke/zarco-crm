@@ -1,5 +1,7 @@
 import "server-only";
 
+import { askPublicAddress, FetchProblem } from "@/lib/enrichment/safe-fetch";
+
 // The only code that talks to the licensing portal. The CRM reads from it and
 // never writes, so this file can do exactly one thing: GET one address and hand
 // back what it says. Keep it that way. There is no method, path or body to pass
@@ -25,7 +27,9 @@ export class PortalError extends Error {
   }
 }
 
-const isLocal = (host: string) => ["localhost", "127.0.0.1", "[::1]"].includes(host);
+/** A portal on this computer, which is for working on the CRM and for nothing else. */
+const isLocal = (host: string) =>
+  process.env.NODE_ENV !== "production" && ["localhost", "127.0.0.1", "[::1]"].includes(host);
 
 /**
  * The portal's address as typed, cut down to its origin. The key must not
@@ -62,19 +66,15 @@ export async function fetchOverview({ url, key }: { url: string; key: string }):
   let response: Response;
   let body: string;
   try {
-    response = await fetch(`${origin}${OVERVIEW_PATH}`, {
-      method: "GET",
-      headers: { authorization: `Bearer ${key}`, accept: "application/json" },
-      // Following a redirect could hand the key to somebody else's server.
-      redirect: "manual",
-      cache: "no-store",
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
+    response = await ask(new URL(OVERVIEW_PATH, origin), key);
     refuseBadStatus(response, host);
     body = await readLimited(response);
   } catch (error) {
     if (error instanceof PortalError) throw error;
-    const slow = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+    if (error instanceof FetchProblem && error.kind === "address") throw new PortalError("address", `${error.message}.`);
+    const slow =
+      (error instanceof FetchProblem && error.kind === "timeout") ||
+      (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"));
     throw new PortalError(
       "down",
       slow
@@ -88,6 +88,15 @@ export async function fetchOverview({ url, key }: { url: string; key: string }):
   } catch {
     throw new PortalError("answer", `What came back from ${host} was cut short or is not from the licensing portal.`);
   }
+}
+
+/** One GET. A redirect comes back as the answer: following it could hand the key to somebody else's server. */
+function ask(url: URL, key: string): Promise<Response> {
+  const headers = { authorization: `Bearer ${key}`, accept: "application/json" };
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  // Anywhere else has to be on the public internet.
+  if (!isLocal(url.hostname)) return askPublicAddress(url, { accept: ["application/json"], headers, signal });
+  return fetch(url, { method: "GET", headers, redirect: "manual", cache: "no-store", signal });
 }
 
 function refuseBadStatus(response: Response, host: string) {
