@@ -65,11 +65,9 @@ export async function CampaignReport({
     countRetryable(campaign.id),
   ]);
   const counts = figures.get(campaign.id) ?? NO_SENDS;
-  const delivered = deliveredCount(counts, campaign.transport === "resend" && Boolean(connection?.hasWebhook));
-  // Resend tells us nothing about what arrived until its reports are set up. A mailbox is told about a bounce.
-  const unknown = campaign.transport === "resend" && delivered.isEstimate;
-  const ofDelivered = (n: number) =>
-    unknown ? `${percent(n, counts.sent)} of sent` : `${percent(n, delivered.value)} of delivered`;
+  const delivered = deliveredCount(counts, campaign.transport, Boolean(connection?.hasWebhook));
+  const unknown = delivered.value === null;
+  const ofDelivered = (n: number) => `${percent(n, delivered.of)} of ${delivered.word}`;
   const path = `/campaigns/${campaign.id}`;
   const show = (value: string) => `${withQuery(path, { show: value })}#people`;
 
@@ -81,12 +79,12 @@ export async function CampaignReport({
           { label: "Sent", value: counts.sent.toLocaleString("en-GB"), hint: counts.notSent > 0 ? `${counts.notSent.toLocaleString("en-GB")} not sent` : `of ${counts.total.toLocaleString("en-GB")}` },
           {
             label: "Delivered",
-            value: unknown ? <span className="text-ink-4">–</span> : delivered.value.toLocaleString("en-GB"),
+            value: delivered.value?.toLocaleString("en-GB") ?? <span className="text-ink-4">–</span>,
             hint: unknown
               ? "Not known until Resend’s reports are set up"
               : delivered.isEstimate
                 ? "Sent, and did not bounce"
-                : `${percent(delivered.value, counts.sent)} of sent`,
+                : `${percent(delivered.of, counts.sent)} of sent`,
             href: unknown ? "/settings/integrations" : undefined,
           },
           { label: "Opened", value: counts.opened.toLocaleString("en-GB"), hint: campaign.trackOpens ? ofDelivered(counts.opened) : "Not counted", href: show("opened") },
