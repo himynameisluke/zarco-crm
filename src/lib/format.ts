@@ -98,6 +98,7 @@ export function formatMoneyCompact(pence: number | null | undefined, currency = 
     style: "currency",
     currency,
     notation: "compact",
+    minimumFractionDigits: 0,
     maximumFractionDigits: 1,
   })
     .format(pence / 100)
