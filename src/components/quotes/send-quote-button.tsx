@@ -22,10 +22,14 @@ type SendQuoteButtonProps = {
   quoteNumber: string;
   /** The address it will come from. Null when this person has no mailbox connected. */
   from: string | null;
+  /** Whether they can go and connect one now. */
+  canConnect: boolean;
   to: { name: string; email: string };
   subject: string;
   message: string;
   link: string;
+  /** What the quote goes out without: our own name and address. Null when it has both. */
+  missingDetails: { canAdd: boolean } | null;
 };
 
 /** Opens a window to check the email, then sends the quote with it. */
@@ -39,21 +43,38 @@ export function SendQuoteButton(props: SendQuoteButtonProps) {
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-xl">
-          {props.from ? <SendForm {...props} from={props.from} close={() => setOpen(false)} /> : <NoMailbox close={() => setOpen(false)} />}
+          {props.from ? <SendForm {...props} from={props.from} close={() => setOpen(false)} /> : <NoMailbox canConnect={props.canConnect} close={() => setOpen(false)} />}
         </DialogContent>
       </Dialog>
     </>
   );
 }
 
-function NoMailbox({ close }: { close: () => void }) {
+/** A quote can go out without these, so this only points at them. */
+export function MissingDetails({ canAdd }: { canAdd: boolean }) {
+  return (
+    <p className="rounded-md bg-warn-bg px-3 py-2 text-[13.5px] text-warn-text">
+      The quote does not show your company’s registered name and address yet.{" "}
+      {canAdd ? (
+        <Link href="/settings/workspace" className="link">
+          Add them in Company details
+        </Link>
+      ) : (
+        "An owner or admin can add them in Settings, Company details."
+      )}
+    </p>
+  );
+}
+
+function NoMailbox({ canConnect, close }: { canConnect: boolean; close: () => void }) {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Connect your mailbox to send this</DialogTitle>
+        <DialogTitle>{canConnect ? "Connect your mailbox to send this" : "You cannot send email from here yet"}</DialogTitle>
         <DialogDescription>
-          Quotes go out from your own address, so that replies come back to you. Connect it in Settings, Connections, or
-          reconnect it there if Microsoft has signed it out.
+          {canConnect
+            ? "Quotes go out from your own address, so that replies come back to you. Connect it in Settings, Connections, or reconnect it there if Microsoft has signed it out."
+            : "Quotes go out from your own address, so that replies come back to you. An owner or admin has to set up Microsoft 365 before you can connect it."}
         </DialogDescription>
       </DialogHeader>
       <p className="text-ink-3">
@@ -64,9 +85,11 @@ function NoMailbox({ close }: { close: () => void }) {
         <button type="button" className="btn" onClick={close}>
           Close
         </button>
-        <Link href="/settings/integrations" className="btn btn-primary">
-          Connect my mailbox
-        </Link>
+        {canConnect ? (
+          <Link href="/settings/integrations" className="btn btn-primary">
+            Connect my mailbox
+          </Link>
+        ) : null}
       </DialogFooter>
     </>
   );
@@ -80,6 +103,7 @@ function SendForm({
   subject,
   message,
   link,
+  missingDetails,
   close,
 }: SendQuoteButtonProps & { from: string; close: () => void }) {
   const form = useActionForm(action, {
@@ -90,11 +114,12 @@ function SendForm({
   });
   const errors = form.state?.fieldErrors;
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-4" noValidate>
+    <form {...form.props} className="grid gap-4" noValidate>
       <DialogHeader>
         <DialogTitle>Send quote {quoteNumber}</DialogTitle>
         <DialogDescription>From {from}</DialogDescription>
       </DialogHeader>
+      {missingDetails ? <MissingDetails {...missingDetails} /> : null}
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="To" htmlFor="send-email" error={errors?.toEmail}>
           <input

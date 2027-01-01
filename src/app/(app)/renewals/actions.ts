@@ -5,8 +5,10 @@ import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 
 import { audit } from "@/lib/audit";
+import { becomeCustomer } from "@/lib/crm/customers";
 import { db } from "@/lib/db";
-import { activities, contracts, deals } from "@/lib/db/schema";
+import { activities, contacts, contracts, deals } from "@/lib/db/schema";
+import { announceWin, changeDealStageIn } from "@/lib/deals/stage";
 import { formErrors, formValues, moneyField, STALE_ERROR, type FormState } from "@/lib/forms";
 import { formatDateShort, formatMoney } from "@/lib/format";
 import { isUuid } from "@/lib/ids";
@@ -28,6 +30,7 @@ import {
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Contract = typeof contracts.$inferSelect;
+type Deal = typeof deals.$inferSelect;
 type Result = { error?: string } | void;
 
 const GONE = "This contract has been deleted.";
@@ -48,24 +51,26 @@ async function lockContract(tx: Tx, workspaceId: string, id: string): Promise<Co
   return contract;
 }
 
-/** Writes on the timelines of the company and the deal a contract belongs to. */
+/** Writes on the timelines of the company and the deal a contract belongs to, and of the deal it was renewed by. */
 async function record(
   tx: Tx,
   workspace: CurrentWorkspace,
-  contract: Pick<Contract, "id" | "organizationId" | "dealId">,
+  contract: Pick<Contract, "id" | "organizationId" | "dealId"> & { renewalDealId?: string | null },
   entry: { subject: string; body?: string; type?: "note" | "status_change" },
 ) {
+  const dealIds = new Set([contract.dealId, contract.renewalDealId].filter((d) => typeof d === "string"));
   const subjects = [
-    contract.organizationId ? { subjectType: "organization" as const, subjectId: contract.organizationId } : null,
-    contract.dealId ? { subjectType: "deal" as const, subjectId: contract.dealId } : null,
-  ].filter((s) => s !== null);
+    ...(contract.organizationId ? [{ subjectType: "organization" as const, subjectId: contract.organizationId }] : []),
+    ...[...dealIds].map((subjectId) => ({ subjectType: "deal" as const, subjectId })),
+  ];
   if (subjects.length === 0) return;
   await tx.insert(activities).values(
     subjects.map((subject) => ({
       ...subject,
       workspaceId: workspace.id,
       type: entry.type ?? "note",
-      source: "manual" as const,
+      // Written by the CRM: a record of what was done, not a note to edit.
+      source: "system" as const,
       subject: entry.subject.slice(0, 200),
       body: entry.body,
       metadata: { contractId: contract.id },
@@ -118,6 +123,7 @@ export async function createContract(_: FormState, formData: FormData): Promise<
       .values({ ...values, workspaceId: workspace.id })
       .returning();
     await record(tx, workspace, contract, { subject: `Contract added: ${contract.name}`, body: terms(contract) });
+    if (contract.status === "active") await becomeCustomer(tx, workspace.id, contract);
     return contract.id;
   });
   revalidate();
@@ -155,24 +161,45 @@ async function recordStatus(tx: Tx, workspace: CurrentWorkspace, contract: Contr
   });
 }
 
-/** Starts a new term on the same contract. The term it replaces is kept in its history. */
+/**
+ * Starts a new term on the same contract. The term it replaces is kept in its
+ * history, and goes on counting from there if it has not run out yet. The
+ * renewal deal is done with, so the next renewal can have its own. If it is
+ * still open it is marked as won, unless the person unticked that.
+ */
 export async function renewContract(id: string, version: string, _: FormState, formData: FormData): Promise<FormState> {
   const workspace = await requireCurrentWorkspace();
   const parsed = renewFormSchema.safeParse(formValues(formData));
   if (!parsed.success) return formErrors(parsed.error);
+  const { winDealFrom } = parsed.data;
 
-  const error = await db.transaction(async (tx) => {
+  const { error, won } = await db.transaction(async (tx): Promise<{ error?: string; won?: Deal }> => {
     const before = await lockContract(tx, workspace.id, id);
-    if (!before) return GONE;
-    if (before.updatedAt.toISOString() !== version) return STALE_ERROR;
-    if (before.billingPeriod === "one_off") return "One-off work does not renew. Add a new contract instead.";
+    if (!before) return { error: GONE };
+    if (before.updatedAt.toISOString() !== version) return { error: STALE_ERROR };
+    if (before.billingPeriod === "one_off") return { error: "One-off work does not renew. Add a new contract instead." };
     const next = {
       startDate: nextTerm({ start: before.startDate, end: before.endDate }).start,
       endDate: parsed.data.endDate,
       valuePence: parsed.data.valuePence ?? null,
     };
     const problem = contractProblem({ ...before, ...next });
-    if (problem) return `The new term starts on ${formatDateShort(next.startDate)}, so it must end after that.`;
+    if (problem) return { error: `The new term starts on ${formatDateShort(next.startDate)}, so it must end after that.` };
+
+    let won: Deal | undefined;
+    if (winDealFrom && before.renewalDealId) {
+      const yearly = yearlyPence(next.valuePence, before.billingPeriod);
+      const result = await changeDealStageIn(tx, {
+        workspaceId: workspace.id,
+        dealId: before.renewalDealId,
+        userId: workspace.userId,
+        from: winDealFrom,
+        move: { to: "won" },
+        valueIfEmpty: yearly ? { pence: yearly, currency: before.currency } : undefined,
+      });
+      if (!result.ok) return { error: "Somebody has just changed the renewal deal. Reload the page to see it, then renew." };
+      won = result.deal;
+    }
 
     const now = new Date();
     await tx
@@ -199,9 +226,12 @@ export async function renewContract(id: string, version: string, _: FormState, f
       tx,
     );
     await record(tx, workspace, before, { subject: `Contract renewed: ${before.name}`, body: terms({ ...before, ...next }) });
+    return { won };
   });
   if (error) return { error };
+  if (won) await announceWin(won, workspace.userId);
   revalidate(id);
+  for (const path of ["/", "/deals", "/reports"]) revalidatePath(path);
   return null;
 }
 
@@ -273,6 +303,20 @@ export async function createRenewalDeal(
       const message = "Enter what the renewal is worth over a year";
       return { error: message, fieldErrors: { valuePence: message } };
     }
+    // Whoever we dealt with last time, if they are still at the company.
+    const [contact] = contract.dealId && contract.organizationId
+      ? await tx
+          .select({ id: contacts.id })
+          .from(deals)
+          .innerJoin(contacts, eq(contacts.id, deals.primaryContactId))
+          .where(
+            and(
+              eq(deals.id, contract.dealId),
+              eq(deals.workspaceId, workspace.id),
+              eq(contacts.organizationId, contract.organizationId),
+            ),
+          )
+      : [];
     const [deal] = await tx
       .insert(deals)
       .values({
@@ -284,6 +328,7 @@ export async function createRenewalDeal(
         currency: contract.currency,
         closeDate: contract.endDate,
         organizationId: contract.organizationId,
+        primaryContactId: contact?.id,
         ownerId: contract.ownerId ?? workspace.userId,
       })
       .returning({ id: deals.id });
@@ -291,7 +336,7 @@ export async function createRenewalDeal(
     await tx.insert(activities).values({
       workspaceId: workspace.id,
       type: "note",
-      source: "manual",
+      source: "system",
       subjectType: "deal",
       subjectId: deal.id,
       subject: `Renewal of ${contract.name}`.slice(0, 200),

@@ -38,7 +38,7 @@ function FieldForm({ entity, field, onDone }: { entity: CustomEntity; field?: Cu
   const errors = form.state?.fieldErrors;
   const [type, setType] = useState<CustomFieldType>(field?.type ?? "text");
   return (
-    <form onSubmit={form.onSubmit} noValidate className="grid gap-4">
+    <form {...form.props} noValidate className="grid gap-4">
       <DialogHeader>
         <DialogTitle>{field ? `Edit ${field.label}` : "Add a field"}</DialogTitle>
       </DialogHeader>

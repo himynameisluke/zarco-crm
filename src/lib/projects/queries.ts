@@ -210,18 +210,19 @@ export async function overviewMetrics(workspaceId: string, now: Date = new Date(
       .from(tasks)
       .where(and(eq(tasks.workspaceId, workspaceId), eq(tasks.subjectType, "project"))),
     db
-      .select({ kind: projectRisks.kind, status: projectRisks.status })
+      .select({ projectId: projectRisks.projectId, kind: projectRisks.kind, status: projectRisks.status })
       .from(projectRisks)
       .where(eq(projectRisks.workspaceId, workspaceId)),
   ]);
   const tasksOf = Map.groupBy(taskRows, (task) => task.projectId);
+  const finished = new Set(projectRows.filter((p) => p.status === "completed").map((p) => p.id));
   return computeProjectMetrics(
     projectRows.map(({ id, progressManual, ...project }) => ({
       ...project,
       progress: progressManual ?? computeProgress(tasksOf.get(id) ?? []),
     })),
-    taskRows,
-    riskRows,
+    taskRows.map((task) => ({ ...task, projectFinished: task.projectId !== null && finished.has(task.projectId) })),
+    riskRows.map((risk) => ({ ...risk, projectFinished: finished.has(risk.projectId) })),
     now,
   );
 }

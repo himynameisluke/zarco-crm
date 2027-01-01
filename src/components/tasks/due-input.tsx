@@ -36,7 +36,7 @@ export function DueInput({ id, defaultValue = "", error, className }: DueInputPr
           id={id}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Due: fri, 3 feb"
+          placeholder="Due, such as fri"
           aria-label="Due date"
           aria-describedby={hintId}
           aria-invalid={bad}
@@ -45,7 +45,7 @@ export function DueInput({ id, defaultValue = "", error, className }: DueInputPr
         <button
           type="button"
           aria-label="Choose a date"
-          className="grid size-7 shrink-0 place-items-center rounded-md text-ink-4 hover:bg-sunken hover:text-ink"
+          className="grid size-7 shrink-0 place-items-center rounded-md text-ink-4 hover:bg-sunken hover:text-ink pointer-coarse:size-10"
           onClick={() => picker.current?.showPicker()}
         >
           <CalendarDays size={15} aria-hidden />

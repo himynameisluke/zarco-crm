@@ -77,8 +77,8 @@ export function CalendarSwitch({ on }: { on: boolean }) {
       <span>
         <span className="font-medium">Use my calendar too</span>
         <span className="block text-[13px] text-ink-3">
-          Meetings with customers show on the home page, and on the customer&apos;s timeline once they are over. Private
-          appointments never do.
+          Meetings with customers show to the team on the home page, and on the customer&apos;s timeline once they are over.
+          Private appointments never do.
         </span>
       </span>
     </label>
@@ -88,7 +88,7 @@ export function CalendarSwitch({ on }: { on: boolean }) {
 export function SignatureForm({ signature }: { signature: string }) {
   const form = useActionForm(saveMySignature, { onSuccess: () => toast.success("Signature saved") });
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-2">
+    <form {...form.props} className="grid gap-2">
       <p className="text-[13px] font-semibold text-ink-2">Signature</p>
       <RichTextEditor
         name="signature"
@@ -98,7 +98,7 @@ export function SignatureForm({ signature }: { signature: string }) {
         minHeight={96}
       />
       <FormError>{form.state?.error}</FormError>
-      <SubmitButton tone="plain" pending={form.pending} className="justify-self-start">
+      <SubmitButton tone="plain" pending={form.pending} className="justify-self-end">
         Save signature
       </SubmitButton>
     </form>
@@ -128,7 +128,7 @@ export function DisconnectButton({ mailboxId, email, isOwn }: { mailboxId: strin
               />
               <span>
                 Also delete the email and meetings it brought into the CRM. This cannot be undone here, but connecting again
-                brings back the last 90 days.
+                brings back the last 90 days. Your private addresses stay private.
               </span>
             </label>
           ) : null}

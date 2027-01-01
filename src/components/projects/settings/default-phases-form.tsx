@@ -15,7 +15,7 @@ export function DefaultPhasesForm({ phases: saved, version }: { phases: string[]
   const form = useActionForm(saveDefaultPhases, { onSuccess: () => void toast.success("Usual phases saved") });
   const names = phases.map((phase) => phase.name);
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-3">
+    <form {...form.props} className="grid gap-3">
       <input type="hidden" name="phases" value={JSON.stringify(names)} />
       {version ? <input type="hidden" name="version" value={version} /> : null}
       <div>

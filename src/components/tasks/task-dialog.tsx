@@ -1,6 +1,6 @@
 "use client";
 
-import { useId } from "react";
+import { useId, useState } from "react";
 
 import { deleteTask, updateTask } from "@/app/(app)/tasks/actions";
 import { ConfirmButton } from "@/components/kit/confirm-button";
@@ -38,6 +38,8 @@ type TaskDialogProps = { task: TaskItem; people: TaskPerson[]; onClose: () => vo
 export function TaskDialog({ task, people, onClose }: TaskDialogProps) {
   const id = useId();
   const form = useActionForm(updateTask.bind(null, task.id), { onSuccess: onClose });
+  // The one that the fields were filled in from, even if the page behind is refreshed.
+  const [version] = useState(task.version);
   const errors = form.state?.fieldErrors;
   const gone = task.assignedTo && !people.some((p) => p.id === task.assignedTo);
   return (
@@ -47,7 +49,8 @@ export function TaskDialog({ task, people, onClose }: TaskDialogProps) {
           <DialogTitle>Edit task</DialogTitle>
           <DialogDescription className="sr-only">Change the task, then save it.</DialogDescription>
         </DialogHeader>
-        <form onSubmit={form.onSubmit} noValidate className="grid gap-4">
+        <form {...form.props} noValidate className="grid gap-4">
+          <input type="hidden" name="version" value={version} />
           <FormError>{form.state?.fieldErrors ? null : form.state?.error}</FormError>
           <Field label="What needs doing" htmlFor={`${id}-title`} error={errors?.title}>
             <input
@@ -60,7 +63,7 @@ export function TaskDialog({ task, people, onClose }: TaskDialogProps) {
             />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Due" htmlFor={`${id}-due`}>
+            <Field label="Due" htmlFor={`${id}-due`} optional>
               <DueInput id={`${id}-due`} defaultValue={dueText(task.dueAt)} error={errors?.due} />
             </Field>
             <Field label="Who it is for" htmlFor={`${id}-who`} error={errors?.assignedTo}>
@@ -87,7 +90,7 @@ export function TaskDialog({ task, people, onClose }: TaskDialogProps) {
                 ))}
               </select>
             </Field>
-            {task.status === "done" ? null : (
+            {task.status === "done" || task.status === "cancelled" ? null : (
               <Field label="Status" htmlFor={`${id}-status`}>
                 <select id={`${id}-status`} name="status" defaultValue={task.status} className="input">
                   {(["todo", "in_progress", "blocked"] as const).map((s) => (
@@ -99,7 +102,7 @@ export function TaskDialog({ task, people, onClose }: TaskDialogProps) {
               </Field>
             )}
           </div>
-          <Field label="What it is about" error={errors?.subjectId}>
+          <Field label="What it is about" optional error={errors?.subjectId}>
             <SubjectPicker
               defaultValue={
                 task.subject && {

@@ -1,11 +1,13 @@
 "use server";
 
-import { and, desc, eq, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 
 import { db } from "@/lib/db";
 import { contacts, deals, organizations, projects } from "@/lib/db/schema";
 import { isUuid } from "@/lib/ids";
+import { hasEveryWord, hasPhone, matchRank, textOf } from "@/lib/search/match";
+import { RANK, searchTerms } from "@/lib/search/text";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 
 import { contactName } from "./names";
@@ -13,15 +15,12 @@ import { contactName } from "./names";
 export type EntityKind = "contact" | "organization" | "deal" | "project";
 export type EntityOption = { id: string; label: string; sublabel?: string };
 
-/** Case-insensitive "contains", with % and _ taken literally. */
-const contains = (column: PgColumn | SQL, query: string) =>
-  sql`${column} ilike ${`%${query.replace(/[\\%_]/g, "\\$&")}%`}`;
-
 /**
  * Records for a picker: the best matches for what was typed, or the most
  * recently edited ones before anything is. Searching on the server means a
  * picker reaches every record and not just the newest 200. With
- * `companyFirst`, a company's id, that company's own records come first.
+ * `companyFirst`, a company's id, that company's own records come first, but
+ * never before one that is called exactly what was typed.
  */
 export async function searchEntities(
   kind: EntityKind,
@@ -29,13 +28,26 @@ export async function searchEntities(
   companyFirst?: string,
 ): Promise<EntityOption[]> {
   const workspace = await requireCurrentWorkspace();
-  const q = query.trim().slice(0, 100);
   const LIMIT = 20;
-  const ownFirst = (column: PgColumn) =>
-    isUuid(companyFirst) ? [sql`(${column} is not distinct from ${companyFirst}::uuid) desc`] : [];
+  const terms = searchTerms(query);
+  // Nothing but punctuation was typed, and nothing is called that.
+  if (!terms && query.trim()) return [];
+  const matching = (columns: SQLWrapper[], phone?: PgColumn) =>
+    terms ? sql`(${phone ? hasPhone(phone, terms) : sql`false`} or ${hasEveryWord(textOf(...columns), terms)})` : undefined;
+  const bestFirst = (name: SQLWrapper, updatedAt: PgColumn, { exact = [], company }: { exact?: PgColumn[]; company?: PgColumn } = {}): SQL[] => {
+    const rank = terms ? matchRank(name, terms, ...exact) : undefined;
+    return [
+      ...(rank ? [sql`(${rank}) = ${sql.raw(String(RANK.exact))} desc`] : []),
+      ...(company && isUuid(companyFirst) ? [sql`(${company} is not distinct from ${companyFirst}::uuid) desc`] : []),
+      ...(rank ? [sql`${rank} asc`] : []),
+      desc(updatedAt),
+    ];
+  };
 
   if (kind === "contact") {
     const fullName = sql`concat_ws(' ', ${contacts.firstName}, ${contacts.lastName})`;
+    // As contactName() shows it: somebody with no name goes by their address.
+    const name = sql`coalesce(nullif(trim(${fullName}), ''), ${contacts.email})`;
     const rows = await db
       .select({
         id: contacts.id,
@@ -49,10 +61,10 @@ export async function searchEntities(
       .where(
         and(
           eq(contacts.workspaceId, workspace.id),
-          q ? or(contains(fullName, q), contains(contacts.email, q), contains(organizations.name, q)) : undefined,
+          matching([fullName, contacts.email, organizations.name, contacts.title], contacts.phone),
         ),
       )
-      .orderBy(...ownFirst(contacts.organizationId), desc(contacts.updatedAt))
+      .orderBy(...bestFirst(name, contacts.updatedAt, { exact: [contacts.email], company: contacts.organizationId }))
       .limit(LIMIT);
     return rows.map((r) => ({
       id: r.id,
@@ -68,10 +80,13 @@ export async function searchEntities(
       .where(
         and(
           eq(organizations.workspaceId, workspace.id),
-          q ? or(contains(organizations.name, q), contains(organizations.domain, q)) : undefined,
+          matching(
+            [organizations.name, organizations.domain, organizations.companyNumber, organizations.city, organizations.postcode],
+            organizations.phone,
+          ),
         ),
       )
-      .orderBy(desc(organizations.updatedAt))
+      .orderBy(...bestFirst(organizations.name, organizations.updatedAt, { exact: [organizations.domain] }))
       .limit(LIMIT);
     return rows.map((r) => ({ id: r.id, label: r.name, sublabel: r.domain ?? undefined }));
   }
@@ -84,10 +99,10 @@ export async function searchEntities(
     .where(
       and(
         eq(table.workspaceId, workspace.id),
-        q ? or(contains(table.name, q), contains(organizations.name, q)) : undefined,
+        matching([table.name, organizations.name]),
       ),
     )
-    .orderBy(...ownFirst(table.organizationId), desc(table.updatedAt))
+    .orderBy(...bestFirst(table.name, table.updatedAt, { company: table.organizationId }))
     .limit(LIMIT);
   return rows.map((r) => ({ id: r.id, label: r.name, sublabel: r.company ?? undefined }));
 }

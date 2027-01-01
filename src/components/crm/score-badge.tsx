@@ -12,10 +12,12 @@ type ScoreBadgeProps = {
   score: number;
   /** The reasons, if the page has them. Otherwise they are fetched when it opens. */
   parts?: Score["parts"];
+  /** Says "Score" in front, where no column heading does. */
+  labelled?: boolean;
 };
 
 /** A contact's score. Hover, tap or press Enter to see how it is made up. */
-export function ScoreBadge({ contactId, score, parts }: ScoreBadgeProps) {
+export function ScoreBadge({ contactId, score, parts, labelled }: ScoreBadgeProps) {
   const [fresh, setFresh] = useState<Score | "failed">();
   const shown: Score | undefined = parts ? { score, parts } : fresh === "failed" ? undefined : fresh;
   const value = shown?.score ?? score;
@@ -34,8 +36,9 @@ export function ScoreBadge({ contactId, score, parts }: ScoreBadgeProps) {
         openOnHover
         delay={250}
         aria-label={`Score ${value} out of 100. Show why`}
-        className="t-num -ml-1.5 inline-flex h-7 items-center gap-1.5 rounded-md px-1.5 text-[13px] font-semibold hover:bg-sunken pointer-coarse:h-[40px]"
+        className="t-num -ml-1.5 inline-flex h-7 items-center gap-1.5 rounded-md px-1.5 text-[13px] font-semibold hover:bg-sunken pointer-coarse:h-10"
       >
+        {labelled ? <span className="font-normal text-ink-3">Score</span> : null}
         <span className="h-1.5 w-8 overflow-hidden rounded-full bg-line" aria-hidden>
           <span className="block h-full rounded-full bg-link" style={{ width: `${value}%` }} />
         </span>

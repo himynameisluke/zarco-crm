@@ -25,7 +25,7 @@ export function InviteForm({ roles, workspaceName }: { roles: WorkspaceRole[]; w
 
   return (
     <div className="grid gap-3">
-      <form onSubmit={form.onSubmit} className="grid gap-3 sm:grid-cols-[1fr_150px_auto] sm:items-start">
+      <form {...form.props} className="grid gap-3 sm:grid-cols-[1fr_150px_auto] sm:items-start">
         <Field label="Email" htmlFor="invite-email" error={form.state?.fieldErrors?.email}>
           <input id="invite-email" name="email" type="email" className="input" autoComplete="off" required />
         </Field>

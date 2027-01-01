@@ -5,13 +5,14 @@ import { db } from "@/lib/db";
 import { contacts, organizations } from "@/lib/db/schema";
 import { carryOptOut } from "@/lib/email/suppressions";
 import { formErrors, type FormState, formValues, joinErrors, STALE_ERROR, unchangedSince } from "@/lib/forms";
+import { attachContacts } from "@/lib/email/threads";
 import { entityInWorkspace } from "@/lib/mcp/scope";
 import { isWorkspaceMember } from "@/lib/workspace/members";
 
 import { contactSchema } from "./contacts-form";
 import { getCustomFields, mergeCustom, parseCustomFields } from "./custom-fields";
 import { contactName } from "./names";
-import { toDomain, workDomain } from "./organizations-names";
+import { ownDomain, workDomain } from "./organizations-names";
 import { refreshScores } from "./score-refresh";
 import type { Viewer } from "./views";
 
@@ -19,6 +20,7 @@ import type { Viewer } from "./views";
 
 /** A record that looks like the one being typed. */
 export type SimilarRecord = { id: string; name: string; detail: string; reason: string };
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Saved = { id: string } | { problem: NonNullable<FormState> };
 
 const problem = (field: string, error: string): { problem: NonNullable<FormState> } => ({
@@ -62,18 +64,56 @@ async function unseenTwin(viewer: Viewer, email: string | null | undefined, form
   return twin ? problem("email", `${contactName(twin)} already has this address. Save again to keep both.`) : null;
 }
 
+type ContactValues = Omit<typeof contacts.$inferInsert, "id" | "workspaceId">;
+
+/** Adds a contact, for the form and for an assistant: with the mail we already had with them, and a score. */
+export async function addContact(workspaceId: string, values: ContactValues): Promise<{ id: string }> {
+  const [row] = await db.insert(contacts).values({ ...values, workspaceId }).returning({ id: contacts.id });
+  if (values.email) await attachContacts(workspaceId, [row.id]);
+  await refreshScores([row.id]);
+  return row;
+}
+
+/**
+ * Changes a contact, for the form and for an assistant. False if they have gone,
+ * or changed since `version`. An opt-out goes with them to a new address.
+ * `onNewAddress` is part of the same save.
+ */
+export async function changeContact(
+  workspaceId: string,
+  id: string,
+  changes: Partial<ContactValues>,
+  { version, onNewAddress }: { version?: string; onNewAddress?: (tx: Tx) => Promise<void> } = {},
+): Promise<boolean> {
+  const mine = and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId));
+  const saved = await db.transaction(async (tx) => {
+    const [before] = await tx.select({ email: contacts.email }).from(contacts).where(mine).for("update");
+    const [row] = await tx
+      .update(contacts)
+      .set({ ...changes, updatedAt: new Date() })
+      .where(and(mine, unchangedSince(contacts.updatedAt, version)))
+      .returning({ email: contacts.email });
+    if (!row) return null;
+    const isNewAddress = (row.email ?? "").toLowerCase() !== (before.email ?? "").toLowerCase();
+    if (isNewAddress) {
+      await carryOptOut(workspaceId, before.email, row.email, tx);
+      await onNewAddress?.(tx);
+    }
+    return { isNewAddress, email: row.email };
+  });
+  if (!saved) return false;
+  if (saved.isNewAddress && saved.email) await attachContacts(workspaceId, [id]);
+  await refreshScores([id]);
+  return true;
+}
+
 export async function saveNewContact(viewer: Viewer, formData: FormData): Promise<Saved> {
   const form = await readContactForm(viewer, formData);
   if ("problem" in form) return form;
   const twin = await unseenTwin(viewer, form.values.email, formData);
   if (twin) return twin;
   const { ownerId = viewer.userId, ...values } = form.values;
-  const [row] = await db
-    .insert(contacts)
-    .values({ ...values, ownerId, custom: mergeCustom({}, form.custom), workspaceId: viewer.id })
-    .returning({ id: contacts.id });
-  await refreshScores([row.id]);
-  return row;
+  return addContact(viewer.id, { ...values, ownerId, custom: mergeCustom({}, form.custom) });
 }
 
 export async function saveContact(viewer: Viewer, id: string, formData: FormData): Promise<Saved> {
@@ -86,18 +126,9 @@ export async function saveContact(viewer: Viewer, id: string, formData: FormData
     const twin = await unseenTwin(viewer, form.values.email, formData, id);
     if (twin) return twin;
   }
-  const row = await db.transaction(async (tx) => {
-    const [saved] = await tx
-      .update(contacts)
-      .set({ ...form.values, custom: mergeCustom(before.custom, form.custom), updatedAt: new Date() })
-      .where(and(mine, unchangedSince(contacts.updatedAt, String(formData.get("version")))))
-      .returning({ id: contacts.id, email: contacts.email });
-    if (saved) await carryOptOut(viewer.id, before.email, saved.email, tx);
-    return saved && { id: saved.id };
-  });
-  if (!row) return { problem: { error: STALE_ERROR } };
-  await refreshScores([id]);
-  return row;
+  const changes = { ...form.values, custom: mergeCustom(before.custom, form.custom) };
+  const saved = await changeContact(viewer.id, id, changes, { version: String(formData.get("version")) });
+  return saved ? { id } : { problem: { error: STALE_ERROR } };
 }
 
 export type TypedContact = { firstName: string; lastName: string; email: string };
@@ -154,7 +185,7 @@ export async function quickCompany(viewer: Viewer, name: string, email?: string)
     .values({
       workspaceId: viewer.id,
       name: name.trim().slice(0, 200),
-      domain: email ? workDomain(email) : toDomain(name),
+      domain: email ? workDomain(email) : ownDomain(name),
       ownerId: viewer.userId,
     })
     .returning({ id: organizations.id, label: organizations.name });

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Download, Plus, RefreshCw } from "lucide-react";
 
-import { DEAL_STAGE_LABELS, type DealStage } from "@/app/(app)/deals/schema";
+import { DEAL_STAGE_LABELS } from "@/app/(app)/deals/schema";
 import { EmptyState } from "@/components/empty-state";
 import { SearchFilter, SelectFilter } from "@/components/kit/list-filters";
 import { Page, Section, TableWrap } from "@/components/kit/page";
@@ -12,6 +12,7 @@ import { StatStrip } from "@/components/kit/stat-strip";
 import { Topbar } from "@/components/nav/topbar";
 import { LapseButton, RenewalDealButton, RenewButton } from "@/components/renewals/renewal-actions";
 import { daysUntil } from "@/lib/dates/business";
+import { formatTotals, inWhole, otherCurrencies } from "@/lib/deals/totals";
 import { formVersion } from "@/lib/forms";
 import { formatDateShort, formatMoney } from "@/lib/format";
 import { oneParam } from "@/lib/ids";
@@ -19,6 +20,7 @@ import { inDays, nextTerm } from "@/lib/renewals/dates";
 import { getEndedContracts, getRenewals, type RenewalRow } from "@/lib/renewals/queries";
 import type { RenewalBand } from "@/lib/renewals/rules";
 import { getRecurringRevenue } from "@/lib/reports/recurring";
+import { contractYearlyPence, type ContractTerm } from "@/lib/reports/recurring-figures";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
@@ -97,9 +99,9 @@ async function Running({ workspaceId, params, page, hrefFor }: ViewProps) {
   ]);
 
   const decide = rows.filter((r) => r.band === "ended");
-  const coming = rows.filter((r) => r.band !== "ended");
+  const coming = GROUPS.flatMap((band) => rows.filter((r) => r.band === band));
   const shown = coming.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  const others = revenue.otherCurrencies.map((o) => formatMoney(o.arrPence, o.currency)).join(", ");
+  const others = otherCurrencies(inWhole(revenue.arr));
 
   if (rows.length === 0 && !filtered) {
     return (
@@ -130,7 +132,7 @@ async function Running({ workspaceId, params, page, hrefFor }: ViewProps) {
           {
             label: `Ending in the next ${notice} days`,
             value: revenue.endingSoon,
-            hint: revenue.endingSoon ? `${formatMoney(Math.round(revenue.endingSoonArrPence / 100) * 100)} a year` : "Nothing due",
+            hint: revenue.endingSoon ? `${formatTotals(inWhole(revenue.endingSoonArr))} a year` : "Nothing due",
           },
           {
             label: "Renewed this quarter",
@@ -188,7 +190,7 @@ async function Running({ workspaceId, params, page, hrefFor }: ViewProps) {
       ) : null}
 
       {coming.length > 0 ? (
-        <Section title="By when they end" flush>
+        <Section title="By when they end or renew" flush>
           <RenewalsTable rows={shown} notice={notice} />
           <div className="px-4">
             <Pagination page={page} pageSize={PAGE_SIZE} total={coming.length} hrefFor={hrefFor} noun="contracts and licences" />
@@ -212,9 +214,10 @@ async function Running({ workspaceId, params, page, hrefFor }: ViewProps) {
 }
 
 const price = (r: RenewalRow) => {
-  if (r.contract) {
-    if (!r.contract.valuePence) return "No price";
-    return `${formatMoney(r.contract.valuePence, r.currency)} ${PER_PERIOD[r.contract.billingPeriod]}`;
+  const term = r.running ?? r.contract;
+  if (term) {
+    if (!term.valuePence) return "No price";
+    return `${formatMoney(term.valuePence, term.currency)} ${PER_PERIOD[term.billingPeriod]}`;
   }
   return r.licence ? `${formatMoney(r.licence.pricePence)} ${PER_PERIOD[r.licence.interval]}` : "";
 };
@@ -235,7 +238,7 @@ function Decision({ row }: { row: RenewalRow }) {
             <>
               {" "}
               <Link className="link" href={`/deals/${row.deal.id}`}>
-                Renewal deal: {DEAL_STAGE_LABELS[row.deal.stage as DealStage].toLowerCase()}
+                Renewal deal: {DEAL_STAGE_LABELS[row.deal.stage].toLowerCase()}
               </Link>
             </>
           ) : null}
@@ -246,6 +249,7 @@ function Decision({ row }: { row: RenewalRow }) {
           <RenewButton
             contract={{ ...contract, version: formVersion(contract.updatedAt) }}
             next={nextTerm({ start: contract.startDate, end: contract.endDate })}
+            deal={row.deal}
             className="btn btn-sm"
           />
           {row.deal ? null : <RenewalDealButton contract={contract} className="btn btn-sm" />}
@@ -260,7 +264,12 @@ function Decision({ row }: { row: RenewalRow }) {
   );
 }
 
+/** In the order the table shows them, after what has ended. */
+const GROUPS = ["soon", "notice", "later", "one-off", "rolling"] as const;
+
 function bandLabel(band: RenewalBand, notice: number): string {
+  if (band === "rolling") return "Renews by itself";
+  if (band === "one-off") return "One-off work";
   if (band === "soon") return "In the next 30 days";
   return band === "notice" ? `31 to ${notice} days` : notice > 30 ? `After ${notice} days` : "After 30 days";
 }
@@ -272,13 +281,13 @@ function RenewalsTable({ rows, notice }: { rows: RenewalRow[]; notice: number })
         <thead>
           <tr>
             <th>What</th>
-            <th>Ends</th>
+            <th>Ends or renews</th>
             <th className="hidden md:table-cell">What happens then</th>
             <th className="hidden text-right sm:table-cell">Price</th>
             <th className="text-right">A year</th>
           </tr>
         </thead>
-        {(["soon", "notice", "later"] as const).map((band) => {
+        {GROUPS.map((band) => {
           const mine = rows.filter((r) => r.band === band);
           if (mine.length === 0) return null;
           return (
@@ -328,15 +337,30 @@ function endsWhen(date: string): string {
 
 function WhatNext({ row }: { row: RenewalRow }) {
   if (row.standing === "one-off") return <span className="text-ink-3">The work finishes</span>;
-  if (row.deal) {
+  if (row.deal?.stage === "won" && row.contract) {
     return (
-      <Link className="link" href={`/deals/${row.deal.id}`}>
-        Renewal deal: {DEAL_STAGE_LABELS[row.deal.stage as DealStage].toLowerCase()}
+      <Link className="link" href={`/renewals/${row.contract.id}?renew=1`}>
+        Renewal deal won: renew it
       </Link>
     );
   }
-  if (row.contract?.autoRenew || row.licence?.interval === "monthly") return <span className="text-ink-2">Renews by itself</span>;
-  return row.band === "later" ? <span className="text-ink-3">Needs renewing</span> : <Pill tone="warn">Nobody has started</Pill>;
+  if (row.deal) {
+    return (
+      <Link className="link" href={`/deals/${row.deal.id}`}>
+        Renewal deal: {DEAL_STAGE_LABELS[row.deal.stage].toLowerCase()}
+      </Link>
+    );
+  }
+  if (row.band === "rolling") return <span className="text-ink-2">Starts its next term</span>;
+  if (row.kind === "licence") return <span className="text-ink-2">Renewed in the licensing portal</span>;
+  return row.waiting ? <Pill tone="warn">Nobody has started</Pill> : <span className="text-ink-3">Needs renewing</span>;
+}
+
+/** What changes when a contract that has been renewed early moves on to its new term. */
+function newPrice(next: ContractTerm, now: ContractTerm): string {
+  const yearly = contractYearlyPence(next);
+  const same = yearly === contractYearlyPence(now) && next.currency === now.currency;
+  return same ? "renewed" : `${formatMoney(yearly, next.currency)} from ${formatDateShort(next.startDate)}`;
 }
 
 /** What it adds to the total, and why when that is not its own price. */
@@ -350,6 +374,7 @@ function Yearly({ row }: { row: RenewalRow }) {
     <>
       {formatMoney(row.countedPence, row.standing === "in-licence" ? "GBP" : row.currency)}
       {row.standing === "in-licence" ? note("once, with its licence") : null}
+      {row.standing === "counted" && row.running && row.contract ? note(newPrice(row.contract, row.running)) : null}
     </>
   );
 }

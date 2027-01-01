@@ -5,6 +5,7 @@ import type { PgColumn } from "drizzle-orm/pg-core";
 import { COMPANY_KINDS, LEAD_SOURCES, LIFECYCLE_STAGES } from "@/lib/crm/vocabulary";
 import { db } from "@/lib/db";
 import { contacts, emailCampaigns, mailingListMembers, mailingLists, organizations } from "@/lib/db/schema";
+import { attachContacts } from "@/lib/email/threads";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
 
 import type { PastedPerson } from "./addresses";
@@ -148,7 +149,8 @@ export async function addPasted(args: {
   createUnknown: boolean;
 }): Promise<{ added: number; created: number; unknown: number }> {
   const { workspaceId, userId, people, createUnknown } = args;
-  return db.transaction(async (tx) => {
+  const created: string[] = [];
+  const result = await db.transaction(async (tx) => {
     const known = await contactsByEmail(tx, workspaceId, people.map((p) => p.email));
     const unknown = people.filter((p) => !known.has(p.email));
     const ids = people.map((p) => known.get(p.email)).filter((id): id is string => Boolean(id));
@@ -162,12 +164,15 @@ export async function addPasted(args: {
             })),
           )
           .returning({ id: contacts.id });
-        ids.push(...rows.map((r) => r.id));
+        created.push(...rows.map((r) => r.id));
       }
+      ids.push(...created);
     }
     const added = await addMembers(tx, { workspaceId, listId: args.listId, contactIds: ids, userId });
-    return { added, created: createUnknown ? unknown.length : 0, unknown: createUnknown ? 0 : unknown.length };
+    return { added, created: created.length, unknown: createUnknown ? 0 : unknown.length };
   });
+  await attachContacts(workspaceId, created);
+  return result;
 }
 
 /** Creates a fixed list with these people on it. */

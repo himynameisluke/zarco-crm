@@ -40,10 +40,10 @@ export function GrowthDealButton({
   }
   return (
     <FormDialog
-      trigger="Create deal"
+      trigger="New deal"
       triggerClassName={cn(className, TOUCH)}
       title="A deal for more licences"
-      submitLabel="Create deal"
+      submitLabel="Add deal"
       action={async (state, data) => {
         const result = await createGrowthDeal(accountId, state, data);
         made.current = result.href;
@@ -93,9 +93,9 @@ export function AccountTaskButton({
 }) {
   return (
     <FormDialog
-      trigger="Make a task"
+      trigger="Add task"
       triggerClassName={cn(className, TOUCH)}
-      title="Make a task"
+      title="Add a task"
       submitLabel="Add task"
       action={createAccountTask.bind(null, accountId)}
       onDone={() => toast.success("Task added")}

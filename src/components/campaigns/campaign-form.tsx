@@ -53,7 +53,7 @@ export function CampaignForm(props: CampaignFormProps) {
       : undefined;
 
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-4">
+    <form {...form.props} className="grid gap-4">
       <Section title="Who and from whom">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Campaign name" htmlFor="name" error={errors?.name} hint="Only you and your colleagues see it.">
@@ -183,12 +183,12 @@ export function CampaignForm(props: CampaignFormProps) {
       </Section>
       <FormError>{form.state?.error}</FormError>
       {props.version ? <input type="hidden" name="version" value={props.version} /> : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <SubmitButton pending={form.pending}>Save and review</SubmitButton>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <p className="mr-auto text-[13px] text-ink-3">Nothing is sent until you press Send on the next page.</p>
         <Link href={campaignId ? `/campaigns/${campaignId}` : "/campaigns"} className="btn">
           Cancel
         </Link>
-        <p className="text-[13px] text-ink-3">Nothing is sent until you press Send on the next page.</p>
+        <SubmitButton pending={form.pending}>Save and review</SubmitButton>
       </div>
     </form>
   );

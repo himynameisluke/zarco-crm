@@ -17,6 +17,7 @@ import { getWorkspaceMembers } from "@/lib/workspace/members";
 import { ConnectResult } from "./microsoft-connect-result";
 import { CalendarSwitch, DisconnectButton, PauseButton, SignatureForm, SyncNowButton } from "./microsoft-mailbox-controls";
 import { MicrosoftAppForm } from "./microsoft-app-form";
+import { PrivateAddresses } from "./private-addresses";
 import type { IntegrationCardProps } from "./types";
 
 const STATUS: Record<MailboxSummary["status"], { label: string; tone: Tone }> = {
@@ -50,10 +51,22 @@ export async function MicrosoftCard({ workspaceId, userId, isAdmin }: Integratio
           <Connected workspaceId={workspaceId} mailbox={mailbox} isSetUp={isSetUp} />
         ) : isSetUp ? (
           <div className="grid justify-items-start gap-3">
-            <p className="text-ink-2">
-              You sign in with Microsoft, and the CRM looks through the last 90 days. It keeps only email with people and
-              companies that are in the CRM. Everything else, and anything between colleagues, is left where it is.
-            </p>
+            <p className="text-ink-2">You sign in with Microsoft, and the CRM looks through the last 90 days.</p>
+            <ul className="grid list-disc gap-1.5 pl-5 text-ink-2">
+              <li>
+                <strong>The whole team can read</strong> every email it keeps, which is your email with people and companies in
+                the CRM: in the inbox under Everyone&apos;s, on the customer&apos;s page, in search and through AI assistants.
+                They see your meetings with them too.
+              </li>
+              <li>
+                <strong>Only you see</strong> who else you write to. They are suggested to you as contacts, by name, address and
+                last subject. Nothing else of that email is kept.
+              </li>
+              <li>
+                <strong>Nobody sees</strong> email between colleagues, or with anybody you keep private. You can list those here
+                once you are connected, which also takes out what came in before.
+              </li>
+            </ul>
             {/* A plain link: it leaves the CRM for Microsoft's sign-in page. */}
             <a href="/api/mailbox/connect" className="btn btn-primary">
               Connect your mailbox
@@ -134,7 +147,10 @@ async function Connected({
             label: "Last checked",
             value: isFirst ? "Looking through the last 90 days. You can leave this page." : formatAgo(mailbox.lastSyncedAt),
           },
-          { label: "In the CRM", value: `${messages.n.toLocaleString("en-GB")} ${messages.n === 1 ? "email" : "emails"}` },
+          {
+            label: "In the CRM",
+            value: `${messages.n.toLocaleString("en-GB")} ${messages.n === 1 ? "email" : "emails"}, which the whole team can read`,
+          },
         ]}
       />
       {mailbox.lastError ? (
@@ -153,6 +169,7 @@ async function Connected({
         <DisconnectButton mailboxId={mailbox.id} email={mailbox.email} isOwn />
       </div>
       <CalendarSwitch on={mailbox.syncCalendar} />
+      <PrivateAddresses entries={mailbox.privateAddresses} />
       <SignatureForm signature={mailbox.signatureHtml ?? ""} />
     </div>
   );

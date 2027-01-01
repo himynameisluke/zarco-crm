@@ -16,13 +16,14 @@ const SHOWN = 8;
 const SENDS_PER_THREAD = 3;
 
 /** Email threads with a contact, company or deal, and how our emails to them did. */
-export async function RecordEmails({ workspaceId, subject }: { workspaceId: string; subject: SubjectRef }) {
+export async function RecordEmails({ workspaceId, userId, subject }: { workspaceId: string; userId: string; subject: SubjectRef }) {
   const [{ threads, total }, loose, boxes] = await Promise.all([
     threadsOf(workspaceId, subject, SHOWN),
     looseSends(workspaceId, subject, SHOWN),
     subject.type === "contact" ? listMailboxes(workspaceId) : [],
   ]);
   const sends = await sendsIn(workspaceId, threads.map((t) => t.id));
+  const canLook = boxes.some((b) => b.userId === userId && b.status === "active");
   const isEmpty = threads.length === 0 && loose.length === 0;
   // The company's page has its own words for having nothing yet.
   if (isEmpty && subject.type === "organization") return null;
@@ -31,15 +32,19 @@ export async function RecordEmails({ workspaceId, subject }: { workspaceId: stri
     <Section
       title="Email"
       flush
-      action={
-        boxes.some((b) => b.status === "active") ? <FindPastMailButton contactId={subject.id} /> : undefined
-      }
+      action={canLook ? <FindPastMailButton contactId={subject.id} /> : undefined}
     >
       {isEmpty ? (
         <p className="px-4 pb-4 text-[13.5px] text-ink-3">
           {subject.type === "deal"
             ? "No email about this deal yet. Email you send from here is filed with it."
             : "No email yet. New email with them shows here by itself."}
+        </p>
+      ) : null}
+      {!canLook && boxes.some((b) => b.status === "active") ? (
+        <p className="px-4 pb-4 text-[13px] text-ink-3">
+          Earlier email can be fetched from a connected mailbox, and only by its owner. Yours is not connected, so ask a colleague
+          who has written to them to open this page.
         </p>
       ) : null}
       {threads.length > 0 ? (

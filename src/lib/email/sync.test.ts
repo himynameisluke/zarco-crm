@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 type Message = Record<string, unknown> & { id: string; internetMessageId: string; isDraft?: boolean };
-const graph = vi.hoisted(() => ({ inbox: [] as unknown[], all: [] as unknown[], down: null as Error | null, unreadable: new Map<string, Error>() }));
+const graph = vi.hoisted(() => ({ inbox: [] as unknown[], all: [] as unknown[], down: null as Error | null, unreadable: new Map<string, Error>(), read: [] as string[] }));
 // A mailbox of its own. Everything but what Microsoft would say is real.
 vi.mock("@/lib/microsoft/graph", async (original) => {
   const real = await original<typeof import("@/lib/microsoft/graph")>();
@@ -15,6 +15,7 @@ vi.mock("@/lib/microsoft/graph", async (original) => {
       if (path.endsWith("/messages/delta")) return { value: path.includes("/inbox/") ? graph.inbox : [], "@odata.deltaLink": "caught up" };
       if (path === "caught up") return { value: [], "@odata.deltaLink": path };
       const id = /^\/me\/messages\/(.+)$/.exec(path)?.[1];
+      if (id) graph.read.push(id);
       if (id && graph.unreadable.has(id)) throw graph.unreadable.get(id);
       if (id) return (graph.inbox as Message[]).find((m) => m.id === id);
       const messageId = /^internetMessageId eq '(.+)'$/.exec(query.$filter ?? "")?.[1];
@@ -27,7 +28,7 @@ vi.mock("@/lib/microsoft/graph", async (original) => {
 
 import { db } from "@/lib/db";
 import * as t from "@/lib/db/schema";
-import { one, testDatabase, testWorkspace, type TestWorkspace } from "@/lib/db/workspace.fixture";
+import { one, testDatabase, testWorkspace, whereSaid, type TestWorkspace } from "@/lib/db/workspace.fixture";
 import { GraphError } from "@/lib/microsoft/graph";
 
 import { testMailbox } from "./mailbox.fixture";
@@ -53,7 +54,7 @@ describe.skipIf(!testDatabase)("reading a mailbox, against a real database", () 
   };
 
   beforeEach(async () => {
-    Object.assign(graph, { inbox: [], all: [], down: null, unreadable: new Map() });
+    Object.assign(graph, { inbox: [], all: [], down: null, unreadable: new Map(), read: [] });
     vi.spyOn(console, "error").mockImplementation(() => {});
     ws = await testWorkspace();
     mailboxId = (await testMailbox(ws, { syncCalendar: false })).id;
@@ -96,6 +97,23 @@ describe.skipIf(!testDatabase)("reading a mailbox, against a real database", () 
     expect(suggested.map((s) => s.email)).toEqual(["another@elsewhere.test"]);
   });
 
+  it("does not even open what has somebody on it whom the owner keeps private, and is not held up by it", async () => {
+    await db.update(t.mailboxes).set({ privateAddresses: ["private.test"] }).where(eq(t.mailboxes.id, mailboxId));
+    const address = (name: string) => ({ emailAddress: { address: `${name}@private.test`, name: "Sam Private" } });
+    const kept: string[] = [
+      arrives("Between ourselves", { from: address("sam") }),
+      arrives("Between ourselves", { ccRecipients: [address("sam")] }),
+      arrives("Between ourselves", { body: { contentType: "text", content: "a\u0000b" }, ccRecipients: [address("alex")] }),
+    ];
+    graph.unreadable.set(kept[0], new GraphError(500, "fault", "Microsoft 365 is having trouble."));
+    arrives("Open to all");
+    expect(await sync()).toMatchObject({ status: "ok", stored: 1 });
+    expect(graph.read.filter((id) => kept.includes(id))).toEqual([]);
+    expect(await whereSaid(ws.id, "sam@private.test")).toEqual([]);
+    expect(await whereSaid(ws.id, "Sam Private")).toEqual([]);
+    expect(await whereSaid(ws.id, "Between ourselves")).toEqual([]);
+  });
+
   it("tells its owner once when it has failed for over an hour, whatever the reason", async () => {
     const told = () => db.select().from(t.notifications).where(and(eq(t.notifications.workspaceId, ws.id), eq(t.notifications.kind, "sync_problem")));
     graph.down = new GraphError(429, "slow", "Microsoft asked us to slow down.", new Date(Date.now() - 1000));
@@ -126,6 +144,11 @@ describe.skipIf(!testDatabase)("reading a mailbox, against a real database", () 
     await sync();
     expect(await reason()).toBe(noAnswer("mailbox"));
     graph.all = [{ ...draft, isDraft: false }];
+    const keep = (privateAddresses: string[]) => db.update(t.mailboxes).set({ privateAddresses }).where(eq(t.mailboxes.id, mailboxId));
+    await keep(["acme.test"]);
+    await sync();
+    expect(await reason()).toBe(noAnswer("mailbox"));
+    await keep([]);
     await sync();
     expect(await reason()).toBeNull();
   });

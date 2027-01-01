@@ -1,8 +1,7 @@
 import "server-only";
-import { and, count, desc, eq, gte, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { contactName } from "@/lib/crm/names";
-import { businessDateString } from "@/lib/dates/business";
 import { db } from "@/lib/db";
 import {
   contacts,
@@ -19,6 +18,8 @@ import {
   workspaceMembers,
 } from "@/lib/db/schema";
 import { addUp } from "@/lib/deals/totals";
+import { overdueInSql } from "@/lib/finance/overdue";
+import { getWorkspaceSettings, hasCompanyDetails } from "@/lib/workspace/settings";
 
 import { combineEngagement, type Engagement } from "./engagement";
 
@@ -63,24 +64,13 @@ export async function getRepliesWaiting(workspaceId: string, userId: string | un
   };
 }
 
-/**
- * What customers owe on invoices that are past their due date. Goes by the
- * date as well as the status, which is only as fresh as the last sync.
- */
+/** What customers owe on invoices that are past their due date. */
 export async function getOverdueInvoices(workspaceId: string) {
   const rows = await db
     .select({ currency: invoices.currency, total: invoices.totalPence, paid: invoices.paidPence })
     .from(invoices)
-    .where(
-      and(
-        eq(invoices.workspaceId, workspaceId),
-        or(
-          eq(invoices.status, "overdue"),
-          and(inArray(invoices.status, ["issued", "partially_paid"]), lt(invoices.dueDate, businessDateString())),
-        ),
-      ),
-    );
-  const owed = rows.map((r) => ({ currency: r.currency, pence: Math.max(0, r.total - r.paid) }));
+    .where(and(eq(invoices.workspaceId, workspaceId), overdueInSql()));
+  const owed = rows.map((r) => ({ currency: r.currency, pence: r.total - r.paid }));
   return { count: rows.length, owed: addUp(owed) };
 }
 
@@ -146,7 +136,7 @@ export async function getEngagement(workspaceId: string, userId: string | undefi
       })),
       ...viewed.flatMap((q) =>
         q.at
-          ? [{ who: q.recipientName ?? q.companyName, did: "viewed" as const, what: q.quoteNumber, href: `/quotes/${q.id}`, at: q.at }]
+          ? [{ who: q.recipientName ?? q.companyName, did: "opened_quote" as const, what: q.quoteNumber, href: `/quotes/${q.id}`, at: q.at }]
           : [],
       ),
     ],
@@ -159,7 +149,8 @@ export type SetupStep = { key: string; label: string; detail: string; href: stri
 /** The first things to do in a new workspace, and which of them are done. */
 export async function getSetupSteps(workspaceId: string, userId: string): Promise<SetupStep[]> {
   const has = (query: Promise<unknown[]>) => query.then((rows) => rows.length > 0);
-  const [mailbox, company, colleague, invite, licensing] = await Promise.all([
+  const [settings, mailbox, company, colleague, invite, licensing] = await Promise.all([
+    getWorkspaceSettings(workspaceId),
     has(
       db
         .select({ id: mailboxes.id })
@@ -191,6 +182,14 @@ export async function getSetupSteps(workspaceId: string, userId: string): Promis
     ),
   ]);
   return [
+    {
+      key: "details",
+      label: "Add your company details",
+      detail: "Your registered name and address go on every quote and marketing email.",
+      href: "/settings/workspace",
+      done: hasCompanyDetails(settings),
+      adminOnly: true,
+    },
     {
       key: "mailbox",
       label: "Connect your mailbox",

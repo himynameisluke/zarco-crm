@@ -7,6 +7,8 @@ import { emailSends, mailboxes, type EmailAddress } from "@/lib/db/schema";
 import { matchMessage, type Match } from "@/lib/email/matching";
 import { stripTracking } from "@/lib/email/message-view";
 import { noAnswer } from "@/lib/email/outcome";
+import { hasPrivate } from "@/lib/email/private";
+import { privateList } from "@/lib/email/private-list";
 import { htmlToText, snippetOf } from "@/lib/email/sanitize";
 import { loadDirectory, loadUs, storeMessages } from "@/lib/email/threads";
 import type { EmailTransport, OutgoingEmail, SendResult } from "@/lib/email/transport";
@@ -14,6 +16,7 @@ import { GraphClient, GraphError } from "@/lib/microsoft/graph";
 import type { GraphMessage } from "@/lib/microsoft/message";
 import { TokenError } from "@/lib/microsoft/oauth";
 import { MailboxUnavailable } from "@/lib/microsoft/tokens";
+import { ofRealWorkspace } from "@/lib/workspace/real";
 
 type Mailbox = typeof mailboxes.$inferSelect;
 
@@ -44,6 +47,7 @@ export async function getMailboxTransport(workspaceId: string, mailboxId: string
       and(
         eq(mailboxes.id, mailboxId),
         eq(mailboxes.workspaceId, workspaceId),
+        ofRealWorkspace(mailboxes.workspaceId),
         inArray(mailboxes.status, ["active", "paused"]),
       ),
     );
@@ -68,6 +72,10 @@ async function sendFrom(box: Mailbox, email: OutgoingEmail, sendId: string): Pro
   const graph = new GraphClient(box.id, Date.now() + 30_000);
   let draft: Draft;
   try {
+    // Whoever asked has been told why already, if it is their own mailbox. This is for a colleague's campaign.
+    if (hasPrivate(await privateList(box.id), { from: email.from, to: email.to, cc: email.cc ?? [], bcc: email.bcc })) {
+      return { ok: false, error: "Not sent: this mailbox does not write to them from the CRM.", retryable: false };
+    }
     draft = await writeDraft(graph, email);
     // Saved first: an answer can arrive before we have finished here.
     await db.update(emailSends).set({ internetMessageId: draft.internetMessageId }).where(eq(emailSends.id, sendId));
@@ -79,7 +87,10 @@ async function sendFrom(box: Mailbox, email: OutgoingEmail, sendId: string): Pro
   } catch (error) {
     const fate = await whatHappened(graph, draft.id, error);
     if (fate === "unknown") return { ok: false, error: noAnswer("mailbox"), retryable: false, unsure: true };
-    if (fate === "not sent") return refusal(error);
+    if (fate === "not sent") {
+      await graph.delete(draftPath(draft.id)).catch(() => undefined);
+      return refusal(error);
+    }
   }
   try {
     await saveSent(box, email, draft, sendId);

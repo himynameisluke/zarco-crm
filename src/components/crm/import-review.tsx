@@ -11,16 +11,24 @@ import {
   importFields,
   readCompanyRow,
   readContactRow,
-  repeatedEmails,
   toImportRow,
   type ImportPolicy,
   type ImportRow,
 } from "@/lib/crm/import";
-import type { ImportSettings } from "@/lib/crm/import-run";
+import {
+  companyLookup,
+  companyPlanner,
+  contactLookup,
+  contactPlanner,
+  type ImportLookup,
+  type ImportSettings,
+  type KnownRecords,
+  type RowPlan,
+} from "@/lib/crm/import-plan";
 import { counted } from "@/lib/crm/views";
 import { cn } from "@/lib/utils";
 
-import { checkImportRows } from "./import-actions";
+import { lookUpForImport } from "./import-actions";
 import type { Sheet } from "./import-file";
 import type { ImportContext } from "./import-wizard";
 import { TagInput } from "./tag-input";
@@ -33,9 +41,7 @@ type ImportReviewProps = ImportContext & {
 
 /** How many rows the preview lists, problems first. */
 const PREVIEW = 50;
-const CHECK_ROWS = 1000;
-/** All that telling whether a row is here already needs. */
-const IDENTIFYING = ["email", "name", "domain", "website"];
+const LOOK_UP_ROWS = 1000;
 
 /** The second step: what each column is, what to do with people who are here already, and what is wrong. */
 export function ImportReview({ entity, customFields, members, tags, me, sheet, onBack, onStart }: ImportReviewProps) {
@@ -52,22 +58,39 @@ export function ImportReview({ entity, customFields, members, tags, me, sheet, o
     () => sheet.rows.map((row, i) => toImportRow(i + sheet.firstRow, row, columns)),
     [sheet, columns],
   );
-  const existing = useExisting(entity, rows);
-  const checked = useMemo(() => {
-    const repeats = repeatedEmails(rows);
-    return rows.map((row) => {
-      const read = isContacts ? readContactRow(row, customFields) : readCompanyRow(row, customFields);
-      const first = repeats.get(row.n);
-      return { row, errors: read.errors, warnings: first ? [...read.warnings, `Same email address as row ${first}`] : read.warnings };
-    });
-  }, [rows, isContacts, customFields]);
+  const read = useMemo(
+    () => (isContacts ? { contacts: rows.map((r) => ({ n: r.n, ...readContactRow(r, customFields) })) } : { companies: rows.map((r) => ({ n: r.n, ...readCompanyRow(r, customFields) })) }),
+    [rows, isContacts, customFields],
+  );
+  const { known, failed } = useKnown(entity, read, columns);
+  // The import plans each row with the same functions, so this is what it will do.
+  const plans = useMemo(() => {
+    if (!known) return null;
+    const rules = { policy, ownerId: ownerId || null, tags: batchTags, createCompanies };
+    const newId = (kind: string) => `new ${kind}`;
+    return read.contacts
+      ? read.contacts.map(contactPlanner(known, rules, members, newId))
+      : read.companies.map(companyPlanner(known, rules, members, newId));
+  }, [known, read, policy, ownerId, batchTags, createCompanies, members]);
 
-  const bad = checked.filter((c) => c.errors.length > 0).length;
-  const warned = checked.filter((c) => c.errors.length === 0 && c.warnings.length > 0).length;
+  const checked = rows.map((row, i) => {
+    const { errors, warnings } = (read.contacts ?? read.companies)[i];
+    const plan: RowPlan<unknown> | undefined = plans?.[i];
+    return { row, plan, bad: errors.length > 0, notes: plan?.notes ?? (errors.length > 0 ? errors : warnings) };
+  });
+  const bad = checked.filter((c) => c.bad).length;
+  const warned = checked.filter((c) => !c.bad && c.notes.length > 0).length;
   const good = checked.length - bad;
-  const listed = (onlyProblems ? checked.filter((c) => c.errors.length + c.warnings.length > 0) : checked).slice(0, PREVIEW);
+  const listed = (onlyProblems ? checked.filter((c) => c.notes.length > 0) : checked).slice(0, PREVIEW);
   const used = columns.flatMap((key) => fields.find((f) => f.key === key) ?? []);
-  const noun = (n: number) => (isContacts ? counted(n, "contact") : counted(n, "company", "companies"));
+  const count = (...results: RowPlan<unknown>["result"][]) => plans?.filter((p) => results.includes(p.result)).length ?? 0;
+  const counts: Array<[number, string]> = [
+    [count("added"), "new"],
+    [count("updated"), "updated"],
+    [count("unchanged", "skipped"), "left as they are"],
+    [bad, "cannot be imported"],
+  ];
+  const companiesAdded = plans?.filter((p) => p.newCompany).length ?? 0;
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
@@ -111,7 +134,7 @@ export function ImportReview({ entity, customFields, members, tags, me, sheet, o
           <fieldset className="sm:col-span-2">
             <legend className="mb-1.5 text-[13px] font-semibold text-ink-2">
               {isContacts ? "People who are here already" : "Companies that are here already"}
-              {existing === null ? "" : ` (${existing.size.toLocaleString("en-GB")} in this file)`}
+              {plans ? ` (${plans.filter((p) => p.match && !p.match.row).length.toLocaleString("en-GB")} in this file)` : ""}
             </legend>
             <div className="grid gap-2 sm:grid-cols-3">
               {IMPORT_POLICIES.map((p) => (
@@ -135,8 +158,8 @@ export function ImportReview({ entity, customFields, members, tags, me, sheet, o
             </div>
             <p className="mt-1.5 text-[12.5px] text-ink-3">
               {isContacts
-                ? "People are matched by email address, or by name and company if the row has no address."
-                : "Companies are matched by domain, and then by name."}
+                ? "People are matched by email address, or by name and company if the row has no address. Two different names at one address are two people."
+                : "Companies are matched by domain if the names agree, and then by name."}
             </p>
           </fieldset>
           <Field label="Owner of new ones" htmlFor="import-owner" hint="Used where the file does not name one.">
@@ -167,13 +190,19 @@ export function ImportReview({ entity, customFields, members, tags, me, sheet, o
       <Section
         title="Preview"
         flush
-        description={[
-          `${noun(good)} ready`,
-          bad ? `${counted(bad, "row")} cannot be imported` : null,
-          warned ? `${counted(warned, "row")} to look at` : null,
-        ]
-          .filter(Boolean)
-          .join(", ")}
+        description={
+          plans
+            ? [
+                ...counts.filter(([n]) => n > 0).map(([n, what]) => `${n.toLocaleString("en-GB")} ${what}`),
+                companiesAdded > 0 ? `${counted(companiesAdded, "new company", "new companies")}` : null,
+                warned > 0 ? `${counted(warned, "row")} to look at` : null,
+              ]
+                .filter(Boolean)
+                .join(", ")
+            : failed
+              ? "Could not check what is here already. The import checks again for itself."
+              : "Checking what is here already…"
+        }
         action={
           bad + warned > 0 ? (
             <label className="flex min-h-[40px] items-center gap-2 text-[13px]">
@@ -198,19 +227,13 @@ export function ImportReview({ entity, customFields, members, tags, me, sheet, o
               </tr>
             </thead>
             <tbody>
-              {listed.map(({ row, errors, warnings }) => (
+              {listed.map(({ row, plan, bad: leftOut, notes }) => (
                 <tr key={row.n}>
                   <td className="text-ink-3">{row.n}</td>
                   <td className="min-w-52 whitespace-normal">
-                    {errors.length > 0 ? (
-                      <Pill tone="crit">Left out</Pill>
-                    ) : existing?.has(row.n) ? (
-                      <Pill>{policy === "skip" ? "Here already, left as is" : "Here already, updated"}</Pill>
-                    ) : (
-                      <Pill tone="ok">New</Pill>
-                    )}
-                    {[...errors, ...warnings].map((text) => (
-                      <p key={text} className={cn("mt-1 text-[12.5px]", errors.length ? "text-crit-text" : "text-warn-text")}>
+                    {leftOut ? <Pill tone="crit">Left out</Pill> : plan ? <WhatHappens plan={plan} /> : <Pill>{failed ? "Ready" : "Checking"}</Pill>}
+                    {notes.map((text) => (
+                      <p key={text} className={cn("mt-1 text-[12.5px]", leftOut ? "text-crit-text" : "text-warn-text")}>
                         {text}
                       </p>
                     ))}
@@ -248,33 +271,82 @@ export function ImportReview({ entity, customFields, members, tags, me, sheet, o
             })
           }
         >
-          Import {noun(good)}
+          Import {counted(good, "row")}
         </button>
       </div>
     </div>
   );
 }
 
-/** The row numbers that are in the CRM already, or null until that is known. */
-function useExisting(entity: ImportContext["entity"], rows: ImportRow[]): Set<number> | null {
-  const [found, setFound] = useState<{ rows: ImportRow[]; numbers: Set<number> } | null>(null);
+const DONE_TO_IT: Partial<Record<RowPlan<unknown>["result"], string>> = {
+  updated: "updated",
+  unchanged: "nothing to add",
+  skipped: "left as is",
+};
+
+/** What the import does with one row, and what it joins it to. */
+function WhatHappens({ plan }: { plan: RowPlan<unknown> }) {
+  const { result, match, under } = plan;
+  return (
+    <>
+      {result === "added" ? (
+        <Pill tone="ok">New</Pill>
+      ) : (
+        <Pill>
+          {match?.row ? `Same as row ${match.row}` : "Here already"}, {DONE_TO_IT[result]}
+        </Pill>
+      )}
+      {match && !match.row ? <p className="mt-1 text-[12.5px] text-ink-3">{match.name}</p> : null}
+      {under ? <p className="mt-1 text-[12.5px] text-ink-3">Goes under {under}</p> : null}
+    </>
+  );
+}
+
+type ReadRows = {
+  contacts?: Array<ReturnType<typeof readContactRow>>;
+  companies?: Array<ReturnType<typeof readCompanyRow>>;
+};
+
+/** The records the rows could be. Nothing until that is known, or if it cannot be. */
+function useKnown(entity: ImportContext["entity"], read: ReadRows, columns: string[]): { known: KnownRecords | null; failed: boolean } {
+  const [answer, setAnswer] = useState<{ read: ReadRows; known: KnownRecords | null } | null>(null);
   useEffect(() => {
     let current = true;
-    const slim = rows.map(({ n, cells }) => ({
-      n,
-      cells: Object.fromEntries(Object.entries(cells).filter(([key]) => IDENTIFYING.includes(key)).map(([k, v]) => [k, v.slice(0, 300)])),
-    }));
     void (async () => {
-      const numbers = new Set<number>();
-      for (let i = 0; i < slim.length && current; i += CHECK_ROWS) {
-        for (const n of await checkImportRows(entity, slim.slice(i, i + CHECK_ROWS))) numbers.add(n);
+      const found: KnownRecords = { companies: [], contacts: [] };
+      const asked = new Set<string>();
+      const fresh = (kind: keyof ImportLookup, keys: string[]) =>
+        keys.filter((key) => !asked.has(`${kind} ${key}`) && asked.add(`${kind} ${key}`));
+      const seen = new Set<string>();
+      const firstTime = ({ id }: { id: string }) => !seen.has(id) && seen.add(id);
+      for (let i = 0; i < (read.contacts ?? read.companies ?? []).length && current; i += LOOK_UP_ROWS) {
+        const all = read.contacts
+          ? contactLookup(read.contacts.slice(i, i + LOOK_UP_ROWS))
+          : companyLookup((read.companies ?? []).slice(i, i + LOOK_UP_ROWS));
+        const answer = await lookUpForImport(
+          entity,
+          {
+            emails: fresh("emails", all.emails),
+            people: fresh("people", all.people),
+            companies: fresh("companies", all.companies),
+            domains: fresh("domains", all.domains),
+          },
+          columns.filter(Boolean),
+        );
+        found.companies.push(...answer.companies.filter(firstTime));
+        found.contacts.push(...answer.contacts.filter(firstTime));
       }
-      if (current) setFound({ rows, numbers });
-      // The preview does without the count if this fails. The import matches for itself.
-    })().catch(() => undefined);
+      return found;
+    })().then(
+      (known) => current && setAnswer({ read, known }),
+      () => current && setAnswer({ read, known: null }),
+    );
     return () => {
       current = false;
     };
-  }, [entity, rows]);
-  return found?.rows === rows ? found.numbers : null;
+    // The columns are in `read`, which is made afresh when one changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entity, read]);
+  const settled = answer?.read === read;
+  return { known: settled ? answer.known : null, failed: settled && !answer.known };
 }

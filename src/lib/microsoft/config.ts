@@ -28,3 +28,8 @@ export async function getMicrosoftApp(workspaceId: string): Promise<MicrosoftApp
   const { tenantId, clientId } = integration?.config ?? {};
   return tenantId && clientId && clientSecret ? { tenantId, clientId, clientSecret } : null;
 }
+
+/** Whether this person can go and connect their mailbox now. A member has to wait until an admin has set Microsoft 365 up. */
+export async function canConnectMailbox(workspace: { id: string; role: string }): Promise<boolean> {
+  return workspace.role !== "member" || (await getMicrosoftApp(workspace.id)) !== null;
+}

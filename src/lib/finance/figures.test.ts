@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { ageOf, balancePence, daysLate, invoiceFigures, missingFrom, statusOn, type FigureInvoice } from "./figures";
+import { addUp } from "@/lib/deals/totals";
+
+import { ageOf, balancePence, daysLate, invoiceFigures, isOverdue, missingFrom, shownStatus, type FigureInvoice } from "./figures";
 
 const NOW = new Date("2027-01-10T12:00:00Z");
 const invoice = (over: Partial<FigureInvoice> = {}): FigureInvoice => ({
@@ -14,15 +16,24 @@ const invoice = (over: Partial<FigureInvoice> = {}): FigureInvoice => ({
   payments: [],
   ...over,
 });
+const gbp = (pence: number) => [{ currency: "GBP", pence }];
 const payment = (amountPence: number, receivedAt: string) => ({ amountPence, receivedAt, method: "bank_transfer", reference: null });
 
 describe("status", () => {
+  const on = (over: Partial<FigureInvoice>) => shownStatus(invoice(over), "2027-01-10");
+
   it("is overdue from the day after it was due", () => {
-    expect(statusOn("issued", "2027-01-10", "2027-01-10")).toBe("issued");
-    expect(statusOn("issued", "2027-01-09", "2027-01-10")).toBe("overdue");
-    expect(statusOn("partially_paid", "2027-01-09", "2027-01-10")).toBe("overdue");
-    for (const status of ["draft", "paid", "void"] as const) expect(statusOn(status, "2020-01-01", "2027-01-10")).toBe(status);
-    expect(statusOn("overdue", "2027-02-01", "2027-01-10")).toBe("overdue");
+    expect(on({ dueDate: "2027-01-10" })).toBe("issued");
+    expect(on({ dueDate: "2027-01-09" })).toBe("overdue");
+    expect(on({ dueDate: "2027-01-09", status: "partially_paid", paidPence: 5 })).toBe("overdue");
+    for (const status of ["draft", "paid", "void"] as const) expect(on({ status, dueDate: "2020-01-01" })).toBe(status);
+  });
+
+  it("goes by the date and what is left to pay, whatever the other system calls it", () => {
+    expect(on({ status: "overdue", dueDate: "2027-02-01" })).toBe("issued");
+    expect(on({ status: "overdue", dueDate: "2027-02-01", paidPence: 20_000 })).toBe("partially_paid");
+    expect(on({ status: "partially_paid", dueDate: "2027-01-01", paidPence: 120_000 })).toBe("partially_paid");
+    expect(isOverdue(invoice({ status: "overdue", dueDate: "2027-01-01", paidPence: 120_000 }), "2027-01-10")).toBe(false);
   });
 
   it("only an open invoice has anything left to pay", () => {
@@ -47,7 +58,7 @@ describe("ageing", () => {
 
 describe("figures", () => {
   it("has nothing to say about no invoices", () => {
-    expect(invoiceFigures([], NOW)).toMatchObject({ owed: { pence: 0, count: 0 }, averageDaysToPay: null, otherCurrencies: [] });
+    expect(invoiceFigures([], NOW)).toMatchObject({ owed: { totals: [], count: 0 }, averageDaysToPay: null });
   });
 
   it("splits what is owed by how late it is, and the parts add up", () => {
@@ -59,11 +70,11 @@ describe("figures", () => {
       invoice({ status: "draft" }),
       invoice({ status: "void" }),
     ], NOW);
-    expect(f.owed).toEqual({ pence: 460_000, count: 4 });
-    expect(f.overdue).toEqual({ pence: 340_000, count: 3 });
-    expect(f.ages["1-30"]).toEqual({ pence: 240_000, count: 2 });
-    expect(f.ages["over-90"]).toEqual({ pence: 100_000, count: 1 });
-    expect(Object.values(f.ages).reduce((n, a) => n + a.pence, 0)).toBe(f.overdue.pence);
+    expect(f.owed).toEqual({ totals: gbp(460_000), count: 4 });
+    expect(f.overdue).toEqual({ totals: gbp(220_000), count: 2 });
+    expect(f.ages["1-30"]).toEqual({ totals: gbp(120_000), count: 1 });
+    expect(f.ages["over-90"]).toEqual({ totals: gbp(100_000), count: 1 });
+    expect(addUp(Object.values(f.ages).flatMap((a) => a.totals))).toEqual(f.overdue.totals);
   });
 
   it("counts money on the day it arrived, part payments included", () => {
@@ -72,7 +83,7 @@ describe("figures", () => {
       invoice({ status: "paid", paidPence: 120_000, paidAt: new Date("2027-01-05T10:00:00Z") }),
       invoice({ status: "paid", paidPence: 120_000, paidAt: new Date("2026-12-20T10:00:00Z") }),
     ], NOW);
-    expect(f.paidThisMonth).toEqual({ pence: 160_000, count: 2 });
+    expect(f.paidThisMonth).toEqual({ totals: gbp(160_000), count: 2 });
   });
 
   it("averages days to pay over the last year only", () => {
@@ -80,10 +91,12 @@ describe("figures", () => {
     expect(invoiceFigures([paid("2026-12-01", "2026-12-11T09:00:00Z"), paid("2026-11-01", "2026-12-01T09:00:00Z"), paid("2020-01-01", "2020-12-01T09:00:00Z")], NOW).averageDaysToPay).toBe(20);
   });
 
-  it("keeps other currencies apart", () => {
-    const f = invoiceFigures([invoice({ currency: "EUR" }), invoice({ currency: "EUR", status: "overdue" }), invoice({ currency: "USD", status: "paid" })], NOW);
-    expect(f.owed.pence).toBe(0);
-    expect(f.otherCurrencies).toEqual([{ currency: "EUR", owedPence: 240_000, overduePence: 120_000 }]);
+  it("keeps other currencies apart, and never leaves them out", () => {
+    const late = { dueDate: "2027-01-01" };
+    const f = invoiceFigures([invoice({ currency: "EUR" }), invoice({ currency: "EUR", ...late }), invoice(late), invoice({ currency: "USD", status: "paid" })], NOW);
+    expect(f.owed).toEqual({ totals: [...gbp(120_000), { currency: "EUR", pence: 240_000 }], count: 3 });
+    expect(f.overdue).toEqual({ totals: [...gbp(120_000), { currency: "EUR", pence: 120_000 }], count: 2 });
+    expect(f.ages["1-30"]).toEqual(f.overdue);
   });
 });
 

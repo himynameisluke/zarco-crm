@@ -52,7 +52,9 @@ export function CloseDialog({ subject, to, askValue, onCancel, onConfirm }: Clos
     const value = moneyField.safeParse(details.value);
     if (!value.success) found.value = value.error.issues[0].message;
     setErrors(found);
-    if (Object.keys(found).length === 0) onConfirm(details);
+    const first = ["lostChoice", "value", "closeDate"].find((name) => found[name]);
+    if (first) e.currentTarget.querySelector<HTMLElement>(`[name="${first}"]`)?.focus();
+    else onConfirm(details);
   }
 
   return (

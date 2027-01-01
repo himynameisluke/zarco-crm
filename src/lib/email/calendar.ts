@@ -8,6 +8,8 @@ import type { GraphClient } from "@/lib/microsoft/graph";
 
 import type { Us } from "./matching";
 import { describeMeeting, EVENT_FIELDS, eventPeople, readMeeting, type GraphEvent, type Meeting } from "./meetings";
+import { isPrivate } from "./private";
+import { holdPrivateList, privateList } from "./private-list";
 import { readSyncState, type SyncState } from "./sync-state";
 import { loadDirectory, onlyOpenDeal } from "./threads";
 
@@ -28,7 +30,10 @@ export async function syncCalendar(mailbox: Mailbox, graph: GraphClient, us: Us)
   const loggedTo = readSyncState(mailbox.syncState).calendarLoggedTo;
   // A day of overlap catches a meeting that was added or moved after the event.
   const from = loggedTo ? Date.parse(loggedTo) - DAY : now - LOOK_BACK_DAYS * DAY;
-  const events = await readEvents(graph, new Date(from), new Date(now + LOOK_AHEAD_DAYS * DAY));
+  const kept = await privateList(mailbox.id);
+  const events = (await readEvents(graph, new Date(from), new Date(now + LOOK_AHEAD_DAYS * DAY))).filter(
+    (e) => !eventPeople(e).some((p) => isPrivate(kept, p.email)),
+  );
   const directory = await loadDirectory(mailbox.workspaceId, events.flatMap(eventPeople).map((p) => p.email));
   const meetings = events.flatMap((e) => readMeeting(e, us, directory) ?? []);
   for (const meeting of meetings.filter((m) => Date.parse(m.endsAt) <= now)) await logMeeting(mailbox, meeting);
@@ -69,6 +74,8 @@ async function logMeeting(mailbox: Mailbox, meeting: Meeting) {
   if (!subjectId) return;
   const dealId = await onlyOpenDeal(workspaceId, meeting);
   await db.transaction(async (tx) => {
+    const kept = await holdPrivateList(mailbox.id, tx);
+    if (meeting.attendees.some((a) => isPrivate(kept, a.email))) return;
     const logged = await tx
       .insert(activities)
       .values({
@@ -127,7 +134,7 @@ export type UpcomingMeeting = {
 /** Meetings with customers that are on now or coming up in the next 30 days, soonest first. */
 export async function getUpcomingMeetings(workspaceId: string, userId?: string): Promise<UpcomingMeeting[]> {
   const boxes = await db
-    .select({ syncState: mailboxes.syncState })
+    .select({ syncState: mailboxes.syncState, kept: mailboxes.privateAddresses })
     .from(mailboxes)
     .where(
       and(
@@ -138,7 +145,9 @@ export async function getUpcomingMeetings(workspaceId: string, userId?: string):
       ),
     );
   const now = Date.now();
-  const all = boxes.flatMap((b) => readSyncState(b.syncState).upcoming).filter((m) => Date.parse(m.endsAt) > now);
+  const all = boxes
+    .flatMap((b) => readSyncState(b.syncState).upcoming.filter((m) => !m.attendees.some((a) => isPrivate(b.kept, a.email))))
+    .filter((m) => Date.parse(m.endsAt) > now);
   // Two of us in the same meeting is still one meeting.
   const meetings = [...new Map(all.map((m) => [`${m.id} ${m.startsAt}`, m])).values()].sort((a, b) =>
     a.startsAt.localeCompare(b.startsAt),

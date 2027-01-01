@@ -32,6 +32,8 @@ import { cleanAddress } from "./addresses";
 import { recordEmailEvent } from "./events";
 import { isUs, matchMessage, strangers, type Match, type Us } from "./matching";
 import { ownWords } from "./message-view";
+import { hasPrivate, isPrivate } from "./private";
+import { privateList } from "./private-list";
 import { htmlToText, snippetOf } from "./sanitize";
 import { readSyncState } from "./sync-state";
 import { loadDirectory, sendAnsweredBy, storeMessages, type NewMessage } from "./threads";
@@ -155,10 +157,11 @@ type Ingested = {
 
 /**
  * Saves the messages that concern the CRM and records what they mean for email
- * we sent: answers and failures. Messages we have already are skipped. An
- * answer counts even if the message itself is not kept, because it is from an
- * address we do not know, is marked private, or is in a conversation somebody
- * took out of the CRM.
+ * we sent: answers and failures. Messages we have already are skipped, and so
+ * are those with anybody the mailbox's owner keeps private. An answer counts
+ * even if the message itself is not kept, because it is from an address we do
+ * not know, is marked private, or is in a conversation somebody took out of the
+ * CRM.
  */
 export async function ingest(
   mailbox: Mailbox,
@@ -167,7 +170,8 @@ export async function ingest(
   us: Us,
 ): Promise<Ingested> {
   const removed = new Set(readSyncState(mailbox.syncState).removed);
-  const fresh = await withoutKnown(mailbox.id, envelopes);
+  const kept = await privateList(mailbox.id);
+  const fresh = (await withoutKnown(mailbox.id, envelopes)).filter((e) => !hasPrivate(kept, e));
   if (fresh.length === 0) return { stored: 0, strangers: [], held: [] };
 
   const read = reader(mailbox, graph);
@@ -204,7 +208,7 @@ export async function ingest(
     const details = await read.details(envelope.id, false);
     if (details) await recordReply(mailbox, envelope, details.headers);
   }
-  for (const bounce of bounces) await recordBounce(mailbox, read, bounce, us);
+  for (const bounce of bounces) await recordBounce(mailbox, read, bounce, us, kept);
   const stored = await storeEach(
     mailbox,
     messages.filter((m) => !m.details.isPrivate).map(({ envelope, match, details }) => toNewMessage(envelope, match, details, sends)),
@@ -388,12 +392,13 @@ async function sequenceEmailBefore(workspaceId: string, e: Envelope): Promise<ty
   return found?.send ?? null;
 }
 
-async function recordBounce(mailbox: Mailbox, read: Reader, e: Envelope, us: Us) {
+async function recordBounce(mailbox: Mailbox, read: Reader, e: Envelope, us: Us, kept: string[]) {
   const details = await read.details(e.id, true);
   if (!details) return;
   const notice = details.text ?? "";
   const named = header(details.headers, "X-Failed-Recipients");
   const failed = named ? cleanAddress(named) : failedAddress(notice, (email) => isUs(us, email));
+  if (failed && isPrivate(kept, failed)) return;
   const send = await sendAnsweredBy({
     workspaceId: mailbox.workspaceId,
     replyIds: repliesTo(details.headers),

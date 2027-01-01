@@ -15,11 +15,13 @@ import { db } from "@/lib/db";
 import { activities, contacts, dealContacts, deals, organizations, quotes } from "@/lib/db/schema";
 import { findDeals } from "@/lib/deals/queries";
 import { changeDealStage, createDealRecord, type StageResult } from "@/lib/deals/stage";
+import { formatMoneyExact } from "@/lib/format";
 import { dateField, formErrors, formValues, joinErrors, moneyField, STALE_ERROR, textField, type FormState } from "@/lib/forms";
 import { isClosed } from "@/lib/deals/transition";
 import { isUuid } from "@/lib/ids";
 import { entityInWorkspace } from "@/lib/mcp/scope";
 import { notify } from "@/lib/notifications/notify";
+import { acceptedInstead } from "@/lib/quotes/accepted";
 import { lostReasonText } from "@/lib/reports/lost-reason";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceMembers, isWorkspaceMember } from "@/lib/workspace/members";
@@ -46,6 +48,7 @@ async function stageError(result: StageResult, workspaceId: string, dealId: stri
   if (result.problem === "gone") return { error: GONE };
   if (result.problem === "stale") return { error: STALE_ERROR };
   if (result.problem === "invalid") return { error: result.message };
+  if (result.problem === "valued") return { error: "Somebody has just put a value on this deal. Check it, then mark it as won." };
   const [last] = await db
     .select({ by: activities.createdBy })
     .from(activities)
@@ -225,7 +228,7 @@ export async function moveDeal(id: string, input: MoveInput): Promise<Result> {
     from,
     move: { to, closeDate: closeDate ?? undefined, lostReason: lostReason(lostChoice, lostDetail) },
     // Only asked for when a deal is won without one.
-    set: value == null ? undefined : { valuePence: value },
+    valueIfEmpty: value == null ? undefined : { pence: value, orStop: true },
   });
   refresh(id);
   return stageError(result, workspace.id, id);
@@ -381,6 +384,65 @@ export async function updateDealField(id: string, field: InlineField, was: strin
   }
   refresh(id);
   return {};
+}
+
+const valueSchema = z.object({ valuePence: z.int().nullable(), currency: z.string() });
+const amountSchema = z.object({ pence: z.int(), currency: z.string() });
+
+/**
+ * Puts what the client accepted on the deal. Both amounts are the ones that
+ * were on screen: if the deal or its quotes have changed since, nothing is saved.
+ */
+export async function takeAcceptedValue(
+  id: string,
+  was: z.input<typeof valueSchema>,
+  accepted: z.input<typeof amountSchema>,
+): Promise<Result> {
+  const user = await requireUser();
+  const workspace = await requireCurrentWorkspace();
+  const shown = z.object({ was: valueSchema, accepted: amountSchema }).safeParse({ was, accepted });
+  if (!isUuid(id) || !shown.success) return { error: GONE };
+
+  const error = await db.transaction(async (tx) => {
+    const [deal] = await tx
+      .select({ valuePence: deals.valuePence, currency: deals.currency })
+      .from(deals)
+      .where(and(eq(deals.id, id), eq(deals.workspaceId, workspace.id)))
+      .for("update");
+    if (!deal) return GONE;
+    const onDeal = await tx
+      .select({
+        id: quotes.id,
+        status: quotes.status,
+        subtotalPence: quotes.subtotalPence,
+        currency: quotes.currency,
+        revisionOfId: quotes.revisionOfId,
+      })
+      .from(quotes)
+      .where(and(eq(quotes.dealId, id), eq(quotes.workspaceId, workspace.id)));
+    const use = acceptedInstead(deal, onDeal)?.use;
+    const same =
+      deal.valuePence === shown.data.was.valuePence &&
+      deal.currency === shown.data.was.currency &&
+      use?.pence === shown.data.accepted.pence &&
+      use.currency === shown.data.accepted.currency;
+    if (!same) return "Someone else has just changed this. Their change is now showing.";
+    const now = new Date();
+    await tx.update(deals).set({ valuePence: use.pence, currency: use.currency, updatedAt: now }).where(eq(deals.id, id));
+    await tx.insert(activities).values({
+      workspaceId: workspace.id,
+      type: "note",
+      source: "system",
+      subjectType: "deal",
+      subjectId: id,
+      subject: `Value set to what the client accepted, ${formatMoneyExact(use.pence, use.currency)}`,
+      body: deal.valuePence === null ? null : `It was ${formatMoneyExact(deal.valuePence, deal.currency)}.`,
+      createdBy: user.id,
+    });
+    return null;
+  });
+  refresh(id);
+  return error ? { error } : {};
 }
 
 const nextStepSchema = z.object({ nextStep: textField(300), nextStepDate: dateField, was: textField(300) });

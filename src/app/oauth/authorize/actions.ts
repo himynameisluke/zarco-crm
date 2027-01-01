@@ -13,10 +13,19 @@ import { requireCurrentWorkspace } from "@/lib/workspace/current";
 /**
  * The answer to "let this assistant in?". The request is checked again from the
  * start, because it came back by way of the browser. The workspace is the one
- * the person is in now, which the page names, and is never taken from the form.
+ * the person is in now. The form says which one the page named, and if that is
+ * another one by now, nobody has agreed to this one.
  */
-export async function decide(params: AuthorizeParams, _: FormState, formData: FormData): Promise<FormState> {
+export async function decide(
+  params: AuthorizeParams,
+  shownWorkspaceId: string,
+  _: FormState,
+  formData: FormData,
+): Promise<FormState> {
   const workspace = await requireCurrentWorkspace();
+  if (shownWorkspaceId !== workspace.id) {
+    return { error: `You have switched to ${workspace.name} since this page opened. Reload it, and check what it asks for.` };
+  }
   const limit = await rateLimit(`oauth-authorize:${workspace.userId}`, { limit: 20, windowSeconds: 10 * 60 });
   if (!limit.ok) return { error: "Too many attempts. Try again in a few minutes." };
 

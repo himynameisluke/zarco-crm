@@ -52,9 +52,10 @@ export function InviteRow({ id, email, workspaceName, detail, hasRunOut, canMana
               title={`Cancel the invite for ${email}?`}
               description="The link you sent stops working. You can invite them again."
               confirmLabel="Cancel invite"
+              cancelLabel="Keep invite"
               successMessage="Invite cancelled"
             >
-              Cancel
+              Cancel invite
             </ConfirmButton>
           </div>
         ) : null}

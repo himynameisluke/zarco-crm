@@ -73,7 +73,7 @@ export async function enrichOrganization(
 
   const key = await getIntegrationSecret(workspaceId, "companies_house");
   const found = await gather(company, currentFacts(company, readEnrichment(enrichment)), { key, workspaceId });
-  return save(workspaceId, organizationId, company, found);
+  return save(workspaceId, organizationId, company, found, { automatic });
 }
 
 /** Asks every source at once. One that fails keeps what it said last time. */
@@ -147,7 +147,13 @@ async function settle<T>(before: Finding<T> | undefined, work: Promise<T | null>
 }
 
 /** Saves what was found against the company as it is now, which may not be as it was when we started. */
-async function save(workspaceId: string, organizationId: string, looked: LookupCompany, found: Enrichment): Promise<boolean> {
+async function save(
+  workspaceId: string,
+  organizationId: string,
+  looked: LookupCompany,
+  found: Enrichment,
+  { automatic }: { automatic: boolean },
+): Promise<boolean> {
   return db.transaction(async (tx) => {
     const now = await lockCompany(tx, workspaceId, organizationId);
     if (!now) return false;
@@ -159,7 +165,7 @@ async function save(workspaceId: string, organizationId: string, looked: LookupC
       filled,
       dismissed,
     });
-    await write(tx, organizationId, now.company, facts);
+    await write(tx, organizationId, now.company, facts, { automatic });
     return true;
   });
 }
@@ -175,7 +181,13 @@ async function lockCompany(tx: Tx, workspaceId: string, organizationId: string) 
   return { company: company as LookupCompany, enrichment };
 }
 
-async function write(tx: Tx, organizationId: string, company: LookupCompany, facts: Enrichment) {
+async function write(
+  tx: Tx,
+  organizationId: string,
+  company: LookupCompany,
+  facts: Enrichment,
+  { automatic = false }: { automatic?: boolean } = {},
+) {
   const { changes, filled } = fillBlanks(company, facts);
   await tx
     .update(organizations)
@@ -183,8 +195,10 @@ async function write(tx: Tx, organizationId: string, company: LookupCompany, fac
       ...changes,
       enrichment: { ...facts, filled },
       enrichedAt: new Date(),
-      // Only when a field changed: this is the order of "recently edited" lists.
-      ...(Object.keys(changes).length > 0 ? { updatedAt: new Date() } : {}),
+      // Only when somebody asked and a field changed. Nobody edited a company
+      // that was looked up by itself, and an open form goes by this to tell
+      // whether a colleague has (see keepLookedUp).
+      ...(!automatic && Object.keys(changes).length > 0 ? { updatedAt: new Date() } : {}),
     })
     .where(eq(organizations.id, organizationId));
 }

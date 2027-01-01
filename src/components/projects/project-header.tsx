@@ -1,6 +1,7 @@
 "use client";
 
 import { useOptimistic, useState, useTransition } from "react";
+import Link from "next/link";
 import { Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -209,7 +210,11 @@ function PhaseSteps({
   if (phases.length === 0) {
     return (
       <p className="text-[13.5px] text-ink-3">
-        No phases yet. Move the project to a phase on the board, and it takes the usual ones.
+        No phases yet.{" "}
+        <Link href="/projects?view=board" className="link">
+          Move the project to a phase on the board
+        </Link>
+        , and it takes the usual ones.
       </p>
     );
   }

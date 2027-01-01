@@ -37,6 +37,7 @@ export default async function NewContractPage({
             name: deals.name,
             type: deals.type,
             valuePence: deals.valuePence,
+            currency: deals.currency,
             ownerId: deals.ownerId,
             companyId: organizations.id,
             companyName: organizations.name,
@@ -70,6 +71,7 @@ export default async function NewContractPage({
             deal: deal ? { id: deal.id, label: deal.name } : null,
             ownerId: deal?.ownerId ?? workspace.userId,
             valuePence: deal?.valuePence,
+            currency: deal?.currency,
             // A deal's value is for the whole piece of work or for a year, never for a month.
             billingPeriod: deal && (deal.type === "project" || deal.type === "engagement") ? "one_off" : "annual",
             startDate: today,

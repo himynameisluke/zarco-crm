@@ -24,11 +24,16 @@ describe("percent", () => {
 });
 
 describe("delivered", () => {
-  it("uses the reports when there are any, and says when it is guessing", () => {
-    const c = counts({ sent: 10, bounced: 1, arrived: 4 });
-    expect(deliveredCount(c, true)).toEqual({ value: 4, isEstimate: false });
-    expect(deliveredCount(c, false)).toEqual({ value: 9, isEstimate: true });
-    expect(deliveredCount(counts({}), false).value).toBe(0);
+  const c = counts({ sent: 10, bounced: 1, arrived: 4 });
+
+  it("uses Resend's reports, and does not guess without them", () => {
+    expect(deliveredCount(c, "resend", true)).toEqual({ value: 4, isEstimate: false, of: 4, word: "delivered" });
+    expect(deliveredCount(c, "resend", false)).toEqual({ value: null, isEstimate: false, of: 10, word: "sent" });
+  });
+
+  it("says when it is guessing, for a mailbox", () => {
+    expect(deliveredCount(c, "mailbox", false)).toEqual({ value: 9, isEstimate: true, of: 9, word: "delivered" });
+    expect(deliveredCount(counts({}), "mailbox", false).value).toBe(0);
   });
 });
 

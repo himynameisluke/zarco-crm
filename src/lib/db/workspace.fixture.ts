@@ -32,3 +32,18 @@ export async function testWorkspace(): Promise<TestWorkspace> {
     .onConflictDoNothing();
   return { id: workspace.id, userId, colleagueId };
 }
+
+/** Every column of a workspace's rows that has some words in it. For what must not be kept anywhere. */
+export async function whereSaid(workspaceId: string, words: string): Promise<string[]> {
+  const columns = await db.execute<{ table_name: string; column_name: string }>(sql`
+    select c.table_name, c.column_name from information_schema.columns c
+    join information_schema.columns w on w.table_schema = c.table_schema and w.table_name = c.table_name and w.column_name = 'workspace_id'
+    where c.table_schema = 'public' and c.data_type in ('text', 'jsonb', 'ARRAY')`);
+  const found: string[] = [];
+  for (const { table_name, column_name } of columns) {
+    const rows = await db.execute(sql`select 1 from ${sql.identifier(table_name)}
+      where workspace_id = ${workspaceId} and ${sql.identifier(column_name)}::text ilike ${`%${words}%`} limit 1`);
+    if (rows.length) found.push(`${table_name}.${column_name}`);
+  }
+  return found.sort();
+}

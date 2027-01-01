@@ -17,15 +17,14 @@ import { addMonths, endOfMonth, formatMonth, startOfMonth } from "@/lib/dates/ca
 import { dealsHref, rangeParam, type DealFilters } from "@/lib/deals/filters";
 import { dealHealth, needsAttention } from "@/lib/deals/health";
 import { getDeals } from "@/lib/deals/queries";
-import { formatTotals } from "@/lib/deals/totals";
+import { formatTotals, inWhole } from "@/lib/deals/totals";
 import { getUpcomingMeetings } from "@/lib/email/calendar";
 import { formatAgo, formatMoney } from "@/lib/format";
 import { oneParam } from "@/lib/ids";
 import { getEngagement, getOverdueInvoices, getRepliesWaiting, getSetupSteps } from "@/lib/reports/home";
 import { pipeline, results } from "@/lib/reports/metrics";
 import { getRecurringRevenue } from "@/lib/reports/recurring";
-import { groupTasks } from "@/lib/tasks/groups";
-import { getTasks } from "@/lib/tasks/queries";
+import { getTaskGroups } from "@/lib/tasks/queries";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
@@ -58,13 +57,13 @@ export default async function HomePage({
       getWorkspaceMembers(workspace.id),
       getWorkspaceSettings(workspace.id),
       getDeals(workspace.id),
-      getTasks({ workspaceId: workspace.id, assignee: who, state: "open", limit: 500 }),
+      getTaskGroups({ workspaceId: workspace.id, assignee: who, perGroup: SHOWN }),
       getUpcomingMeetings(workspace.id, who),
       getRepliesWaiting(workspace.id, who, SHOWN),
       getEngagement(workspace.id, who, SHOWN),
       getRecurringRevenue(workspace.id),
       getOverdueInvoices(workspace.id),
-      getSetupSteps(workspace.id, user.id),
+      workspace.type === "demo" ? [] : getSetupSteps(workspace.id, user.id),
       cookies(),
     ]);
 
@@ -73,8 +72,9 @@ export default async function HomePage({
   const people = members.map(({ id, name }) => ({ id, name }));
   const firstName = (members.find((m) => m.id === user.id)?.name ?? "").split(" ")[0];
 
-  const { overdue, today: dueToday } = groupTasks(openTasks.tasks, now);
-  const urgent = [...overdue, ...dueToday];
+  const { overdue, today: dueToday } = openTasks;
+  const urgent = [...overdue.tasks, ...dueToday.tasks];
+  const urgentTotal = overdue.total + dueToday.total;
   const tasksHref = everyone ? "/tasks?who=all" : "/tasks";
 
   const deals = everyone ? allDeals : allDeals.filter((d) => d.ownerId === user.id);
@@ -126,8 +126,8 @@ export default async function HomePage({
     },
     {
       label: "Recurring revenue",
-      value: `${formatMoney(Math.round(recurring.mrrPence / 100) * 100)} a month`,
-      hint: `The whole company's, from ${plural(recurring.activeCount, "customer agreement")}${recurring.endingSoon ? `. ${recurring.endingSoon} ending soon.` : ""}`,
+      value: `${formatTotals(inWhole(recurring.mrr))} a month`,
+      hint: `The whole company's, from ${plural(recurring.activeCount, "contract or licence", "contracts and licences")}${recurring.endingSoon ? `. ${recurring.endingSoon} ending soon.` : ""}`,
       href: "/renewals",
     },
     {
@@ -168,8 +168,8 @@ export default async function HomePage({
               description={
                 urgent.length > 0
                   ? [
-                      overdue.length > 0 ? `${overdue.length} overdue` : null,
-                      dueToday.length > 0 ? `${dueToday.length} due today` : null,
+                      overdue.total > 0 ? `${overdue.total.toLocaleString("en-GB")} overdue` : null,
+                      dueToday.total > 0 ? `${dueToday.total.toLocaleString("en-GB")} due today` : null,
                     ]
                       .filter(Boolean)
                       .join(", ")
@@ -178,7 +178,7 @@ export default async function HomePage({
               flush
               action={
                 <Link href={tasksHref} className="link text-[13px]">
-                  {urgent.length > SHOWN ? `See all ${urgent.length}` : "All tasks"}
+                  {urgentTotal > SHOWN ? `See all ${urgentTotal.toLocaleString("en-GB")}` : "All tasks"}
                 </Link>
               }
             >
@@ -328,7 +328,11 @@ export default async function HomePage({
                 </>
               ) : (
                 <Quiet>
-                  {open.count > 0 ? "Every open deal is moving and has a next step." : "There are no open deals yet."}
+                  {open.count > 0
+                    ? "Every open deal is moving and has a next step."
+                    : everyone
+                      ? "There are no open deals."
+                      : "You have no open deals."}
                 </Quiet>
               )}
             </Section>
@@ -336,7 +340,7 @@ export default async function HomePage({
 
           <div className="min-w-0 space-y-5">
             <MonthFigures title={`${formatMonth(month.from)} so far`} figures={figures} />
-            <Section title="Showing interest" description="Opened, clicked or viewed in the last two weeks. Opens are an estimate." flush>
+            <Section title="Showing interest" description="Who opened or clicked something in the last two weeks. Opens are an estimate." flush>
               {engagement.length > 0 ? (
                 <ul className="divide-y divide-line-soft border-t border-line-soft">
                   {engagement.map((e) => (
@@ -346,8 +350,8 @@ export default async function HomePage({
                         <Link href={e.href} className="font-semibold after:absolute after:inset-0">
                           {e.who}
                         </Link>{" "}
-                        {e.did === "clicked" ? "clicked a link in" : e.did}{" "}
-                        <span className="text-ink-2">{e.did === "viewed" ? e.what : `“${e.what}”`}</span>
+                        {e.did === "clicked" ? "clicked a link in" : e.did === "opened_quote" ? "opened quote" : "opened"}{" "}
+                        <span className="text-ink-2">{e.did === "opened_quote" ? e.what : `“${e.what}”`}</span>
                         <span className="block text-[12.5px] text-ink-3">{formatAgo(e.at)}</span>
                       </p>
                     </li>

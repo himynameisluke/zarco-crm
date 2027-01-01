@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, ChevronDown, ChevronUp, Trash2 } from "lucide-react";
 
+import { KeepPrivateButton } from "@/components/email/keep-private-dialog";
 import { SendResults } from "@/components/email/send-results";
 import { ArchiveButton, LinkRow, MakeTaskButton, MarkRead, MarkUnreadButton } from "@/components/inbox/conversation-tools";
 import { MessageCard, type ShownMessage } from "@/components/inbox/message-card";
@@ -14,7 +15,10 @@ import type { EmailAddress } from "@/lib/db/schema";
 import { cleanAddress } from "@/lib/email/addresses";
 import { filterQuery, readFilters } from "@/lib/email/filters";
 import { getThread, neighbours } from "@/lib/email/inbox";
+import { outsiders } from "@/lib/email/matching";
 import { readableMessage } from "@/lib/email/message-view";
+import { privateChoices } from "@/lib/email/private";
+import { loadUs } from "@/lib/email/threads";
 import { getMyMailbox } from "@/lib/email/transports/mailbox";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { idParam, oneParam } from "@/lib/ids";
@@ -51,6 +55,7 @@ export default async function ConversationPage({ params, searchParams }: Props) 
   const hrefOf = (id: string | null) => (id ? `/inbox/${id}${here}` : null);
 
   const isMine = thread.mailboxUserId === workspace.userId;
+  const people = isMine ? await outsidersOn(workspace.id, thread.messages) : [];
   const owner = members.find((m) => m.id === thread.mailboxUserId)?.name ?? "a former colleague";
   const subject = thread.subject || "(no subject)";
   const last = thread.messages[thread.messages.length - 1];
@@ -176,6 +181,7 @@ export default async function ConversationPage({ params, searchParams }: Props) 
                   me={workspace.userId}
                 />
                 {thread.messages.some((m) => m.direction === "in") ? <MarkUnreadButton threadId={threadId} listHref={listHref} /> : null}
+                {people.length > 0 ? <KeepPrivateButton choices={people} nextHref={listHref} /> : null}
                 <ConfirmButton
                   action={removeFromCrm.bind(null, threadId, listHref)}
                   title="Remove this conversation from the CRM?"
@@ -199,6 +205,16 @@ export default async function ConversationPage({ params, searchParams }: Props) 
       </Page>
     </ReplyProvider>
   );
+}
+
+/** Everybody from outside on a conversation, and then their domains, for its owner to keep private. */
+async function outsidersOn(workspaceId: string, messages: NonNullable<Awaited<ReturnType<typeof getThread>>>["messages"]) {
+  const us = await loadUs(workspaceId);
+  const found = messages.flatMap((m) =>
+    outsiders({ from: { email: m.fromEmail, name: m.fromName }, to: m.toRecipients, cc: m.ccRecipients }, us).map((p) => p.email),
+  );
+  const choices = found.flatMap(privateChoices);
+  return [...new Set(choices.filter((c) => c.includes("@"))), ...new Set(choices.filter((c) => !c.includes("@")))];
 }
 
 function StepLink({ href, label, icon: Icon }: { href: string | null; label: string; icon: typeof ChevronUp }) {

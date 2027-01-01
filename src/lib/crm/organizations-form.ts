@@ -1,15 +1,16 @@
 import { z } from "zod";
 
 import { idField, moneyField, requiredText, textField, urlField } from "@/lib/forms";
+import { plainNumber } from "@/lib/numbers";
 
 import { sourceField, tagsField } from "./contacts-form";
-import { toDomain } from "./organizations-names";
+import { ownDomain, toDomain } from "./organizations-names";
 import { COMPANY_KINDS, type CompanyKind } from "./vocabulary";
 
 // What the company form may send. Undefined means the form did not have it.
 
 /** People paste a whole web address or an email address. Keep the domain out of it. */
-const domainField = z.preprocess(
+export const domainField = z.preprocess(
   (v) => (typeof v === "string" && v.trim() === "" ? null : v),
   z
     .string()
@@ -17,13 +18,16 @@ const domainField = z.preprocess(
     .transform((v, context) => {
       const domain = toDomain(v);
       if (!domain) context.addIssue({ code: "custom", message: "That is not a domain. It looks like acme.co.uk" });
+      else if (!ownDomain(domain)) {
+        context.addIssue({ code: "custom", message: `Anyone can use ${domain}, so it cannot be this company's domain` });
+      }
       return domain;
     })
     .nullish(),
 );
 
 const employeesField = z.preprocess(
-  (v) => (typeof v === "string" ? v.replace(/[,\s]/g, "") || null : v),
+  (v) => (typeof v === "string" ? (v.trim() ? (plainNumber(v) ?? v) : null) : v),
   z
     .string()
     .regex(/^\d{1,8}$/, "Enter a whole number, such as 250")

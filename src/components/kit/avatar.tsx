@@ -1,6 +1,8 @@
 import { firstCharacter, getInitials } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
+import { LogoImage } from "./logo-image";
+
 /** Soft grounds that all take brown text. Picked by name, so a record keeps its colour. */
 const GROUNDS = ["#fff3cc", "#e6f3fc", "#e6f4dd", "#fdece5", "#eee9fb", "#e0f3f1", "#f5e9dc"];
 
@@ -36,23 +38,7 @@ export function CompanyLogo({
   className,
 }: AvatarProps & { logoUrl?: string | null }) {
   const style = { width: size, height: size, borderRadius: Math.round(size * 0.28) };
-  if (logoUrl) {
-    return (
-      // A company's own logo, already fetched and stored as a small data: or https: image.
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={logoUrl}
-        alt=""
-        width={size}
-        height={size}
-        loading="lazy"
-        referrerPolicy="no-referrer"
-        className={cn("shrink-0 border border-line-soft bg-white object-contain p-0.5", className)}
-        style={style}
-      />
-    );
-  }
-  return (
+  const letter = (
     <span
       aria-hidden
       className={cn("inline-grid shrink-0 place-items-center font-bold text-ink-2 select-none", className)}
@@ -61,4 +47,6 @@ export function CompanyLogo({
       {firstCharacter(name) || "?"}
     </span>
   );
+  if (!logoUrl) return letter;
+  return <LogoImage src={logoUrl} size={size} className={className} style={style} fallback={letter} />;
 }

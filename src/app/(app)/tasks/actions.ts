@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { requireUser } from "@/lib/auth";
-import { formErrors, formValues, idField, requiredText, textField, type FormState } from "@/lib/forms";
+import { formErrors, formValues, idField, requiredText, STALE_ERROR, textField, type FormState } from "@/lib/forms";
 import { isUuid } from "@/lib/ids";
 import { entityInWorkspace } from "@/lib/mcp/scope";
 import { TASK_PRIORITIES } from "@/lib/projects/labels";
@@ -70,9 +70,11 @@ export async function updateTask(id: string, _: FormState, formData: FormData): 
   if (!isUuid(id)) return { error: GONE };
   const checked = await check(me.workspaceId, formData);
   if ("problem" in checked) return checked.problem;
-  const saved = await writes.updateTask(me, id, checked.values);
+  const saved = await writes.updateTask(me, id, checked.values, String(formData.get("version")));
+  // The form stays open with what was typed, so leave the page under it alone.
+  if (saved === "stale") return { error: STALE_ERROR };
   refresh();
-  return saved ? null : { error: GONE };
+  return saved === "gone" ? { error: GONE } : null;
 }
 
 /** Ticks or unticks. The list sends the state it wants, and what to put back when undoing. */
@@ -96,7 +98,7 @@ export async function moveTask(id: string, dueAt: string): Promise<{ error?: str
   if (Number.isNaN(due.getTime())) return { error: "That is not a date" };
   const saved = await writes.updateTask(me, id, { dueAt: due });
   refresh();
-  return saved ? {} : { error: GONE };
+  return saved === "gone" ? { error: GONE } : {};
 }
 
 export async function deleteTask(id: string): Promise<{ error?: string }> {

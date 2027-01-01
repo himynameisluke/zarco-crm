@@ -1,8 +1,8 @@
 "use client";
 
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { useFormStatus } from "react-dom";
 import { Loader2 } from "lucide-react";
-import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -18,21 +18,47 @@ type FieldProps = {
   children: ReactNode;
 };
 
-/** A label, its control, and the hint or error that belongs to it. */
+/**
+ * A label, its control, and the hint or error that belongs to it. It tells
+ * screen readers about both, whatever the control is, so no form has to.
+ */
 export function Field({ label, htmlFor, hint, error, optional, className, children }: FieldProps) {
+  const root = useRef<HTMLDivElement>(null);
+  const noteId = useId();
+  const noted = Boolean(error || hint);
+
+  // After every render, since the control inside may have been made afresh.
+  useEffect(() => {
+    const control = root.current?.querySelector(
+      htmlFor ? `#${CSS.escape(htmlFor)}` : "input:not([type=hidden]), select, textarea, button",
+    );
+    if (!control) return;
+    // A control can have a note of its own, such as the day a due date was taken to mean.
+    const notes = (control.getAttribute("aria-describedby") ?? "").split(" ").filter((id) => id && id !== noteId);
+    if (noted) notes.push(noteId);
+    if (notes.length > 0) control.setAttribute("aria-describedby", notes.join(" "));
+    else control.removeAttribute("aria-describedby");
+    if (!error) return;
+    control.setAttribute("aria-invalid", "true");
+    return () => control.removeAttribute("aria-invalid");
+  });
+
   return (
-    <div className={cn("grid grid-cols-[minmax(0,1fr)] content-start gap-1.5", className)}>
+    <div ref={root} className={cn("grid grid-cols-[minmax(0,1fr)] content-start gap-1.5", className)}>
       <label htmlFor={htmlFor} className="text-[13px] font-semibold text-ink-2">
         {label}
-        {optional ? <span className="ml-1.5 font-normal text-ink-4">optional</span> : null}
+        {/* The space is for the name a screen reader reads out. */}
+        {optional ? <span className="font-normal text-ink-4"> optional</span> : null}
       </label>
       {children}
       {error ? (
-        <p role="alert" className="text-[12.5px] text-crit-text">
+        <p id={noteId} role="alert" className="text-[12.5px] text-crit-text">
           {error}
         </p>
       ) : hint ? (
-        <p className="text-[12.5px] text-ink-3">{hint}</p>
+        <p id={noteId} className="text-[12.5px] text-ink-3">
+          {hint}
+        </p>
       ) : null}
     </div>
   );
@@ -59,7 +85,10 @@ type SubmitButtonProps = {
   value?: string;
 };
 
-/** Disabled, and says so, while its form is being sent. */
+/**
+ * Says so, and does nothing more, while its form is being sent. It is not
+ * `disabled` then: that would drop the keyboard back at the top of the page.
+ */
 export function SubmitButton({
   children,
   pendingLabel = "Saving…",
@@ -76,7 +105,8 @@ export function SubmitButton({
       type="submit"
       name={name}
       value={value}
-      disabled={busy}
+      aria-disabled={busy || undefined}
+      onClick={(e) => busy && e.preventDefault()}
       className={cn(
         "btn",
         tone === "primary" && "btn-primary",

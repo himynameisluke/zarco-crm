@@ -52,6 +52,7 @@ export async function getQuotes(workspaceId: string, of: Of) {
       id: quotes.id,
       quoteNumber: quotes.quoteNumber,
       status: quotes.status,
+      validUntil: quotes.validUntil,
       totalPence: quotes.totalPence,
       currency: quotes.currency,
       createdAt: quotes.createdAt,
@@ -80,6 +81,7 @@ export async function getContracts(workspaceId: string, organizationId: string) 
       currency: contracts.currency,
       billingPeriod: contracts.billingPeriod,
       endDate: contracts.endDate,
+      autoRenew: contracts.autoRenew,
       total: sql<number>`count(*) over ()::int`,
     })
     .from(contracts)

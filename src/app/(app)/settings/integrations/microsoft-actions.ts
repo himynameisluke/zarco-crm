@@ -12,7 +12,7 @@ import { getMyMailbox } from "@/lib/email/transports/mailbox";
 import { formErrors, formValues, requiredText, textField, type FormState } from "@/lib/forms";
 import { deleteIntegration, getIntegration, getIntegrationSecret, saveIntegration } from "@/lib/integrations/store";
 import { checkApp, TokenError } from "@/lib/microsoft/oauth";
-import { requireCurrentWorkspace, requireWorkspaceAdmin } from "@/lib/workspace/current";
+import { requireCurrentWorkspace, requireRealWorkspaceAdmin, requireWorkspaceAdmin } from "@/lib/workspace/current";
 
 const SETTINGS = "/settings/integrations";
 
@@ -25,7 +25,7 @@ const appSchema = z.object({
 
 /** Saves the Entra app, once Microsoft has accepted it. */
 export async function saveMicrosoftApp(_: FormState, formData: FormData): Promise<FormState> {
-  const workspace = await requireWorkspaceAdmin();
+  const workspace = await requireRealWorkspaceAdmin();
   if (!hasEncryptionKey()) return { error: "Set APP_ENCRYPTION_KEY on the server first." };
   const parsed = appSchema.safeParse(formValues(formData));
   if (!parsed.success) return formErrors(parsed.error);

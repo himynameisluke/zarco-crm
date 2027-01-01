@@ -39,7 +39,7 @@ function AddPersonForm({ person, onDone }: { person: ShownSuggestion; onDone: ()
   });
   const errors = form.state?.fieldErrors;
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-4">
+    <form {...form.props} className="grid gap-4">
       <DialogHeader>
         <DialogTitle>Add to contacts</DialogTitle>
         <DialogDescription>{person.email}</DialogDescription>
@@ -81,8 +81,10 @@ function AddPersonForm({ person, onDone }: { person: ShownSuggestion; onDone: ()
       <label className="flex items-start gap-2.5">
         <input type="checkbox" name="pastMail" defaultChecked className="mt-0.5 size-4.5 shrink-0 accent-(--blue)" />
         <span>
-          <span className="font-medium">Fetch our earlier email with them</span>
-          <span className="block text-[13px] text-ink-3">From every mailbox connected to the CRM. It takes a minute.</span>
+          <span className="font-medium">Fetch my earlier email with them</span>
+          <span className="block text-[13px] text-ink-3">
+            From your own mailbox, for the whole team to read. It takes a minute.
+          </span>
         </span>
       </label>
       <FormError>{errors ? null : form.state?.error}</FormError>

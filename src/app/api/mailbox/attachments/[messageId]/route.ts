@@ -11,9 +11,11 @@ export async function GET(_: NextRequest, { params }: { params: Promise<{ messag
   const workspace = await getCurrentWorkspace();
   if (!workspace) return NextResponse.json({ error: "Sign in first" }, { status: 401 });
   const { messageId } = await params;
-  if (!isUuid(messageId)) return NextResponse.json({ error: "No such email." }, { status: 404 });
+  const notFound = () => NextResponse.json({ error: "No such email." }, { status: 404 });
+  if (!isUuid(messageId)) return notFound();
   try {
     const files = await listAttachments(workspace.id, messageId);
+    if (!files) return notFound();
     return NextResponse.json({ files }, { headers: { "cache-control": "private, max-age=300" } });
   } catch (error) {
     if (error instanceof GraphError || error instanceof MailboxUnavailable) {

@@ -122,7 +122,12 @@ export function Entry({ item, clock }: { item: TimelineItem; clock?: string }) {
         </div>
         <p className="text-[12.5px] text-ink-3">
           {item.author ? `${item.author} · ` : ""}
-          <time dateTime={new Date(item.occurredAt).toISOString()} title={formatDateTime(item.occurredAt)}>
+          {/* The minute can turn over between the server writing this and the browser taking over. */}
+          <time
+            dateTime={new Date(item.occurredAt).toISOString()}
+            title={formatDateTime(item.occurredAt)}
+            suppressHydrationWarning
+          >
             {clock ?? formatRelative(item.occurredAt)}
           </time>
           {item.about ? (

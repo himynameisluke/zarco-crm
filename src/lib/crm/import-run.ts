@@ -1,58 +1,46 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, eq, or, sql } from "drizzle-orm";
 
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { contacts, organizations } from "@/lib/db/schema";
-import { getWorkspaceMembers, type WorkspaceMember } from "@/lib/workspace/members";
+import { attachContacts } from "@/lib/email/threads";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
 
 import type { Tx } from "./contacts-delete";
 import { getCustomFields } from "./custom-fields";
-import { mergeCustom, type CustomField } from "./custom-fields-values";
+import { readCompanyRow, readContactRow, type ImportEntity, type ImportOutcome, type ImportRow } from "./import";
 import {
-  importChanges,
-  readCompanyRow,
-  readContactRow,
-  type ImportEntity,
-  type ImportOutcome,
-  type ImportPolicy,
-  type ImportRow,
-  type ReadContact,
-} from "./import";
+  companyLookup,
+  companyPlanner,
+  contactLookup,
+  contactPlanner,
+  outcomeOf,
+  type ImportLookup,
+  type ImportSettings,
+  type KnownRecords,
+  type RowPlan,
+} from "./import-plan";
 import { personKey } from "./merge-similar";
-import { companyKey, toDomain, workDomain } from "./organizations-names";
+import { companyKey, ownDomain } from "./organizations-names";
 import { refreshScores } from "./score-refresh";
 import { counted, type Viewer } from "./views";
-import { textArray } from "./views-sql";
+import { idArray, textArray } from "./views-sql";
 import { normaliseTags } from "./vocabulary";
 
-// Importing a spreadsheet, one chunk of rows per request. A chunk is one
-// transaction, and its new records have ids worked out from the import and the
-// row number. So a chunk that was saved but whose answer got lost can be sent
-// again: it finds its own records and adds nothing twice.
+// Importing a spreadsheet, one chunk of rows per request. What happens to each
+// row is decided in import-plan.ts. A chunk is one transaction, and its new
+// records have ids worked out from the import and the row number. So a chunk
+// that was saved but whose answer got lost can be sent again: it finds its own
+// records and adds nothing twice.
 
-export type ImportSettings = {
-  /** Made up in the browser when the import starts, and the same for every chunk. */
-  batchId: string;
-  policy: ImportPolicy;
-  /** Owner of new records when the file does not say. */
-  ownerId: string | null;
-  /** Put on every record the import adds or changes. */
-  tags: string[];
-  /** Add companies that are not here yet. Contacts only. */
-  createCompanies: boolean;
-};
-
-type Chunk = { viewer: Viewer; settings: ImportSettings; rows: ImportRow[]; members: WorkspaceMember[]; fields: CustomField[] };
-type KnownCompany = { id: string; name: string; domain: string | null; createdAt: Date };
-
-/** A record's id, the same each time the same row of the same import is sent. */
-function rowId(viewer: Viewer, batchId: string, kind: string): string {
+/** Makes a record's id, the same each time the same row of the same import is sent. */
+const idMaker = (viewer: Viewer, batchId: string) => (kind: string) => {
   const hex = createHash("sha256").update(`${viewer.id}:${batchId}:${kind}`).digest("hex");
   // Shaped as a version 8 UUID, the version meant for ids made like this.
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
+};
 
 export async function importChunk(
   viewer: Viewer,
@@ -64,250 +52,114 @@ export async function importChunk(
     getWorkspaceMembers(viewer.id),
     getCustomFields(viewer.id, entity === "contacts" ? "contact" : "organization"),
   ]);
-  const chunk: Chunk = { viewer, settings: { ...settings, tags: normaliseTags(settings.tags) }, rows, members, fields };
-  const { outcomes, touched } = await db.transaction(async (tx) => {
+  const rules = { ...settings, tags: normaliseTags(settings.tags) };
+  const newId = idMaker(viewer, settings.batchId);
+  const plans = await db.transaction(async (tx) => {
     // One chunk at a time in a workspace. Two at once could each add the same company.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`import:${viewer.id}`}, 0))`);
-    return entity === "contacts" ? importContacts(tx, chunk) : importCompanies(tx, chunk);
+    if (entity === "contacts") {
+      const read = rows.map((row) => ({ n: row.n, ...readContactRow(row, fields) }));
+      const known = await loadKnown(tx, viewer, entity, contactLookup(read), read.map((r) => newId(`contact:${r.n}`)));
+      const planned = read.map(contactPlanner(known, rules, members, newId));
+      await save(tx, viewer, entity, settings, planned, known.contacts);
+      return planned;
+    }
+    const read = rows.map((row) => ({ n: row.n, ...readCompanyRow(row, fields) }));
+    const known = await loadKnown(tx, viewer, entity, companyLookup(read), read.map((r) => newId(`organization:${r.n}`)));
+    const planned = read.map(companyPlanner(known, rules, members, newId));
+    await save(tx, viewer, entity, settings, planned, known.companies);
+    return planned;
   });
-  if (entity === "contacts") await refreshScores(touched);
-  return outcomes;
+  if (entity === "contacts") {
+    const saved = [...new Set(plans.flatMap((p) => p.insert?.id ?? p.update?.id ?? (p.result === "added" ? (p.match?.id ?? []) : [])))];
+    const sameAddress = new Set(plans.flatMap((p) => (p.update && !("email" in p.update.changes) ? p.update.id : [])));
+    await attachContacts(viewer.id, saved.filter((id) => !sameAddress.has(id)));
+    await refreshScores(saved);
+  }
+  return plans.map(outcomeOf);
 }
 
-/** The owner a row names, by address or by name. */
-function findOwner(members: WorkspaceMember[], text: string | null): { id?: string; warning?: string } {
-  if (!text) return {};
-  const wanted = text.trim().toLowerCase();
-  const member = members.find((m) => m.email?.toLowerCase() === wanted || m.name.toLowerCase() === wanted);
-  return member ? { id: member.id } : { warning: `Owner left out: nobody here is called “${text.slice(0, 40)}”` };
-}
+/** Microseconds, which a Date would round. */
+const age = (column: typeof contacts.createdAt | typeof organizations.createdAt) =>
+  sql<number>`(extract(epoch from ${column}) * 1000000)::float8`;
 
-const loadCompanies = (tx: Tx, workspaceId: string): Promise<KnownCompany[]> =>
-  tx
-    .select({ id: organizations.id, name: organizations.name, domain: organizations.domain, createdAt: organizations.createdAt })
+/** The records that some rows could be, and the companies they could go under. */
+export async function loadKnown(
+  tx: Tx | typeof db,
+  viewer: Viewer,
+  entity: ImportEntity,
+  wanted: ImportLookup,
+  ids: string[] = [],
+): Promise<KnownRecords> {
+  const names = new Set(wanted.companies);
+  const domains = new Set(wanted.domains);
+  const everyCompany = await tx
+    .select({ id: organizations.id, name: organizations.name, domain: organizations.domain, at: age(organizations.createdAt) })
     .from(organizations)
-    .where(eq(organizations.workspaceId, workspaceId))
-    .orderBy(asc(organizations.createdAt), asc(organizations.id));
+    .where(eq(organizations.workspaceId, viewer.id));
+  const ours = new Set(ids);
+  const companies = everyCompany.filter((c) => {
+    const domain = ownDomain(c.domain);
+    return names.has(companyKey(c.name)) || (domain && domains.has(domain)) || ours.has(c.id);
+  });
+  if (entity === "organizations") {
+    const full = await tx
+      .select({ row: organizations, at: age(organizations.createdAt) })
+      .from(organizations)
+      .where(and(eq(organizations.workspaceId, viewer.id), sql`${organizations.id} = any(${idArray(companies.map((c) => c.id))})`));
+    return { companies: full.map(({ row, at }) => ({ ...row, at })), contacts: [] };
+  }
 
-/** Finds companies by domain and then by name. Where two match, the older one. */
-function companyIndex(companies: KnownCompany[]) {
-  const byDomain = new Map<string, string>();
-  const byName = new Map<string, string>();
-  const add = ({ id, name, domain }: Omit<KnownCompany, "createdAt">) => {
-    const key = domain?.toLowerCase();
-    if (key && !byDomain.has(key)) byDomain.set(key, id);
-    if (!byName.has(companyKey(name))) byName.set(companyKey(name), id);
-  };
-  companies.forEach(add);
-  return {
-    add,
-    domain: (domain: string | null) => (domain ? byDomain.get(domain) : undefined),
-    name: (name: string) => byName.get(companyKey(name)),
-  };
-}
-
-const message = (warnings: string[]) => (warnings.length ? `${warnings.join(". ")}.` : undefined);
-
-type ChunkResult = { outcomes: ImportOutcome[]; touched: string[] };
-
-async function importContacts(tx: Tx, { viewer, settings, rows, members, fields }: Chunk): Promise<ChunkResult> {
-  const read = rows.map((row) => ({ n: row.n, id: rowId(viewer, settings.batchId, `contact:${row.n}`), ...readContactRow(row, fields) }));
-  const companies = companyIndex(await loadCompanies(tx, viewer.id));
-
-  // Everyone these rows could be, oldest first so that a match is always the same one.
-  const emails = read.flatMap((r) => r.values?.email ?? []);
-  const names = read.filter((r) => r.values && !r.values.email).map((r) => personKey(toNames(r.values!)));
-  const existing = await tx
-    .select()
+  // Names are compared without case, accents or punctuation, so that happens here.
+  const people = new Set(wanted.people);
+  const namesakes = people.size
+    ? await tx
+        .select({ id: contacts.id, firstName: contacts.firstName, lastName: contacts.lastName })
+        .from(contacts)
+        .where(eq(contacts.workspaceId, viewer.id))
+    : [];
+  const byId = [...ids, ...namesakes.filter((c) => people.has(personKey(c))).map((c) => c.id)];
+  const full = await tx
+    .select({ row: contacts, at: age(contacts.createdAt) })
     .from(contacts)
     .where(
       and(
         eq(contacts.workspaceId, viewer.id),
-        sql`(lower(${contacts.email}) = any(${textArray(emails)})
-          or ${contacts.id}::text = any(${textArray(read.map((r) => r.id))})
-          ${names.length ? sql`or ${contacts.firstName} is not null or ${contacts.lastName} is not null` : sql``})`,
+        or(sql`lower(${contacts.email}) = any(${textArray(wanted.emails)})`, sql`${contacts.id} = any(${idArray(byId)})`),
       ),
-    )
-    .orderBy(asc(contacts.createdAt), asc(contacts.id));
-  const byId = new Map(existing.map((c) => [c.id, c]));
-  const byEmail = new Map<string, string>();
-  const byName = new Map<string, string>();
-  const nameKey = (person: { firstName: string | null; lastName: string | null }, companyId: string | null) =>
-    `${personKey(person)}|${companyId ?? ""}`;
-  const remember = (c: (typeof existing)[number]) => {
-    byId.set(c.id, c);
-    const email = c.email?.toLowerCase();
-    if (email && !byEmail.has(email)) byEmail.set(email, c.id);
-    if (!byName.has(nameKey(c, c.organizationId))) byName.set(nameKey(c, c.organizationId), c.id);
-  };
-  existing.forEach(remember);
-
-  const outcomes: ImportOutcome[] = [];
-  const touched: string[] = [];
-  const before: unknown[] = [];
-  let added = 0;
-  for (const row of read) {
-    if (!row.values) {
-      outcomes.push({ n: row.n, result: "failed", message: `${row.errors.join(". ")}.` });
-      continue;
-    }
-    if (byId.has(row.id)) {
-      outcomes.push({ n: row.n, result: "added", message: message(row.warnings) });
-      touched.push(row.id);
-      continue;
-    }
-    const owner = findOwner(members, row.owner);
-    const company = await companyFor(tx, viewer, settings, companies, row, owner.id);
-    const warnings = [...row.warnings, ...[owner.warning, company.warning].filter((w) => w !== undefined)];
-    const incoming = {
-      ...row.values,
-      ...(company.id && { organizationId: company.id }),
-      ...(owner.id && { ownerId: owner.id }),
-      tags: normaliseTags([...(row.values.tags ?? []), ...settings.tags]),
-    };
-    const matchId = row.values.email
-      ? byEmail.get(row.values.email)
-      : byName.get(nameKey(toNames(row.values), company.id ?? null));
-    const match = matchId ? byId.get(matchId) : undefined;
-
-    if (!match) {
-      const [record] = await tx
-        .insert(contacts)
-        .values({
-          ...incoming,
-          id: row.id,
-          workspaceId: viewer.id,
-          ownerId: owner.id ?? settings.ownerId,
-          custom: mergeCustom({}, row.custom),
-        })
-        .returning();
-      remember(record);
-      touched.push(record.id);
-      added++;
-      outcomes.push({ n: row.n, result: "added", message: message(warnings) });
-      continue;
-    }
-    if (settings.policy === "skip") {
-      outcomes.push({ n: row.n, result: "skipped", message: "Here already" });
-      continue;
-    }
-    const changes = importChanges(match, incoming, row.custom, settings.policy);
-    if (!changes) {
-      outcomes.push({ n: row.n, result: "unchanged", message: message(warnings) });
-      continue;
-    }
-    const [record] = await tx
-      .update(contacts)
-      .set({ ...changes, updatedAt: new Date() })
-      .where(eq(contacts.id, match.id))
-      .returning();
-    before.push(match);
-    byId.set(record.id, record);
-    touched.push(record.id);
-    outcomes.push({ n: row.n, result: "updated", message: message(warnings) });
-  }
-  await logChunk(tx, viewer, "contact", settings, added, before);
-  return { outcomes, touched };
+    );
+  return { companies, contacts: full.map(({ row, at }) => ({ ...row, at })) };
 }
 
-const toNames = (values: { firstName?: string | null; lastName?: string | null }) => ({
-  firstName: values.firstName ?? null,
-  lastName: values.lastName ?? null,
-});
-
-/** The company a contact's row names, made if need be. With no name, the one that owns their email domain. */
-async function companyFor(
+/** Writes what was planned, and logs it. */
+async function save(
   tx: Tx,
   viewer: Viewer,
+  entity: ImportEntity,
   settings: ImportSettings,
-  companies: ReturnType<typeof companyIndex>,
-  row: ReadContact,
-  ownerId: string | undefined,
-): Promise<{ id?: string; warning?: string }> {
-  const given = toDomain(row.companyDomain);
-  const byEmail = workDomain(row.values?.email);
-  if (!row.company) return { id: companies.domain(given) ?? companies.domain(byEmail) };
-  const found = companies.domain(given) ?? companies.name(row.company);
-  if (found) return { id: found };
-  if (!settings.createCompanies) return { warning: `Company left out: “${row.company.slice(0, 40)}” is not here` };
-  // A domain belongs to one company. If another has it, this one goes without.
-  const domain = given ?? byEmail;
-  const company = {
-    id: rowId(viewer, settings.batchId, `company:${companyKey(row.company)}`),
-    name: row.company,
-    domain: companies.domain(domain) ? null : domain,
-  };
-  await tx
-    .insert(organizations)
-    .values({ ...company, workspaceId: viewer.id, ownerId: ownerId ?? settings.ownerId, tags: settings.tags })
-    .onConflictDoNothing();
-  companies.add(company);
-  return { id: company.id };
-}
-
-async function importCompanies(tx: Tx, { viewer, settings, rows, members, fields }: Chunk): Promise<ChunkResult> {
-  const companies = companyIndex(await loadCompanies(tx, viewer.id));
-  const outcomes: ImportOutcome[] = [];
-  const before: unknown[] = [];
-  let added = 0;
-  const load = async (id: string) =>
-    (await tx.select().from(organizations).where(and(eq(organizations.id, id), eq(organizations.workspaceId, viewer.id))))[0];
-
-  for (const raw of rows) {
-    const row = readCompanyRow(raw, fields);
-    const id = rowId(viewer, settings.batchId, `organization:${raw.n}`);
-    if (!row.values) {
-      outcomes.push({ n: raw.n, result: "failed", message: `${row.errors.join(". ")}.` });
-      continue;
-    }
-    const owner = findOwner(members, row.owner);
-    const warnings = [...row.warnings, ...(owner.warning ? [owner.warning] : [])];
-    const incoming = {
-      ...row.values,
-      ...(owner.id && { ownerId: owner.id }),
-      tags: normaliseTags([...(row.values.tags ?? []), ...settings.tags]),
-    };
-    const matchId = companies.domain(row.values.domain ?? null) ?? companies.name(row.values.name);
-    const match = matchId ? await load(matchId) : undefined;
-
-    if (match?.id === id) {
-      outcomes.push({ n: raw.n, result: "added", message: message(warnings) });
-    } else if (!match) {
-      await tx.insert(organizations).values({
-        ...incoming,
-        id,
-        workspaceId: viewer.id,
-        ownerId: owner.id ?? settings.ownerId,
-        custom: mergeCustom({}, row.custom),
-      });
-      companies.add({ id, name: row.values.name, domain: row.values.domain ?? null });
-      added++;
-      outcomes.push({ n: raw.n, result: "added", message: message(warnings) });
-    } else if (settings.policy === "skip") {
-      outcomes.push({ n: raw.n, result: "skipped", message: "Here already" });
-    } else {
-      const changes = importChanges(match, incoming, row.custom, settings.policy);
-      if (changes) {
-        await tx.update(organizations).set({ ...changes, updatedAt: new Date() }).where(eq(organizations.id, match.id));
-        before.push(match);
-      }
-      outcomes.push({ n: raw.n, result: changes ? "updated" : "unchanged", message: message(warnings) });
-    }
-  }
-  await logChunk(tx, viewer, "organization", settings, added, before);
-  return { outcomes, touched: [] };
-}
-
-/** An import can overwrite a great deal at once, so the log keeps every record as it was before. */
-async function logChunk(
-  tx: Tx,
-  viewer: Viewer,
-  type: "contact" | "organization",
-  settings: ImportSettings,
-  added: number,
-  before: unknown[],
+  plans: RowPlan<object>[],
+  known: Array<{ id: string; at: number }>,
 ) {
-  if (added + before.length === 0) return;
+  const newCompanies = plans.flatMap((p) => p.newCompany ?? []);
+  if (newCompanies.length > 0) {
+    await tx.insert(organizations).values(newCompanies.map((c) => ({ ...c, workspaceId: viewer.id }))).onConflictDoNothing();
+  }
+  const added = plans.flatMap((p) => (p.insert ? [{ ...p.insert.values, id: p.insert.id, workspaceId: viewer.id }] : []));
+  const changes = plans.flatMap((p) => p.update ?? []);
+  const table = entity === "contacts" ? contacts : organizations;
+  if (added.length > 0) await tx.insert(table).values(added as (typeof table.$inferInsert)[]);
+  for (const change of changes) {
+    await tx
+      .update(table)
+      .set({ ...change.changes, updatedAt: new Date() })
+      .where(and(eq(table.id, change.id), eq(table.workspaceId, viewer.id)));
+  }
+
+  // An import can overwrite a great deal at once, so the log keeps every record as it was before.
+  const changedIds = new Set(changes.map((c) => c.id));
+  const before = known.filter((record) => changedIds.has(record.id)).map(({ at: _at, ...record }) => record);
+  if (added.length + before.length === 0) return;
+  const type = entity === "contacts" ? "contact" : "organization";
   const noun = (n: number) => (type === "contact" ? counted(n, "contact") : counted(n, "company", "companies"));
   await audit(
     {
@@ -316,26 +168,9 @@ async function logChunk(
       via: "web",
       action: `${type}.imported`,
       entityType: type,
-      summary: `Imported ${noun(added)} and changed ${before.length.toLocaleString("en-GB")}`,
+      summary: `Imported ${noun(added.length)} and changed ${before.length.toLocaleString("en-GB")}`,
       before: { batchId: settings.batchId, policy: settings.policy, changed: before },
     },
     tx,
   );
-}
-
-/** Which rows are in the CRM already, for the preview. */
-export async function findExisting(viewer: Viewer, entity: ImportEntity, rows: ImportRow[]): Promise<number[]> {
-  if (entity === "organizations") {
-    const companies = companyIndex(await db.transaction((tx) => loadCompanies(tx, viewer.id)));
-    return rows
-      .filter(({ cells }) => companies.domain(toDomain(cells.domain ?? cells.website)) ?? (cells.name && companies.name(cells.name)))
-      .map((r) => r.n);
-  }
-  const emails = rows.flatMap((r) => r.cells.email?.toLowerCase() ?? []);
-  const found = await db
-    .select({ email: sql<string>`lower(${contacts.email})` })
-    .from(contacts)
-    .where(and(eq(contacts.workspaceId, viewer.id), sql`lower(${contacts.email}) = any(${textArray(emails)})`));
-  const known = new Set(found.map((f) => f.email));
-  return rows.filter((r) => r.cells.email && known.has(r.cells.email.toLowerCase())).map((r) => r.n);
 }

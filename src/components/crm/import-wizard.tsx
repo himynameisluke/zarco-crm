@@ -4,7 +4,7 @@ import { useState } from "react";
 
 import type { CustomField } from "@/lib/crm/custom-fields-values";
 import type { ImportRow } from "@/lib/crm/import";
-import type { ImportSettings } from "@/lib/crm/import-run";
+import type { ImportSettings } from "@/lib/crm/import-plan";
 
 import type { Listed } from "./actions";
 import { ImportFile, type Sheet } from "./import-file";
@@ -14,7 +14,7 @@ import { ImportRun } from "./import-run";
 export type ImportContext = {
   entity: Listed;
   customFields: CustomField[];
-  members: Array<{ id: string; name: string }>;
+  members: Array<{ id: string; name: string; email: string | null }>;
   tags: string[];
   /** The person importing, who owns what they bring in unless they choose otherwise. */
   me: string;

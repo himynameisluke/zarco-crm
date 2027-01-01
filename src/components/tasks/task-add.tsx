@@ -29,7 +29,15 @@ export function TaskAdd({ people, userId, subject, primary }: TaskAddProps) {
   const form = useActionForm(createTask, { onSuccess: () => setAdded((n) => n + 1) });
   const errors = form.state?.fieldErrors;
   return (
-    <form key={added} onSubmit={form.onSubmit} noValidate aria-label="Add a task" className="space-y-2">
+    <form
+      key={added}
+      {...form.props}
+      // On the Tasks page it stays above the list. On a record it goes when another tab is opened.
+      data-unsaved={subject ? undefined : "outlives-filters"}
+      noValidate
+      aria-label="Add a task"
+      className="space-y-2"
+    >
       <div className="flex flex-wrap items-start gap-2">
         <input
           name="title"

@@ -70,7 +70,7 @@ export function registerMarketingTools(server: McpServer) {
     "get_campaign_results",
     {
       description:
-        "How email campaigns did: how many were sent, opened, clicked, answered, bounced and opted out, with percentages of those that were delivered. 'unconfirmed' are sent ones that nobody could vouch for. Pass campaignId for one, or leave it out for the latest. Opens are a rough guide only, because some mail apps hide them and some open everything; clicks and replies say more.",
+        "How email campaigns did: how many were sent, opened, clicked, answered, bounced and opted out, with percentages of those that were delivered, or of those sent where percentagesAreOf says so. 'unconfirmed' are sent ones that nobody could vouch for. Pass campaignId for one, or leave it out for the latest. Opens are a rough guide only, because some mail apps hide them and some open everything; clicks and replies say more.",
       inputSchema: {
         campaignId: z.string().uuid().optional(),
         limit: z.number().int().min(1).max(50).default(10),
@@ -113,7 +113,7 @@ export function registerMarketingTools(server: McpServer) {
           const found = counts.get(campaign.id);
           if (!found) return { ...campaign, results: null };
           const { total, arrived: _, ...results } = found;
-          const delivered = deliveredCount(found, transport === "resend" && Boolean(connection?.hasWebhook));
+          const delivered = deliveredCount(found, transport, Boolean(connection?.hasWebhook));
           return {
             ...campaign,
             results: {
@@ -121,13 +121,16 @@ export function registerMarketingTools(server: McpServer) {
               ...results,
               delivered: delivered.value,
               ...(delivered.isEstimate ? { deliveredIsAnEstimate: "sent, and did not bounce" } : {}),
+              // Nobody has told us of any, which is not the same as none.
+              ...(delivered.value === null && results.bounced === 0 ? { bounced: null } : {}),
             },
+            percentagesAreOf: delivered.word,
             rates: {
-              opened: campaign.tracksOpens ? percent(results.opened, delivered.value) : "not tracked",
-              clicked: campaign.tracksClicks ? percent(results.clicked, delivered.value) : "not tracked",
-              replied: percent(results.replied, delivered.value),
-              optedOut: percent(results.optedOut, delivered.value),
-              bounced: percent(results.bounced, results.sent),
+              opened: campaign.tracksOpens ? percent(results.opened, delivered.of) : "not tracked",
+              clicked: campaign.tracksClicks ? percent(results.clicked, delivered.of) : "not tracked",
+              replied: percent(results.replied, delivered.of),
+              optedOut: percent(results.optedOut, delivered.of),
+              bounced: delivered.value === null && results.bounced === 0 ? "not known" : percent(results.bounced, results.sent),
             },
           };
         }),

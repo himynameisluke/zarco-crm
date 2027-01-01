@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { CONTACT_LIST, readContactList } from "./contacts-filters";
 import { readCompanyList } from "./organizations-filters";
-import { cleanListQuery, listHref, listQuery, nextSort, phoneKey, phoneSearch, readListState, searchTerms } from "./views";
+import { cleanListQuery, listHref, listQuery, nextSort, phoneKey, readListState } from "./views";
 
 describe("reading a list's address", () => {
   it("uses the default order and no filters for a bare address", () => {
@@ -51,18 +51,9 @@ describe("writing a list's address", () => {
   });
 });
 
-describe("searching", () => {
-  it("splits words, so the order typed does not matter", () => {
-    expect(searchTerms("  Okonkwo   Daniel ")).toEqual(["Okonkwo", "Daniel"]);
-    expect(searchTerms(undefined)).toEqual([]);
-    expect(searchTerms("Zoë José 漢字 50%")).toEqual(["Zoe", "Jose", "漢字", "50%"]);
-  });
-
+describe("phone numbers", () => {
   it("sees the same phone number however it is written", () => {
     const keys = ["01708 123456", "+44 1708 123456", "0044 (0)1708-123-456", "+44 (0) 1708 123456"].map(phoneKey);
     expect(new Set(keys)).toEqual(new Set(["1708123456"]));
-    expect(phoneSearch("01708")).toBe("1708");
-    expect(phoneSearch("Flat 3")).toBeNull();
-    expect(phoneSearch("12")).toBeNull();
   });
 });

@@ -2,6 +2,8 @@ import { sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
+import { plainAmount } from "@/lib/numbers";
+
 // Shared by every create and edit form, so they all read input the same way.
 
 /**
@@ -59,16 +61,17 @@ export const urlField = z.preprocess(
     .nullish(),
 );
 
-/** "£1,234.50" as 123450 pence. */
+/** "£1,234.50" as 123450 pence. "12,50" is refused: see lib/numbers.ts. */
 export const moneyField = z.preprocess(
-  (v) => {
-    const value = emptyToNull(v);
-    return typeof value === "string" ? value.replace(/[£$€,\s]/g, "") : value;
-  },
+  emptyToNull,
   z
     .string()
-    .regex(/^\d{1,10}(\.\d{1,2})?$/, "Enter an amount, such as 12500 or 12500.50")
-    .transform((v) => Math.round(Number(v) * 100))
+    .transform((text, context) => {
+      const number = plainAmount(text);
+      if (number !== null && /^\d{1,10}(\.\d{1,2})?$/.test(number)) return Math.round(Number(number) * 100);
+      context.addIssue({ code: "custom", message: "Enter an amount, such as 12500 or 12,500.50" });
+      return z.NEVER;
+    })
     .nullish(),
 );
 
@@ -94,6 +97,9 @@ export type FormState = {
   fieldErrors?: Record<string, string>;
 } | null;
 
+/** For a whole form with more than one mistake. True whether it stands above the fields or below them. */
+export const CHECK_FIELDS = "Put right what is marked in red, then try again.";
+
 /** What to return from a server action when the schema refuses the input. */
 export function formErrors(error: z.ZodError): NonNullable<FormState> {
   const fieldErrors: Record<string, string> = {};
@@ -103,7 +109,7 @@ export function formErrors(error: z.ZodError): NonNullable<FormState> {
   }
   const messages = Object.values(fieldErrors);
   return {
-    error: messages.length === 1 ? messages[0] : "Check the fields marked below.",
+    error: messages.length === 1 ? messages[0] : CHECK_FIELDS,
     fieldErrors,
   };
 }
@@ -130,5 +136,5 @@ export function joinErrors(main: FormState, custom: Record<string, string> | nul
   const fieldErrors = { ...main?.fieldErrors, ...custom };
   const messages = Object.values(fieldErrors);
   if (messages.length === 0) return null;
-  return { error: messages.length === 1 ? messages[0] : "Check the fields marked below.", fieldErrors };
+  return { error: messages.length === 1 ? messages[0] : CHECK_FIELDS, fieldErrors };
 }

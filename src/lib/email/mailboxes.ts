@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
-import { activities, emailMessages, mailboxes } from "@/lib/db/schema";
+import { activities, emailMessages, emailThreads, mailboxes, suggestedContacts } from "@/lib/db/schema";
 import type { TokenSet } from "@/lib/microsoft/oauth";
 import { packTokens } from "@/lib/microsoft/tokens";
 
@@ -28,7 +28,13 @@ export async function connectMailbox(
   const email = cleanAddress(profile.email);
   return db.transaction(async (tx) => {
     const existing = await tx
-      .select({ id: mailboxes.id, userId: mailboxes.userId, email: mailboxes.email, status: mailboxes.status })
+      .select({
+        id: mailboxes.id,
+        userId: mailboxes.userId,
+        email: mailboxes.email,
+        status: mailboxes.status,
+        privateAddresses: mailboxes.privateAddresses,
+      })
       .from(mailboxes)
       .where(
         and(
@@ -48,6 +54,8 @@ export async function connectMailbox(
       tokensEnc: packTokens(tokens),
       tokenExpiresAt: tokens.expiresAt,
       scopes: tokens.scopes,
+      // Theirs from a mailbox they had before, and never the list of whoever had this one.
+      privateAddresses: [...new Set(existing.filter((b) => b.userId === who.userId).flatMap((b) => b.privateAddresses))],
       status: "active" as const,
       lastError: null,
       updatedAt: new Date(),
@@ -57,6 +65,8 @@ export async function connectMailbox(
       .values({ workspaceId: who.workspaceId, email, ...values })
       .onConflictDoUpdate({ target: [mailboxes.workspaceId, mailboxes.email], set: values })
       .returning({ id: mailboxes.id });
+    // Whom its last owner wrote to is not for the next one.
+    if (same && same.userId !== who.userId) await tx.delete(suggestedContacts).where(eq(suggestedContacts.mailboxId, box.id));
     await audit(
       {
         workspaceId: who.workspaceId,
@@ -76,7 +86,8 @@ export async function connectMailbox(
 /**
  * Lets go of a mailbox. Its tokens are destroyed either way. With `deleteMail`
  * the conversations it brought in go too, and the timeline entries made from
- * them, unless a colleague's mailbox has the same message.
+ * them, unless a colleague's mailbox has the same message. The row stays, for
+ * what its owner keeps private: connecting again must not bring that in.
  */
 export async function disconnectMailbox(who: Who, mailboxId: string, deleteMail: boolean): Promise<boolean> {
   return db.transaction(async (tx) => {
@@ -93,7 +104,7 @@ export async function disconnectMailbox(who: Who, mailboxId: string, deleteMail:
       .returning({ email: mailboxes.email, userId: mailboxes.userId });
     if (!box) return false;
     if (deleteMail) {
-      // It will not come back as it was. Without a mailbox the next step would go through Resend.
+      // It will not come back as it was: the conversations that its next steps belong to are gone.
       await endSequencesFrom(tx, { workspaceId: who.workspaceId, mailboxIds: [mailboxId] }, `The mailbox ${box.email} was disconnected`);
       const gone = await tx.delete(emailMessages).where(eq(emailMessages.mailboxId, mailboxId)).returning({
         workspaceId: emailMessages.workspaceId,
@@ -110,8 +121,9 @@ export async function disconnectMailbox(who: Who, mailboxId: string, deleteMail:
             eq(activities.createdBy, box.userId),
           ),
         );
-      // Takes its conversations and suggested people with it.
-      await tx.delete(mailboxes).where(eq(mailboxes.id, mailboxId));
+      await tx.delete(emailThreads).where(eq(emailThreads.mailboxId, mailboxId));
+      await tx.delete(suggestedContacts).where(eq(suggestedContacts.mailboxId, mailboxId));
+      await tx.update(mailboxes).set({ syncState: {}, signatureHtml: null, lastSyncedAt: null }).where(eq(mailboxes.id, mailboxId));
     }
     await audit(
       {

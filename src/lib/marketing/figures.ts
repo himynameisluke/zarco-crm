@@ -32,13 +32,23 @@ export function percent(part: number, whole: number): string {
 }
 
 /**
- * How many were delivered. Only Resend reports it. Without that, what was sent
- * and did not bounce is the best there is, and `isEstimate` says so.
+ * How many were delivered, and what the other percentages are a share of.
+ * Resend says what arrived, and what bounced, once its reports are set up, and
+ * nothing at all before: `value` is then null, and the share is of what was
+ * sent. A mailbox is told about a bounce, so the rest is a fair estimate.
  */
-export function deliveredCount(counts: SendCounts, isReported: boolean) {
-  return isReported
-    ? { value: counts.arrived, isEstimate: false }
-    : { value: Math.max(counts.sent - counts.bounced, 0), isEstimate: true };
+export function deliveredCount(
+  counts: SendCounts,
+  transport: string,
+  hasReports: boolean,
+): { value: number | null; isEstimate: boolean; of: number; word: "delivered" | "sent" } {
+  if (transport !== "resend") {
+    const value = Math.max(counts.sent - counts.bounced, 0);
+    return { value, isEstimate: true, of: value, word: "delivered" };
+  }
+  return hasReports
+    ? { value: counts.arrived, isEstimate: false, of: counts.arrived, word: "delivered" }
+    : { value: null, isEstimate: false, of: counts.sent, word: "sent" };
 }
 
 export const plural = (n: number, one: string, many = `${one}s`) =>

@@ -9,8 +9,10 @@ vi.mock("@/lib/email/transports/mailbox", () => ({
   getMailboxTransport: async () => ({ name: "mailbox", defaultFrom: { email: "us@zarco.test", name: null }, idempotent: false, send }),
 }));
 
+import { changeContact } from "@/lib/crm/contacts-save";
 import { db } from "@/lib/db";
 import * as t from "@/lib/db/schema";
+import { stopForNewAddress } from "@/lib/marketing/sequences";
 import { one, testDatabase, testWorkspace, type TestWorkspace } from "@/lib/db/workspace.fixture";
 import { sendForAssistant, whyNotTo } from "@/lib/mcp/sending";
 
@@ -34,6 +36,26 @@ describe.skipIf(!testDatabase)("opting out, against a real database", () => {
     expect(await carriedOverNote(ws.id, "jo@new.test")).toBe("Carried over from jo@old.test when their address was changed");
     // The old address stays opted out as well.
     expect(await why("jo@old.test")).toBe("unsubscribed");
+  });
+
+  it("follows them in the same save that stops what an assistant may not send", async () => {
+    const jo = await one(db.insert(t.contacts).values({ workspaceId: ws.id, firstName: "Jo", email: "jo@old.test" }).returning());
+    const sequence = await one(db.insert(t.sequences).values({ workspaceId: ws.id, name: "Three", status: "active", createdBy: ws.userId }).returning());
+    await db.insert(t.sequenceEnrollments).values({ workspaceId: ws.id, sequenceId: sequence.id, contactId: jo.id, enrolledBy: ws.userId, nextRunAt: new Date() });
+    await suppress({ workspaceId: ws.id, email: "jo@old.test", reason: "unsubscribed" });
+    let stopped: string[] = [];
+    const change = (email: string, fails = false) =>
+      changeContact(ws.id, jo.id, { email }, {
+        onNewAddress: async (tx) => {
+          stopped = await stopForNewAddress(tx, ws.id, jo.id);
+          if (fails) throw new Error("cut short");
+        },
+      });
+    await expect(change("jo@never.test", true)).rejects.toThrow("cut short");
+    expect(await why("jo@never.test")).toBeUndefined();
+    expect(await change("Jo@new.test")).toBe(true);
+    expect(stopped).toEqual(["Three"]);
+    expect(await why("jo@new.test")).toBe("unsubscribed");
   });
 
   it("leaves a bounce behind, as that was about the address", async () => {

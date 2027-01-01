@@ -48,6 +48,7 @@ export async function CampaignReview({
   const person = chosen ?? first?.people[0] ?? null;
   const onList = person && source ? await isInAudience(workspace.id, source, person.id) : false;
   const merge = mergeDataFor(person ?? { firstName: null, lastName: null, title: null, company: null }, senderName);
+  const subject = mergeSubject(campaign.subject, merge);
   const html = await previewMarketingEmail({
     workspaceId: workspace.id,
     bodyHtml: campaign.bodyHtml,
@@ -79,7 +80,7 @@ export async function CampaignReview({
           ) : null}
           <div className="overflow-hidden rounded-lg border border-line">
             <div className="border-b border-line bg-canvas px-4 py-3">
-              <p className="font-semibold [overflow-wrap:anywhere]">{mergeSubject(campaign.subject, merge) || "No subject yet"}</p>
+              <p className="font-semibold [overflow-wrap:anywhere]">{subject || "No subject yet"}</p>
               <p className="text-[13px] text-ink-3 [overflow-wrap:anywhere]">
                 {campaign.fromName ? `${campaign.fromName} · ` : ""}
                 {campaign.fromEmail || "No From address yet"}
@@ -119,8 +120,9 @@ export async function CampaignReview({
                 title={`Send to ${people(reachable)}?`}
                 description={
                   <>
-                    “{campaign.subject}” goes out {isScheduled ? "now instead of at its time" : "straight away"}. An email
-                    that has gone cannot be called back. {counts && leftOut(counts) ? `Left out: ${leftOut(counts)}.` : ""}
+                    “{subject}” goes out {isScheduled ? "now instead of at its time" : "straight away"}
+                    {subject === campaign.subject ? "" : ", each copy with its own person’s details"}. An email that has
+                    gone cannot be called back. {counts && leftOut(counts) ? `Left out: ${leftOut(counts)}.` : ""}
                   </>
                 }
                 confirmLabel={`Send to ${people(reachable)}`}

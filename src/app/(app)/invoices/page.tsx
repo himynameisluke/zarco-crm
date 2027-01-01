@@ -13,7 +13,8 @@ import { SyncNotice } from "@/components/licensing/sync-notice";
 import { Topbar } from "@/components/nav/topbar";
 import { db } from "@/lib/db";
 import { organizations } from "@/lib/db/schema";
-import { AGES } from "@/lib/finance/figures";
+import { otherCurrencies, poundsOf } from "@/lib/deals/totals";
+import { AGES, type InvoiceFigures } from "@/lib/finance/figures";
 import { getInvoiceFigures, INVOICE_VIEWS, isInvoiceSort, listInvoices, type InvoiceSort } from "@/lib/finance/queries";
 import { formatMoney, formatMoneyExact } from "@/lib/format";
 import { isUuid, oneParam } from "@/lib/ids";
@@ -58,7 +59,11 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
   };
   const filtered = Boolean(params.q || params.age || companyId || view !== "all" || page > 1);
   const empty = total === 0 && !filtered;
-  const others = figures.otherCurrencies.map((o) => formatMoney(o.owedPence, o.currency)).join(", ");
+  /** Pounds, with any other currency and the number of invoices underneath. */
+  const tile = ({ totals, count: n }: InvoiceFigures["owed"]) => ({
+    value: formatMoney(poundsOf(totals)),
+    hint: [otherCurrencies(totals) && `and ${otherCurrencies(totals)}`, count(n)].filter(Boolean).join(", "),
+  });
 
   return (
     <>
@@ -108,21 +113,18 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
               stats={[
                 {
                   label: "Owed",
-                  value: formatMoney(figures.owed.pence),
-                  hint: others ? `and ${others}` : count(figures.owed.count),
+                  ...tile(figures.owed),
                   href: hrefWith({ view: "owed", age: undefined }),
                 },
                 {
                   label: "Overdue",
-                  value: formatMoney(figures.overdue.pence),
-                  hint: count(figures.overdue.count),
+                  ...tile(figures.overdue),
                   href: hrefWith({ view: "overdue", age: undefined }),
-                  tone: figures.overdue.pence > 0 ? "crit" : undefined,
+                  tone: figures.overdue.count > 0 ? "crit" : undefined,
                 },
                 {
                   label: "Paid this month",
-                  value: formatMoney(figures.paidThisMonth.pence),
-                  hint: count(figures.paidThisMonth.count),
+                  ...tile(figures.paidThisMonth),
                 },
                 {
                   label: "Average time to pay",
@@ -136,7 +138,9 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
                 <ul className="grid grid-cols-2 gap-px border-t border-line bg-line-soft sm:grid-cols-4">
                   {AGES.map((a) => {
                     const band = figures.ages[a.value];
-                    const share = figures.overdue.pence ? (band.pence / figures.overdue.pence) * 100 : 0;
+                    const pounds = poundsOf(band.totals);
+                    const share = pounds ? (pounds / poundsOf(figures.overdue.totals)) * 100 : 0;
+                    const others = band.totals.filter((t) => t.currency !== "GBP");
                     return (
                       <li key={a.value} className="relative bg-surface px-4 py-3 hover:bg-canvas">
                         <Link
@@ -146,7 +150,12 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
                         >
                           {a.label}
                         </Link>
-                        <p className="t-num text-[16px] font-semibold">{formatMoneyExact(band.pence)}</p>
+                        <p className="t-num text-[16px] font-semibold">{formatMoneyExact(pounds)}</p>
+                        {others.map((t) => (
+                          <p key={t.currency} className="t-num text-[13px] font-semibold text-ink-2">
+                            {formatMoneyExact(t.pence, t.currency)}
+                          </p>
+                        ))}
                         <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-sunken" aria-hidden>
                           <div className="h-full rounded-full bg-crit" style={{ width: `${share}%` }} />
                         </div>

@@ -2,11 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/lib/db";
-import { contacts, organizations, savedViews } from "@/lib/db/schema";
+import { contacts, organizations } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
 import { contactDeleteImpact, deleteContacts } from "@/lib/crm/contacts-delete";
 import { CONTACT_LIST, readContactList } from "@/lib/crm/contacts-filters";
@@ -20,6 +20,7 @@ import { matchingCompanyIds } from "@/lib/crm/organizations-queries";
 import type { Score } from "@/lib/crm/score";
 import { readScores, refreshScores } from "@/lib/crm/score-refresh";
 import { cleanListQuery, counted, MAX_SELECTION } from "@/lib/crm/views";
+import { addSavedView, changeSavedView, deleteSavedView } from "@/lib/crm/views-saved";
 import { idArray, textArray } from "@/lib/crm/views-sql";
 import { COMPANY_KINDS, isTerm, LIFECYCLE_STAGES, normaliseTags } from "@/lib/crm/vocabulary";
 import { requiredText } from "@/lib/forms";
@@ -100,8 +101,17 @@ export async function changeField(input: z.infer<typeof changeSchema>): Promise<
     )
     .returning({ id: table.id });
   if (changed.length === 0 && expected !== undefined && expected !== value) {
+    const [left] = await db
+      .select({ id: table.id })
+      .from(table)
+      .where(and(eq(table.workspaceId, me.id), sql`${table.id} = any(${idArray(ids)})`))
+      .limit(1);
     refresh(entity);
-    return { error: "Someone else changed this first. This page now shows what they chose." };
+    return {
+      error: left
+        ? "Someone else changed this first. This page now shows what they chose."
+        : `This ${entity === "contacts" ? "contact" : "company"} has been deleted`,
+    };
   }
   refresh(entity);
   return { changed: changed.length };
@@ -230,28 +240,15 @@ export async function createView(
   const parsed = viewSchema.safeParse(input);
   if (!entitySchema.safeParse(entity).success) return { error: NOT_VALID };
   if (!parsed.success) return { error: parsed.error.issues[0].message };
-  const [row] = await db
-    .insert(savedViews)
-    .values({
-      workspaceId: me.id,
-      userId: parsed.data.shared ? null : me.userId,
-      entity,
-      name: parsed.data.name,
-      query: cleanListQuery(LIST[entity], parsed.data.query),
-    })
-    .returning({ id: savedViews.id });
+  const id = await addSavedView(me, entity, { ...parsed.data, query: cleanListQuery(LIST[entity], parsed.data.query) });
   refresh(entity);
-  return { id: row.id };
+  return { id };
 }
 
-/** Your own views, and the shared ones, which belong to everyone. */
-const mayChange = (me: { id: string; userId: string }, entity: Listed, id: string) =>
-  and(
-    eq(savedViews.id, id),
-    eq(savedViews.workspaceId, me.id),
-    eq(savedViews.entity, entity),
-    or(isNull(savedViews.userId), eq(savedViews.userId, me.userId)),
-  );
+const VIEW_REFUSED = {
+  gone: "That view has been deleted",
+  notYours: "Only the person who made a shared view, or an admin, can stop sharing it or delete it",
+};
 
 export async function updateView(
   entity: Listed,
@@ -262,22 +259,19 @@ export async function updateView(
   const parsed = viewSchema.partial().safeParse(changes);
   if (!isUuid(id) || !entitySchema.safeParse(entity).success) return { error: NOT_VALID };
   if (!parsed.success) return { error: parsed.error.issues[0].message };
-  const { name, shared, query } = parsed.data;
-  const values = {
-    ...(name !== undefined && { name }),
-    ...(shared !== undefined && { userId: shared ? null : me.userId }),
-    ...(query !== undefined && { query: cleanListQuery(LIST[entity], query) }),
-  };
+  const { query, ...rest } = parsed.data;
+  const values = { ...rest, ...(query !== undefined && { query: cleanListQuery(LIST[entity], query) }) };
   if (Object.keys(values).length === 0) return {};
-  const changed = await db.update(savedViews).set(values).where(mayChange(me, entity, id)).returning({ id: savedViews.id });
+  const refused = await changeSavedView(me, entity, id, values);
   refresh(entity);
-  return changed.length ? {} : { error: "That view has been deleted" };
+  return refused ? { error: VIEW_REFUSED[refused] } : {};
 }
 
 export async function deleteView(entity: Listed, id: string): Promise<Result> {
   const me = await viewer();
   if (!isUuid(id) || !entitySchema.safeParse(entity).success) return { error: NOT_VALID };
-  await db.delete(savedViews).where(mayChange(me, entity, id));
+  const refused = await deleteSavedView(me, entity, id);
   refresh(entity);
-  return {};
+  // Deleted already is what they wanted.
+  return refused === "notYours" ? { error: VIEW_REFUSED.notYours } : {};
 }

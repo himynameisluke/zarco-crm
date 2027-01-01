@@ -5,14 +5,14 @@ import { revalidatePath } from "next/cache";
 import { audit } from "@/lib/audit";
 import type { FormState } from "@/lib/forms";
 import { deleteIntegration, getIntegration, saveIntegration } from "@/lib/integrations/store";
-import { requireWorkspaceAdmin } from "@/lib/workspace/current";
+import { requireRealWorkspaceAdmin, requireWorkspaceAdmin } from "@/lib/workspace/current";
 
 import { isBadKey, searchCompanies } from "./companies-house";
 import { FetchProblem } from "./safe-fetch";
 
 /** Tries the key out, and saves it only if Companies House accepts it. */
 export async function saveCompaniesHouseKey(_: FormState, formData: FormData): Promise<FormState> {
-  const workspace = await requireWorkspaceAdmin();
+  const workspace = await requireRealWorkspaceAdmin();
   const typed = formData.get("key");
   const key = typeof typed === "string" ? typed.trim() : "";
   const wrong = (error: string) => ({ error, fieldErrors: { key: error } });

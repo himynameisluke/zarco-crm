@@ -23,6 +23,11 @@ export function canManage(actor: WorkspaceRole, target: WorkspaceRole): boolean 
   return grantableRoles(actor).includes(target);
 }
 
+/** Whether somebody in these workspaces may make a demo: they look after a real one, and have no demo yet. */
+export function canMakeDemo(mine: { type: "real" | "demo"; role: string }[]): boolean {
+  return mine.some((w) => w.type === "real" && w.role !== "member") && !mine.some((w) => w.type === "demo");
+}
+
 export type InviteState = "pending" | "accepted" | "revoked" | "expired";
 
 export function inviteState(

@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   agreementsOf,
+  endsSoon,
   quarterStart,
   summarise,
+  withRunningTerms,
   type Overlap,
   type RecurringContract,
   type RecurringLicence,
@@ -50,7 +52,7 @@ const standings = (f: ReturnType<typeof figures>) => f.agreements.map((a) => a.s
 
 describe("recurring revenue", () => {
   it("is nothing when there is nothing", () => {
-    expect(figures([])).toMatchObject({ mrrPence: 0, arrPence: 0, activeCount: 0, endingSoon: 0, otherCurrencies: [] });
+    expect(figures([])).toMatchObject({ mrrPence: 0, arrPence: 0, activeCount: 0, endingSoon: 0, arr: [], mrr: [], endingSoonArr: [] });
   });
 
   it("puts every billing period on a yearly footing, and leaves one-off work out", () => {
@@ -80,7 +82,8 @@ describe("recurring revenue", () => {
   it("does not add pounds to dollars", () => {
     const f = figures([contract(), contract({ id: "usd", currency: "USD" })]);
     expect(f.arrPence).toBe(1_200_000);
-    expect(f.otherCurrencies).toEqual([{ currency: "USD", arrPence: 1_200_000 }]);
+    expect(f.arr).toEqual([{ currency: "GBP", pence: 1_200_000 }, { currency: "USD", pence: 1_200_000 }]);
+    expect(f.mrr).toEqual([{ currency: "GBP", pence: 100_000 }, { currency: "USD", pence: 100_000 }]);
   });
 });
 
@@ -143,7 +146,68 @@ describe("ending soon", () => {
       ],
     );
     expect(f.endingSoon).toBe(2);
-    expect(f.endingSoonArrPence).toBe(1_200_000 + 1_800_000);
+    expect(f.endingSoonArr).toEqual([{ currency: "GBP", pence: 1_200_000 + 1_800_000 }]);
+  });
+
+  it("leaves out what renews itself and one-off work, and nothing else", () => {
+    const soon = { endDate: "2027-02-01" };
+    const f = figures(
+      [contract({ ...soon, id: "rolls", autoRenew: true }), contract({ ...soon, id: "once", billingPeriod: "one_off" }), contract({ ...soon, id: "future", startDate: "2027-01-20" })],
+      [licence({ organizationId: "x", suspended: true, periodEnd: "2027-02-01T00:00:00Z" })],
+    );
+    expect(f.agreements.filter((a) => endsSoon(a, TODAY, 90)).map((a) => a.endsOn)).toEqual(["2027-02-01", "2027-02-01"]);
+    // Neither the contract that has not started nor the suspended licence adds to the total yet.
+    expect(f).toMatchObject({ endingSoon: 2, endingSoonArr: [] });
+  });
+
+  it("gives the value of every agreement it counts, in whatever currency", () => {
+    const soon = { endDate: "2027-02-01", billingPeriod: "annual" as const };
+    const f = figures([contract({ ...soon, id: "gbp" }), contract({ ...soon, id: "eur", currency: "EUR" })]);
+    expect(f.endingSoon).toBe(2);
+    expect(f.endingSoonArr).toEqual([{ currency: "GBP", pence: 100_000 }, { currency: "EUR", pence: 100_000 }]);
+  });
+});
+
+describe("a contract renewed before it ran out", () => {
+  const old = { startDate: "2026-03-01", endDate: "2027-02-28", valuePence: 100_000, currency: "GBP", billingPeriod: "annual" as const };
+  const renewed = contract({ ...old, startDate: "2027-03-01", endDate: "2028-02-28", valuePence: 120_000 });
+  const on = (today: string, contracts: RecurringContract[], from: Partial<Parameters<typeof withRunningTerms>[1]>, licences: RecurringLicence[] = []) => {
+    const withTerms = withRunningTerms(contracts, { history: [], replaced: [], today, ...from });
+    const agreements = agreementsOf({ contracts: withTerms, licences, overlap: {}, today });
+    return { agreements, ...summarise(agreements, { today, noticeDays: 90, changed: [], renewedInPlace: [] }) };
+  };
+  const history = [{ contractId: "c1", term: old }];
+
+  it("counts at the old price until the day the new term starts, and at the new one from then", () => {
+    const arr = ["2027-01-10", "2027-02-28", "2027-03-01"].map((day) => on(day, [renewed], { history }).arrPence);
+    expect(arr).toEqual([100_000, 100_000, 120_000]);
+    expect(on("2027-01-10", [renewed], { history })).toMatchObject({ activeCount: 1, endingSoon: 0 });
+  });
+
+  it("does not count before it starts when nothing was running", () => {
+    const over = { ...old, startDate: "2025-01-01", endDate: "2025-12-31" };
+    expect(on(TODAY, [renewed], { history: [{ contractId: "c1", term: over }] })).toMatchObject({ arrPence: 0, activeCount: 0 });
+    expect(on(TODAY, [renewed], { history: [{ contractId: "another", term: old }] }).arrPence).toBe(0);
+  });
+
+  it("finds the term in force after being renewed twice", () => {
+    const twice = { ...renewed, startDate: "2028-03-01", endDate: "2029-02-28" };
+    const terms = [{ contractId: "c1", term: renewed }, { contractId: "c1", term: old }];
+    expect(on(TODAY, [twice], { history: terms }).arrPence).toBe(100_000);
+  });
+
+  it("counts the contract that a new one replaced, once, for the same company", () => {
+    const replaced = [contract({ ...old, id: "old" })];
+    expect(on(TODAY, [renewed], { replaced }).arrPence).toBe(100_000);
+    expect(on(TODAY, [renewed, { ...renewed, id: "c2" }], { replaced }).arrPence).toBe(100_000);
+    expect(on(TODAY, [{ ...renewed, organizationId: "other" }], { replaced }).arrPence).toBe(0);
+  });
+
+  it("is still the same money as its licence, whichever price the portal has", () => {
+    for (const pricePence of [100_000, 120_000]) {
+      const f = on(TODAY, [renewed], { history }, [licence({ pricePence })]);
+      expect(f).toMatchObject({ arrPence: pricePence, activeCount: 1 });
+    }
   });
 });
 

@@ -37,6 +37,10 @@ export function parseWorkspaceSettings(stored: unknown): WorkspaceSettings {
   return settingsSchema.parse(stored && typeof stored === "object" ? stored : {});
 }
 
+/** The name and address that UK law wants on quotes and business email. */
+export const hasCompanyDetails = (settings: Pick<WorkspaceSettings, "legalName" | "registeredAddress">) =>
+  Boolean(settings.legalName.trim() && settings.registeredAddress.trim());
+
 export const getWorkspaceSettings = cache(async (workspaceId: string): Promise<WorkspaceSettings> => {
   const [row] = await db
     .select({ settings: workspaces.settings })

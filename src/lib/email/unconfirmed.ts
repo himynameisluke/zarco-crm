@@ -7,6 +7,8 @@ import type { GraphClient } from "@/lib/microsoft/graph";
 import type { GraphMessage } from "@/lib/microsoft/message";
 
 import { logSent } from "./outbound";
+import { isPrivate } from "./private";
+import { privateList } from "./private-list";
 
 // Emails nobody could vouch for when they were sent (outcome.ts), and what
 // happens once something shows that they went.
@@ -63,7 +65,7 @@ const AT_MOST = 20;
 /** Looks in the mailbox for the emails it never confirmed. One that is no longer a draft has gone. */
 export async function settleUnconfirmed(mailbox: Pick<typeof mailboxes.$inferSelect, "id">, graph: GraphClient): Promise<void> {
   const waiting = await db
-    .select({ id: emailSends.id, messageId: emailSends.internetMessageId })
+    .select({ id: emailSends.id, messageId: emailSends.internetMessageId, toEmail: emailSends.toEmail })
     .from(emailSends)
     .where(
       and(
@@ -75,8 +77,10 @@ export async function settleUnconfirmed(mailbox: Pick<typeof mailboxes.$inferSel
     )
     .orderBy(desc(emailSends.sentAt))
     .limit(AT_MOST);
+  const kept = waiting.length > 0 ? await privateList(mailbox.id) : [];
   const went: string[] = [];
-  for (const { id, messageId } of waiting) {
+  for (const { id, messageId, toEmail } of waiting) {
+    if (isPrivate(kept, toEmail)) continue;
     const found = await graph.get<{ value: GraphMessage[] }>("/me/messages", {
       query: { $filter: `internetMessageId eq '${(messageId as string).replaceAll("'", "''")}'`, $select: "id,isDraft" },
     });

@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, notInArray, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import {
@@ -11,6 +11,7 @@ import {
   emailSends,
   emailThreads,
   mailboxes,
+  mailText,
   organizations,
   workspaceMembers,
   authUsers,
@@ -21,6 +22,8 @@ import { getWorkspaceSettings } from "@/lib/workspace/settings";
 
 import { cleanAddress, companyDomains, domainFromWebsite, domainOf } from "./addresses";
 import { makeDirectory, makeUs, type Directory, type Match, type Us } from "./matching";
+import { hasPrivate } from "./private";
+import { holdPrivateList } from "./private-list";
 
 // Putting messages into conversations, and conversations beside the right
 // people. Used by the sync, by sending, and by the search for past mail, so
@@ -133,7 +136,9 @@ export async function storeMessages(mailbox: Mailbox, messages: NewMessage[]): P
   }
 
   await db.transaction(async (tx) => {
+    const kept = await holdPrivateList(mailbox.id, tx);
     for (const m of messages) {
+      if (hasPrivate(kept, m)) continue;
       const threadId = await threadFor(tx, mailbox, m, dealFor.get(m.conversationId) ?? null);
       const [inserted] = await tx
         .insert(emailMessages)
@@ -328,63 +333,83 @@ export async function removeTimelineEntries(
   );
 }
 
+/** More addresses than this are quicker to look for by reading every message once. */
+const LOOKED_UP = 10;
+
 /**
- * Gives a new contact the conversations we already had with their address,
- * which until now belonged only to their company.
+ * Gives contacts the conversations we already had with their addresses, which
+ * until now belonged only to their company. For new contacts, and for ones
+ * whose address has changed. A conversation that is somebody's already stays
+ * theirs.
  */
-export async function attachContact(workspaceId: string, contactId: string): Promise<void> {
-  const [contact] = await db
-    .select({ email: contacts.email, organizationId: contacts.organizationId })
+export async function attachContacts(workspaceId: string, contactIds: string[]): Promise<void> {
+  if (contactIds.length === 0) return;
+  const people = await db
+    .select({ id: contacts.id, email: contacts.email, organizationId: contacts.organizationId })
     .from(contacts)
-    .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspaceId)));
-  if (!contact?.email) return;
-  const email = cleanAddress(contact.email);
-  const theirs = withAddress(email);
+    .where(and(eq(contacts.workspaceId, workspaceId), inArray(contacts.id, contactIds), isNotNull(contacts.email)));
+  if (people.length === 0) return;
+  const addresses = people.map((p) => cleanAddress(p.email!));
+  const m = emailMessages;
+  const list = (values: (string | null)[]) => sql`${sql.param(JSON.stringify(values))}::jsonb`;
   await db.transaction(async (tx) => {
-    await tx
-      .update(emailThreads)
-      .set({ contactId, organizationId: sql`coalesce(${emailThreads.organizationId}, ${contact.organizationId})` })
-      .where(
-        and(
-          eq(emailThreads.workspaceId, workspaceId),
-          isNull(emailThreads.contactId),
-          sql`exists (select 1 from ${emailMessages} where ${emailMessages.threadId} = ${emailThreads.id} and ${theirs})`,
-        ),
-      );
-    await tx
-      .update(activities)
-      .set({ subjectType: "contact", subjectId: contactId })
-      .where(
-        and(
-          eq(activities.workspaceId, workspaceId),
-          eq(activities.source, "email_sync"),
-          eq(activities.subjectType, "organization"),
-          sql`exists (select 1 from ${emailMessages} where ${emailMessages.workspaceId} = ${workspaceId}
-            and ${activities.externalId} = 'mail:' || ${emailMessages.internetMessageId} and ${theirs})`,
-        ),
-      );
-    const [last] = await tx
-      .select({
-        contacted: sql<string | null>`max(${emailMessages.sentAt})`,
-        replied: sql<string | null>`max(${emailMessages.sentAt}) filter (where ${emailMessages.fromEmail} = ${email})`,
-      })
-      .from(emailMessages)
-      .where(and(eq(emailMessages.workspaceId, workspaceId), theirs));
-    await tx
-      .update(contacts)
-      .set({
-        lastContactedAt: sql`greatest(${contacts.lastContactedAt}, ${last?.contacted ?? null}::timestamptz)`,
-        lastReplyAt: sql`greatest(${contacts.lastReplyAt}, ${last?.replied ?? null}::timestamptz)`,
-      })
-      .where(eq(contacts.id, contactId));
+    // Compiling the query takes longer than running it. For this transaction only.
+    await tx.execute(sql`set local jit = off`);
+    await tx.execute(sql`
+      with person as (
+        select id::uuid, email, organization_id::uuid, place from rows from (
+          jsonb_array_elements_text(${list(people.map((p) => p.id))}),
+          jsonb_array_elements_text(${list(addresses)}),
+          jsonb_array_elements_text(${list(people.map((p) => p.organizationId))})
+        ) with ordinality as p(id, email, organization_id, place)
+      ), message as not materialized (
+        select ${m.threadId} as thread_id, ${m.sentAt} as sent_at, ${m.fromEmail} as sender,
+          ${m.toRecipients} || ${m.ccRecipients} as others,
+          'mail:' || coalesce(${m.internetMessageId}, ${m.providerMessageId}) as line
+        from ${m}
+        where ${m.workspaceId} = ${workspaceId}
+          and ${addresses.length <= LOOKED_UP ? or(...addresses.map(mailSays)) : sql`true`}
+      ), theirs as materialized (
+        select p.id as contact_id, p.organization_id, p.place, thread_id, sent_at, line, true as is_sender
+        from message join person p on p.email = sender
+        union all
+        select p.id, p.organization_id, p.place, thread_id, sent_at, line, false
+        from (select thread_id, sent_at, line, jsonb_array_elements(others) ->> 'email' as email from message) to_or_cc
+        join person p using (email)
+      ), threads as (
+        update email_threads t
+        set contact_id = x.contact_id, organization_id = coalesce(t.organization_id, x.organization_id)
+        from (select distinct on (thread_id) * from theirs order by thread_id, is_sender desc, sent_at desc, place) x
+        where t.id = x.thread_id and t.workspace_id = ${workspaceId} and t.contact_id is null
+      ), timeline as (
+        update activities a set subject_type = 'contact', subject_id = x.contact_id
+        from (select distinct on (line) * from theirs order by line, is_sender desc, place) x
+        where a.external_id = x.line and a.workspace_id = ${workspaceId}
+          and a.source = 'email_sync' and a.subject_type = 'organization'
+      )
+      update contacts c
+      set last_contacted_at = greatest(c.last_contacted_at, x.contacted), last_reply_at = greatest(c.last_reply_at, x.replied)
+      from (
+        select contact_id, max(sent_at) as contacted, max(sent_at) filter (where is_sender) as replied from theirs group by contact_id
+      ) x
+      where c.id = x.contact_id`);
   });
 }
 
-/** SQL for "this message is from, to or copied to that address". Addresses are stored in lower case. */
+/** SQL for "these words are in the message, or in the names and addresses on it". From three letters up it uses an index. */
+export const mailSays = (text: string) =>
+  sql`${mailText(emailMessages)} ilike ${`%${text.replace(/[\\%_]/g, "\\$&")}%`}`;
+
+/**
+ * SQL for "this message is from, to or copied to that address". Addresses are
+ * stored in lower case. The first line is for the index, which finds
+ * messages with the address anywhere in them; the rest keeps the right ones.
+ */
 export const withAddress = (email: string) => {
   const inList = JSON.stringify([{ email }]);
-  return sql`(${emailMessages.fromEmail} = ${email} or ${emailMessages.toRecipients} @> ${inList}::jsonb
-    or ${emailMessages.ccRecipients} @> ${inList}::jsonb)`;
+  return sql`(${mailSays(email)}
+    and (${emailMessages.fromEmail} = ${email} or ${emailMessages.toRecipients} @> ${inList}::jsonb
+      or ${emailMessages.ccRecipients} @> ${inList}::jsonb))`;
 };
 
 /**

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 
 import { EntityPicker } from "@/components/kit/entity-picker";
@@ -9,6 +9,7 @@ import { Section } from "@/components/kit/page";
 import type { EntityOption } from "@/lib/crm/search";
 import { formatMoneyExact } from "@/lib/format";
 import type { FormState } from "@/lib/forms";
+import { readPercent } from "@/lib/numbers";
 import { createFromPicker, lookUpContactCompany, lookUpDeal } from "@/lib/quotes/links";
 import type { LineDraft } from "@/lib/quotes/input";
 import { taxPence, vatLabel } from "@/lib/quotes/totals";
@@ -48,7 +49,6 @@ export function QuoteForm({
 }) {
   const form = useActionForm(action);
   const errors = form.state?.fieldErrors;
-  const root = useRef<HTMLFormElement>(null);
 
   const [company, setCompany] = useState(initial.company);
   const [deal, setDeal] = useState(initial.deal);
@@ -66,13 +66,6 @@ export function QuoteForm({
   const [vatPercent, setVatPercent] = useState(initial.vatPercent ?? defaultVatPercent);
   // The one the form was opened with, even if the page is refreshed behind it.
   const [version] = useState(initial.version);
-
-  // After a failed save, go to the first thing to put right.
-  useEffect(() => {
-    if (form.state?.error) {
-      root.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-invalid="true"] button')?.focus();
-    }
-  }, [form.state]);
 
   const fillCompany = (next: EntityOption) => {
     setCompany(next);
@@ -133,11 +126,11 @@ export function QuoteForm({
     };
 
   const subtotal = lines.reduce((sum, line) => sum + (draftTotalPence(line) ?? 0), 0);
-  const rate = chargeVat && Number(vatPercent) <= 100 ? Number(vatPercent) / 100 || 0 : 0;
+  const rate = chargeVat ? (readPercent(vatPercent) ?? 0) / 100 : 0;
   const tax = taxPence(subtotal, rate);
 
   return (
-    <form ref={root} onSubmit={form.onSubmit} className="grid gap-4" noValidate>
+    <form {...form.props} className="grid gap-4" noValidate>
       <input type="hidden" name="currency" value={currency} />
       <input
         type="hidden"
@@ -156,51 +149,45 @@ export function QuoteForm({
       >
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label="Deal" htmlFor="quote-deal" error={errors?.dealId}>
-            <div data-invalid={Boolean(errors?.dealId)}>
-              <EntityPicker
-                key={filled.deal}
-                kind="deal"
-                id="quote-deal"
-                name="dealId"
-                defaultValue={deal}
-                onChange={chooseDeal}
-                onCreate={creator("deal", company?.id ?? null)}
-                companyFirst={company?.id}
-                invalid={Boolean(errors?.dealId)}
-                disabled={form.pending}
-              />
-            </div>
+            <EntityPicker
+              key={filled.deal}
+              kind="deal"
+              id="quote-deal"
+              name="dealId"
+              defaultValue={deal}
+              onChange={chooseDeal}
+              onCreate={creator("deal", company?.id ?? null)}
+              companyFirst={company?.id}
+              invalid={Boolean(errors?.dealId)}
+              disabled={form.pending}
+            />
           </Field>
           <Field label="Company" htmlFor="quote-company" error={errors?.organizationId}>
-            <div data-invalid={Boolean(errors?.organizationId)}>
-              <EntityPicker
-                key={filled.company}
-                kind="organization"
-                id="quote-company"
-                name="organizationId"
-                defaultValue={company}
-                onChange={chooseCompany}
-                onCreate={creator("organization", null)}
-                invalid={Boolean(errors?.organizationId)}
-                disabled={form.pending}
-              />
-            </div>
+            <EntityPicker
+              key={filled.company}
+              kind="organization"
+              id="quote-company"
+              name="organizationId"
+              defaultValue={company}
+              onChange={chooseCompany}
+              onCreate={creator("organization", null)}
+              invalid={Boolean(errors?.organizationId)}
+              disabled={form.pending}
+            />
           </Field>
           <Field label="Contact" htmlFor="quote-contact" error={errors?.contactId} optional>
-            <div data-invalid={Boolean(errors?.contactId)}>
-              <EntityPicker
-                key={filled.contact}
-                kind="contact"
-                id="quote-contact"
-                name="contactId"
-                defaultValue={contact}
-                onChange={chooseContact}
-                onCreate={creator("contact", company?.id ?? null)}
-                companyFirst={company?.id}
-                invalid={Boolean(errors?.contactId)}
-                disabled={form.pending}
-              />
-            </div>
+            <EntityPicker
+              key={filled.contact}
+              kind="contact"
+              id="quote-contact"
+              name="contactId"
+              defaultValue={contact}
+              onChange={chooseContact}
+              onCreate={creator("contact", company?.id ?? null)}
+              companyFirst={company?.id}
+              invalid={Boolean(errors?.contactId)}
+              disabled={form.pending}
+            />
           </Field>
         </div>
         {lookupError ? (

@@ -9,7 +9,7 @@ export type QuoteStatus = (typeof QUOTE_STATUSES)[number];
 export const QUOTE_STATUS_LABEL: Record<QuoteStatus, string> = {
   draft: "Draft",
   sent: "Sent",
-  viewed: "Viewed",
+  viewed: "Opened",
   accepted: "Accepted",
   declined: "Declined",
   expired: "Expired",
@@ -18,7 +18,7 @@ export const QUOTE_STATUS_LABEL: Record<QuoteStatus, string> = {
 export const QUOTE_STATUS_TONE: Record<QuoteStatus, Tone> = {
   draft: "neutral",
   sent: "info",
-  viewed: "petal",
+  viewed: "info",
   accepted: "ok",
   declined: "crit",
   expired: "warn",

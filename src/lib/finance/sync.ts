@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { invoices, organizations } from "@/lib/db/schema";
@@ -7,11 +7,11 @@ import { businessDateString } from "@/lib/dates/business";
 import { tell } from "@/lib/notifications/tell";
 
 import { invoiceEvent, type Before } from "./events";
-import { isOpen, missingFrom, statusOn } from "./figures";
-import type { FinanceSource, InvoiceStatus } from "./source";
+import { isOpen, missingFrom, shownStatus } from "./figures";
+import { overdueInSql } from "./overdue";
+import type { FinanceSource } from "./source";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-const OPEN: InvoiceStatus[] = ["issued", "partially_paid", "overdue"];
 
 const summary = (now: Date) => ({
   title: (count: number) => `${count} invoices have changed`,
@@ -82,7 +82,7 @@ export async function syncInvoices(
         ...invoice,
         workspaceId,
         source: source.id,
-        status: statusOn(invoice.status, invoice.dueDate, today),
+        status: shownStatus(invoice, today),
         syncedAt: now,
       }));
       const written = await tx
@@ -163,8 +163,8 @@ export async function markOverdueInvoices(workspaceId: string, memberIds: string
       .where(
         and(
           eq(invoices.workspaceId, workspaceId),
-          inArray(invoices.status, OPEN.filter((s) => s !== "overdue")),
-          lt(invoices.dueDate, businessDateString(now)),
+          ne(invoices.status, "overdue"),
+          overdueInSql(businessDateString(now)),
         ),
       )
       .returning({ id: invoices.id });

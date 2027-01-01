@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { ExternalLink, Mail, Merge, Pencil, Phone, Plus, Trash2 } from "lucide-react";
+import { ExternalLink, Mail, Merge, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { CustomFieldFacts } from "@/components/crm/custom-fields";
 import { DeleteButton } from "@/components/crm/delete-button";
@@ -18,6 +18,7 @@ import { Page, Section } from "@/components/kit/page";
 import { ContactMarketingPanel } from "@/components/marketing/contact-marketing-panel";
 import { Topbar } from "@/components/nav/topbar";
 import { RecordTasks } from "@/components/tasks/record-tasks";
+import { CallButton } from "@/components/timeline/call-button";
 import { RecordTimeline } from "@/components/timeline/record-timeline";
 import { requireUser } from "@/lib/auth";
 import { contactTags, getContact } from "@/lib/crm/contacts-queries";
@@ -105,7 +106,7 @@ export default async function ContactPage({ params }: PageProps) {
             <div className="mt-1 flex flex-wrap items-center gap-x-4 text-[13px] text-ink-3">
               <span>{contact.lastContactedAt ? `Last contacted ${formatAgo(contact.lastContactedAt)}` : "Never contacted"}</span>
               <span>{contact.lastReplyAt ? `Last replied ${formatAgo(contact.lastReplyAt)}` : "No reply yet"}</span>
-              {score ? <ScoreBadge contactId={id} score={score.score} parts={score.parts} /> : null}
+              {score ? <ScoreBadge contactId={id} score={score.score} parts={score.parts} labelled /> : null}
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -115,9 +116,7 @@ export default async function ContactPage({ params }: PageProps) {
               </ComposeButton>
             ) : null}
             {contact.phone ? (
-              <a href={`tel:${contact.phone}`} className="btn">
-                <Phone size={15} aria-hidden /> Call
-              </a>
+              <CallButton phone={contact.phone} />
             ) : null}
             {contact.linkedinUrl ? (
               <a href={contact.linkedinUrl} target="_blank" rel="noopener noreferrer" className="btn">
@@ -128,7 +127,7 @@ export default async function ContactPage({ params }: PageProps) {
               <Plus size={15} aria-hidden /> New deal
             </Link>
             <a href="#tasks" className="btn">
-              <Plus size={15} aria-hidden /> New task
+              <Plus size={15} aria-hidden /> Add task
             </a>
           </div>
         </section>
@@ -175,7 +174,7 @@ export default async function ContactPage({ params }: PageProps) {
           </div>
           <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
             <RecordTimeline workspaceId={workspace.id} subject={subject} />
-            <RecordEmails workspaceId={workspace.id} subject={subject} />
+            <RecordEmails workspaceId={workspace.id} userId={workspace.userId} subject={subject} />
           </div>
         </div>
       </Page>

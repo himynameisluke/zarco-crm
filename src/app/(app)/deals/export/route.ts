@@ -1,8 +1,13 @@
 import type { NextRequest } from "next/server";
+import { eq } from "drizzle-orm";
 
+import { getCustomFields } from "@/lib/crm/custom-fields";
+import { customCell, customValues } from "@/lib/crm/custom-fields-values";
 import { LEAD_SOURCES, term } from "@/lib/crm/vocabulary";
 import { csvResponse } from "@/lib/csv";
 import { businessDateString } from "@/lib/dates/business";
+import { db } from "@/lib/db";
+import { deals as dealsTable } from "@/lib/db/schema";
 import { parseSort, sortDeals } from "@/lib/deals/filters";
 import { findDeals } from "@/lib/deals/queries";
 import { isClosed } from "@/lib/deals/transition";
@@ -16,7 +21,12 @@ export async function GET(request: NextRequest) {
   const workspace = await getCurrentWorkspace();
   if (!workspace) return new Response("Sign in first", { status: 401 });
   const params = Object.fromEntries(request.nextUrl.searchParams);
-  const { deals } = await findDeals(workspace.id, workspace.userId, params);
+  const [{ deals }, fields, customRows] = await Promise.all([
+    findDeals(workspace.id, workspace.userId, params),
+    getCustomFields(workspace.id, "deal"),
+    db.select({ id: dealsTable.id, custom: dealsTable.custom }).from(dealsTable).where(eq(dealsTable.workspaceId, workspace.id)),
+  ]);
+  const custom = new Map(customRows.map((d) => [d.id, customValues(d.custom)]));
   const { sort, descending } = parseSort(params);
 
   return csvResponse(
@@ -24,6 +34,7 @@ export async function GET(request: NextRequest) {
     [
       "Deal", "Company", "Contact", "Stage", "Type", "Value", "Currency", "Chance %", "Weighted value", "Owner",
       "Expected close", "Closed", "Next step", "Next step date", "Source", "Reason lost", "Tags", "Added", "Last activity",
+      ...fields.map((f) => f.label),
     ],
     sortDeals(deals, sort, descending).map((d) => [
       d.name,
@@ -45,6 +56,7 @@ export async function GET(request: NextRequest) {
       d.tags.join(", "),
       businessDateString(d.createdAt),
       businessDateString(d.lastTouchAt),
+      ...fields.map((f) => customCell(f, custom.get(d.id)?.[f.key])),
     ]),
   );
 }

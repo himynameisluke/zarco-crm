@@ -5,6 +5,7 @@ import { formErrors } from "@/lib/forms";
 import { contactSchema, type ContactInput } from "./contacts-form";
 import { customInputName, readCustomValue, type CustomField, type CustomValues } from "./custom-fields-values";
 import { companySchema, type CompanyInput } from "./organizations-form";
+import { ownDomain } from "./organizations-names";
 import { COMPANY_KINDS, LEAD_SOURCES, LIFECYCLE_STAGES } from "./vocabulary";
 
 // Reading a spreadsheet of contacts or companies. Pure, and run twice on every
@@ -194,7 +195,8 @@ export function readCompanyRow({ cells }: ImportRow, fields: readonly CustomFiel
   if (input.kind) input.kind = storedTerm(COMPANY_KINDS, input.kind);
   if (input.leadSource) input.leadSource = storedTerm(LEAD_SOURCES, input.leadSource);
   // Most lists have a website and no domain, and the domain is what people are matched by.
-  if (!input.domain && input.website && !/linkedin|facebook|twitter|instagram/i.test(input.website)) input.domain = input.website;
+  const own = input.domain ? null : ownDomain(input.website);
+  if (own) input.domain = own;
   const parsed = parseLeniently(companySchema, input, ["name"], COMPANY_FIELDS);
   const custom = readCustom(cells, fields);
   return {
@@ -269,19 +271,6 @@ export function chunkRows(rows: readonly ImportRow[]): ImportRow[][] {
   return chunks;
 }
 
-/** Rows whose email address is on an earlier row too, with the number of that row. */
-export function repeatedEmails(rows: readonly ImportRow[]): Map<number, number> {
-  const first = new Map<string, number>();
-  const repeats = new Map<number, number>();
-  for (const { n, cells } of rows) {
-    const email = cells.email?.toLowerCase();
-    if (!email) continue;
-    if (first.has(email)) repeats.set(n, first.get(email)!);
-    else first.set(email, n);
-  }
-  return repeats;
-}
-
 /** The text of a file, however it was saved. Excel on Windows still writes its own old encoding. */
 export function decodeFile(bytes: Uint8Array): string {
   const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : null;
@@ -291,4 +280,14 @@ export function decodeFile(bytes: Uint8Array): string {
   } catch {
     return new TextDecoder("windows-1252").decode(bytes);
   }
+}
+
+/**
+ * Takes off the "sep=;" some spreadsheets write above the headings. It says
+ * what stands between the cells, and is not one of the rows.
+ */
+export function withoutSeparatorLine(text: string): { text: string; separator?: string } {
+  const plain = text.replace(/^\uFEFF/, "");
+  const match = /^"?sep=(.)"?[;,\t]*(?:\r\n|\n|\r|$)/i.exec(plain);
+  return match ? { text: plain.slice(match[0].length), separator: match[1] } : { text: plain };
 }

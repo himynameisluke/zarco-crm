@@ -327,7 +327,7 @@ function QuickAdd({ projectId, phases, people }: Pick<TasksPanelProps, "projectI
   const errors = form.state?.fieldErrors;
   return (
     <form
-      onSubmit={form.onSubmit}
+      {...form.props}
       noValidate
       className="grid grid-cols-2 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_160px_160px_160px_auto] lg:items-start"
     >
@@ -335,7 +335,7 @@ function QuickAdd({ projectId, phases, people }: Pick<TasksPanelProps, "projectI
       <Field label="What needs doing" htmlFor="new-task" error={errors?.title} className="max-lg:col-span-2">
         <input id="new-task" name="title" className="input" autoComplete="off" aria-invalid={Boolean(errors?.title)} />
       </Field>
-      <Field label="Due" htmlFor="new-task-due" error={errors?.dueDay}>
+      <Field label="Due" htmlFor="new-task-due" optional error={errors?.dueDay}>
         <input id="new-task-due" name="dueDay" type="date" className="input" aria-invalid={Boolean(errors?.dueDay)} />
       </Field>
       <SelectField
@@ -405,7 +405,7 @@ function TaskDialog({
             />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Due" htmlFor="dueDay" error={errors?.dueDay}>
+            <Field label="Due" htmlFor="dueDay" optional error={errors?.dueDay}>
               <input
                 id="dueDay"
                 name="dueDay"

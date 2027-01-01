@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { groupTasks, taskGroup } from "./groups";
+import { groupStarts, taskGroup } from "./groups";
 import { reminderText } from "./reminder-text";
 
 const at = (iso: string) => new Date(iso);
@@ -26,11 +26,26 @@ describe("taskGroup", () => {
     const sunday = at("2027-10-31T00:30:00Z");
     expect(taskGroup(at("2027-10-31T23:30:00Z"), sunday)).toBe("today");
   });
-  test("every task lands in one group", () => {
-    const tasks = [null, "2027-01-01T09:00:00Z", "2027-01-06T09:00:00Z", "2027-01-08T09:00:00Z", "2030-01-01T09:00:00Z"].map(
-      (d) => ({ dueAt: d ? at(d) : null }),
-    );
-    expect(Object.values(groupTasks(tasks, wednesday)).map((g) => g.length)).toEqual([1, 1, 1, 1, 1]);
+});
+
+describe("groupStarts", () => {
+  /** The heading, as the database works it out. */
+  const byMoment = (due: Date, now: Date) => {
+    const { today, tomorrow, nextWeek } = groupStarts(now);
+    return due < today ? "overdue" : due < tomorrow ? "today" : due < nextWeek ? "week" : "later";
+  };
+  test.each([
+    "2027-01-06T15:00:00Z", // a Wednesday
+    "2027-01-10T23:59:00Z", // a Sunday, when there is nothing left of the week
+    "2027-03-28T00:30:00Z", // the day the clocks go forward
+    "2027-07-01T23:15:00Z", // just after midnight in London
+    "2027-10-31T00:30:00Z", // the day they go back
+  ])("agrees with taskGroup for every hour around %s", (iso) => {
+    const now = at(iso);
+    for (let hour = -72; hour <= 24 * 9; hour++) {
+      const due = new Date(now.getTime() + hour * 3_600_000);
+      expect([due.toISOString(), byMoment(due, now)]).toEqual([due.toISOString(), taskGroup(due, now)]);
+    }
   });
 });
 

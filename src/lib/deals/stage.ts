@@ -2,6 +2,7 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 
 import type { DealStage } from "@/app/(app)/deals/schema";
+import { becomeCustomer } from "@/lib/crm/customers";
 import { businessDateString } from "@/lib/dates/business";
 import { formatDay } from "@/lib/dates/calendar";
 import { db } from "@/lib/db";
@@ -27,9 +28,20 @@ type Actor = { userId: string | null; source?: "system" | "mcp" };
 
 export type StageResult =
   | { ok: true; deal: Deal; from: DealStage }
-  /** `gone`: deleted. `moved`: a colleague got there first. `stale`: edited since it was opened. */
-  | { ok: false; problem: "gone" | "moved" | "stale"; stage?: DealStage }
+  /**
+   * `gone`: deleted. `moved`: a colleague got there first. `stale`: edited since
+   * it was opened. `valued`: somebody has put a value on it since.
+   */
+  | { ok: false; problem: "gone" | "moved" | "stale" | "valued"; stage?: DealStage }
   | { ok: false; problem: "invalid"; message: string };
+
+/** What follows, in the same save, from a deal being put at a stage: its timeline entry, and a win makes a customer. */
+async function afterMove(tx: Tx, deal: Deal, from: DealStage | null, by: Actor & { note?: string }) {
+  await logMove(tx, deal, from, by);
+  if (deal.stage === "won") {
+    await becomeCustomer(tx, deal.workspaceId, { organizationId: deal.organizationId, contactId: deal.primaryContactId });
+  }
+}
 
 async function logMove(
   tx: Tx,
@@ -57,8 +69,32 @@ async function logMove(
   });
 }
 
+/** The entry for the move says when a deal closed and why. When either is put right afterwards, this says so. */
+async function logCorrection(tx: Tx, before: Deal, deal: Deal, { userId, source = "system" }: Actor) {
+  if (!isClosed(deal.stage)) return;
+  const changes = [
+    deal.closeDate !== before.closeDate && deal.closeDate
+      ? `Closed on ${formatDay(deal.closeDate)}${before.closeDate ? `, not ${formatDay(before.closeDate)}` : ""}.`
+      : null,
+    deal.lostReason !== before.lostReason
+      ? `Reason: ${deal.lostReason ?? "none"}${before.lostReason ? `. It was: ${before.lostReason}` : ""}`
+      : null,
+  ].filter((c) => c !== null);
+  if (changes.length === 0) return;
+  await tx.insert(activities).values({
+    workspaceId: deal.workspaceId,
+    type: "note",
+    source,
+    subjectType: "deal",
+    subjectId: deal.id,
+    subject: `Corrected how it was ${deal.stage}`,
+    body: changes.join("\n"),
+    createdBy: userId,
+  });
+}
+
 /** Tells everybody else about a win. */
-async function announceWin(deal: Deal, userId: string | null) {
+export async function announceWin(deal: Deal, userId: string | null) {
   await notify({
     workspaceId: deal.workspaceId,
     exceptUserId: userId,
@@ -80,7 +116,7 @@ export async function createDealRecord(
       .insert(deals)
       .values({ ...args.values, ...plan.values, workspaceId: args.workspaceId })
       .returning();
-    if (isClosed(created.stage)) await logMove(tx, created, null, args);
+    if (isClosed(created.stage)) await afterMove(tx, created, null, args);
     return created;
   });
   if (deal.stage === "won") await announceWin(deal, args.userId);
@@ -94,15 +130,21 @@ type ChangeStageArgs = Actor & {
   version?: string | null;
   move: StageMove;
   set?: OtherColumns;
+  /**
+   * A value for a deal that has none. What somebody else put there always
+   * stays: with `orStop` nothing is saved, and without it only the move is.
+   */
+  valueIfEmpty?: { pence: number; currency?: string; orStop?: boolean };
   /** Why, for the timeline, when it is not a reason lost. */
   note?: string;
 };
 
 /**
  * Moves a deal to another stage. Pass `from`, the stage the person was looking
- * at, so that it does not undo a move somebody else has just made; or `version`
- * from an edit form. Moving a deal to the stage it is already at only saves
- * `set` and any close date or reason given.
+ * at, so that it does not undo a move somebody else has just made, even to the
+ * same stage: two people can win a deal with different dates and amounts. Or
+ * pass `version` from an edit form. Moving a deal to the stage it is already at
+ * only saves `set` and any close date or reason given.
  */
 export async function changeDealStage({
   announce = true,
@@ -125,12 +167,18 @@ export async function changeDealStageIn(tx: Tx, args: ChangeStageArgs): Promise<
   const [before] = await tx.select().from(deals).where(mine).for("update");
   if (!before) return { ok: false, problem: "gone" };
   const moving = before.stage !== move.to;
-  if (moving && args.from && args.from !== before.stage) {
+  if (args.from && args.from !== before.stage) {
     return { ok: false, problem: "moved", stage: before.stage };
   }
+  const { valueIfEmpty: value } = args;
+  if (value?.orStop && before.valuePence !== null) return { ok: false, problem: "valued" };
 
   const now = new Date();
-  let values: Partial<typeof deals.$inferInsert> = { ...args.set, updatedAt: now };
+  let values: Partial<typeof deals.$inferInsert> = {
+    ...args.set,
+    ...(value && before.valuePence === null ? { valuePence: value.pence, currency: value.currency ?? before.currency } : {}),
+    updatedAt: now,
+  };
   if (moving) {
     const plan = planStage(before, move, businessDateString(now));
     if (plan.error !== undefined) return { ok: false, problem: "invalid", message: plan.error };
@@ -151,6 +199,7 @@ export async function changeDealStageIn(tx: Tx, args: ChangeStageArgs): Promise<
     .where(and(mine, unchangedSince(deals.updatedAt, args.version)))
     .returning();
   if (!deal) return { ok: false, problem: "stale" };
-  if (moving) await logMove(tx, deal, before.stage, args);
+  if (moving) await afterMove(tx, deal, before.stage, args);
+  else await logCorrection(tx, before, deal, args);
   return { ok: true, deal, from: before.stage };
 }

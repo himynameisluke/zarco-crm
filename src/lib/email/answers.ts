@@ -20,6 +20,8 @@ import { cleanAddress } from "./addresses";
 import { stopSequences } from "./events";
 import { ingest, recordReply } from "./ingest";
 import { isUs, type Us } from "./matching";
+import { hasPrivate, isPrivate } from "./private";
+import { privateList } from "./private-list";
 import { loadUs } from "./threads";
 
 // The sync reads the Inbox and Sent Items. An answer can be somewhere else, if
@@ -53,6 +55,10 @@ async function search(graph: GraphClient, filter: string): Promise<GraphMessage[
  * address. If so, their sequences stop and the answer is saved like any other.
  * Throws if the mailbox cannot be searched. Then nobody knows, and nothing more
  * should be sent.
+ *
+ * An answer with anybody on it whom the mailbox's owner keeps private stops the
+ * sequences too, but is not written down as one: colleagues see only that they
+ * stopped.
  */
 export async function findAnswer(
   mailbox: Mailbox,
@@ -71,6 +77,10 @@ export async function findAnswer(
     .where(and(eq(emailSends.enrollmentId, enrollment.id), isNotNull(emailSends.sentAt)))
     .orderBy(asc(emailSends.sentAt));
   if (!sends[0]?.sentAt) return false;
+  const [contact] = await db.select({ email: contacts.email }).from(contacts).where(eq(contacts.id, enrollment.contactId));
+  const kept = await privateList(mailbox.id);
+  // Their mail is not looked at. The job does not write to them either, and stops.
+  if (contact?.email && isPrivate(kept, contact.email)) return false;
   const since = new Date(sends[0].sentAt.getTime() - MARGIN_MS);
 
   const graph = new GraphClient(mailbox.id, deadline);
@@ -89,9 +99,9 @@ export async function findAnswer(
   }
   for (const id of conversations) keep(await search(graph, `conversationId eq ${quoted(id)}`));
 
-  const [contact] = await db.select({ email: contacts.email }).from(contacts).where(eq(contacts.id, enrollment.contactId));
   const addresses = new Set([contact?.email, ...sends.map((s) => s.toEmail)].flatMap((a) => cleanAddress(a ?? "") || []));
   for (const address of addresses) {
+    if (isPrivate(kept, address)) continue;
     keep(await search(graph, `receivedDateTime ge ${since.toISOString()} and from/emailAddress/address eq ${quoted(address)}`));
   }
 
@@ -104,20 +114,26 @@ export async function findAnswer(
   const bounces = arrived.filter((f) => looksLikeBounce(f.envelope));
   const ours = new Set(sends.map((s) => s.messageId));
   const answers: Found[] = [];
+  let hasPrivateAnswer = false;
   for (const found of arrived) {
     if (bounces.includes(found) || isUs(us, found.envelope.from.email)) continue;
     const headers = await headersOf(graph, found.envelope.id);
     if (!headers || isAutoReply(found.envelope.subject, headers)) continue;
     const isInReply = conversations.has(found.envelope.conversationId) || repliesTo(headers).some((id) => ours.has(id));
     if (!isInReply && isNewsletter(headers)) continue;
+    if (hasPrivate(kept, found.envelope)) {
+      hasPrivateAnswer = true;
+      continue;
+    }
     answers.push(found);
     await recordReply(mailbox, found.envelope, headers);
   }
   if (answers.length > 0) await stopSequences(mailbox.workspaceId, enrollment.contactId, "replied");
+  else if (hasPrivateAnswer) await stopSequences(mailbox.workspaceId, enrollment.contactId, "stopped");
 
   // A bounce in another folder is news too. Reading it in is what acts on it.
   await bringIn(mailbox, graph, [...answers, ...bounces], us);
-  return answers.length > 0;
+  return answers.length > 0 || hasPrivateAnswer;
 }
 
 async function headersOf(graph: GraphClient, id: string): Promise<Headers | null> {

@@ -27,7 +27,7 @@ export async function ImportPage({ entity }: { entity: Listed }) {
         <ImportWizard
           entity={entity}
           customFields={fields}
-          members={members.map((m) => ({ id: m.id, name: m.name }))}
+          members={members.map((m) => ({ id: m.id, name: m.name, email: m.email }))}
           tags={tags}
           me={user.id}
         />

@@ -7,7 +7,7 @@ const STAGE_TONES: Record<DealStage, Tone> = {
   lead: "neutral",
   qualified: "info",
   proposal: "info",
-  negotiation: "petal",
+  negotiation: "info",
   won: "ok",
   lost: "neutral",
 };

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { and, desc, eq, gte, ilike } from "drizzle-orm";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { db } from "@/lib/db";
@@ -15,6 +15,8 @@ import {
 import { withOwnerName } from "./owner-name";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
+import { markActivity, markOutside, OUTSIDE_TEXT_NOTE } from "../outside-text";
+import { dateInput } from "../inputs";
 import { entityInWorkspace } from "../scope";
 import { businessDateString } from "@/lib/dates/business";
 import { addDays } from "@/lib/dates/calendar";
@@ -22,6 +24,8 @@ import { getDeals } from "@/lib/deals/queries";
 import { changeDealStage, createDealRecord, type StageResult } from "@/lib/deals/stage";
 import { isClosed } from "@/lib/deals/transition";
 import { closedBetween, winRate, worth } from "@/lib/reports/metrics";
+import { hasEveryWord, matchRank, textOf } from "@/lib/search/match";
+import { searchTerms } from "@/lib/search/text";
 import {
   planDealUpdate,
   STAGE_VALUES,
@@ -51,13 +55,13 @@ export function registerDealTools(server: McpServer) {
     "find_deal",
     {
       description:
-        "Search deals by name, optionally filtered by stage. Returns up to 20 matches with id, name, stage, value, and organization name. " +
+        "Search deals by their own or their organization's name, optionally filtered by stage. Returns the 20 best matches, the closest first, with id, name, stage, value, and organization name. total is how many match altogether. " +
         MONEY_UNITS_NOTE,
       inputSchema: {
         query: z
           .string()
           .min(1)
-          .describe("Substring match against deal name"),
+          .describe("Every word has to match, in any order. Capitals, accents and punctuation make no difference."),
         stage: z
           .enum(STAGE_VALUES)
           .optional()
@@ -67,9 +71,11 @@ export function registerDealTools(server: McpServer) {
     },
     async ({ query, stage }, { authInfo }) => {
       const { workspaceId } = await requireMcpWorkspace(authInfo);
+      const terms = searchTerms(query);
+      if (!terms) return textResult({ count: 0, total: 0, deals: [] });
       const conditions = [
         eq(deals.workspaceId, workspaceId),
-        ilike(deals.name, `%${query}%`),
+        hasEveryWord(textOf(deals.name, organizations.name), terms),
       ];
       if (stage) conditions.push(eq(deals.stage, stage));
 
@@ -83,6 +89,7 @@ export function registerDealTools(server: McpServer) {
           currency: deals.currency,
           closeDate: deals.closeDate,
           organizationName: organizations.name,
+          total: sql<number>`count(*) over ()::int`,
         })
         .from(deals)
         .leftJoin(
@@ -93,9 +100,13 @@ export function registerDealTools(server: McpServer) {
           ),
         )
         .where(and(...conditions))
-        .orderBy(desc(deals.updatedAt))
+        .orderBy(matchRank(deals.name, terms), desc(deals.updatedAt))
         .limit(20);
-      return textResult({ count: rows.length, deals: rows.map(withMoney) });
+      return textResult({
+        count: rows.length,
+        total: rows[0]?.total ?? 0,
+        deals: rows.map(({ total: _, ...deal }) => withMoney(deal)),
+      });
     },
   );
 
@@ -215,9 +226,11 @@ export function registerDealTools(server: McpServer) {
         ]);
 
       return textResult({
-        deal: withMoney(deal),
+        note: OUTSIDE_TEXT_NOTE,
+        // A customer who turns a quote down says why, and that becomes the reason.
+        deal: markOutside(withMoney(deal), ["lostReason"]),
         primary_contact: primaryContact,
-        activities: dealActivities,
+        activities: dealActivities.map(markActivity),
         projects: dealProjects,
         quotes: dealQuotes,
       });
@@ -235,10 +248,7 @@ export function registerDealTools(server: McpServer) {
         stage: z.enum(STAGE_VALUES).default("lead"),
         valuePence: z.number().int().min(0).max(1_000_000_000_00).optional(),
         currency: z.string().trim().length(3).default("GBP"),
-        closeDate: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-          .optional(),
+        closeDate: dateInput.optional(),
         organizationId: z.string().uuid().optional(),
         primaryContactId: z.string().uuid().optional(),
       },
@@ -332,7 +342,7 @@ export function registerDealTools(server: McpServer) {
       if (!result.ok) return textResult(refusal(result, id));
       const updated = result.deal;
 
-      return textResult({ updated });
+      return textResult({ note: OUTSIDE_TEXT_NOTE, updated: markOutside(updated, ["lostReason"]) });
     },
   );
 
@@ -408,7 +418,7 @@ export function registerDealTools(server: McpServer) {
         });
       }
 
-      return textResult({ updated });
+      return textResult({ note: OUTSIDE_TEXT_NOTE, updated: markOutside(updated, ["lostReason"]) });
     },
   );
 

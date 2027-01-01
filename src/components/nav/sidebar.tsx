@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Search } from "lucide-react";
@@ -12,8 +13,16 @@ import type { WorkspaceOption } from "./account-menu";
 
 export type { SidebarCounts };
 
+const PALETTE_EVENT = "zarco:command-palette:open";
+
 export function openCommandPalette() {
-  window.dispatchEvent(new Event("zarco:command-palette:open"));
+  window.dispatchEvent(new Event(PALETTE_EVENT));
+}
+
+/** Runs `listener` when something asks for the search window. Returns how to stop. */
+export function onCommandPaletteOpen(listener: () => void): () => void {
+  window.addEventListener(PALETTE_EVENT, listener);
+  return () => window.removeEventListener(PALETTE_EVENT, listener);
 }
 
 function NavLink({ item, counts }: { item: NavItem; counts: SidebarCounts }) {
@@ -24,8 +33,14 @@ function NavLink({ item, counts }: { item: NavItem; counts: SidebarCounts }) {
       : pathname === item.href || pathname.startsWith(`${item.href}/`);
   const count = item.count ? (counts[item.count] ?? 0) : 0;
   const Icon = item.icon;
+  const link = useRef<HTMLAnchorElement>(null);
+  // The menu is taller than a small laptop's screen, and the page you are on can be at the bottom of it.
+  useEffect(() => {
+    if (active) link.current?.scrollIntoView({ block: "nearest" });
+  }, [active]);
   return (
     <Link
+      ref={link}
       href={item.href}
       className={cn("nav-item", active && "--active")}
       aria-current={active ? "page" : undefined}

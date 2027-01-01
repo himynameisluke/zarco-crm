@@ -50,15 +50,17 @@ export async function GET(request: NextRequest) {
     filename("renewals"),
     ["Name", "Type", "Company", "Owner", "Ends", "Renews by itself", "Price", "Currency", "Billed", "Counted in recurring revenue, a year"],
     rows.map((r) => {
-      const period = r.contract?.billingPeriod ?? r.licence?.interval;
+      // One that was renewed early is still at the price of the term it is in.
+      const term = r.running ?? r.contract;
+      const period = term?.billingPeriod ?? r.licence?.interval;
       return [
         r.name,
         r.kind === "contract" ? "Contract" : "Licence",
         r.company?.name,
         r.ownerId ? names.get(r.ownerId) : null,
         r.endsOn,
-        r.contract?.autoRenew || (!r.contract && r.licence?.interval === "monthly") ? "Yes" : "No",
-        pounds(r.contract ? r.contract.valuePence : (r.licence?.pricePence ?? null)),
+        r.band === "rolling" ? "Yes" : "No",
+        pounds(term ? term.valuePence : (r.licence?.pricePence ?? null)),
         r.currency,
         period ? BILLING_PERIOD_LABELS[period] : null,
         pounds(r.countedPence),

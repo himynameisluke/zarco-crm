@@ -9,6 +9,7 @@ import { isWorkspaceMember } from "@/lib/workspace/members";
 
 import { seenRecords, type SimilarRecord } from "./contacts-save";
 import { getCustomFields, mergeCustom, parseCustomFields } from "./custom-fields";
+import { keepLookedUp } from "./looked-up";
 import { isInside } from "./merge-run";
 import { companySchema } from "./organizations-form";
 import { companyKey, sameKeys, toDomain } from "./organizations-names";
@@ -75,7 +76,11 @@ export async function saveCompany(viewer: Viewer, id: string, formData: FormData
   if ("problem" in form) return form;
   const [row] = await db
     .update(organizations)
-    .set({ ...form.values, custom: mergeCustom(before.custom, form.custom), updatedAt: new Date() })
+    .set({
+      ...keepLookedUp(form.values, String(formData.get("blank") ?? "")),
+      custom: mergeCustom(before.custom, form.custom),
+      updatedAt: new Date(),
+    })
     .where(and(mine, unchangedSince(organizations.updatedAt, String(formData.get("version")))))
     .returning({ id: organizations.id });
   return row ?? { problem: { error: STALE_ERROR } };

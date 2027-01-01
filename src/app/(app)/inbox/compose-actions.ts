@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, asc, eq, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { requireUser } from "@/lib/auth";
@@ -16,6 +16,9 @@ import { identify, mergeDataFor, replyToOf, sendMessage, type Recipient, type Se
 import { getMyMailbox } from "@/lib/email/transports/mailbox";
 import { isUuid } from "@/lib/ids";
 import { entityInWorkspace } from "@/lib/mcp/scope";
+import { canConnectMailbox } from "@/lib/microsoft/config";
+import { hasEveryWord, matchRank, textOf } from "@/lib/search/match";
+import { rankText, searchTerms } from "@/lib/search/text";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { displayNameFromEmail, getWorkspaceMembers } from "@/lib/workspace/members";
 
@@ -26,7 +29,7 @@ export type ComposeSetup = {
   userId: string;
   mailbox: { email: string; name: string; signatureHtml: string | null } | null;
   /** Why there is no mailbox to send from. */
-  problem: "none" | "reconnect" | null;
+  problem: "none" | "reconnect" | "not_set_up" | null;
   templates: { id: string; name: string }[];
   deal: EntityOption | null;
 };
@@ -48,6 +51,7 @@ export async function openComposer(dealId: string | null): Promise<ComposeSetup>
       : [],
   ]);
   const usable = mailbox && mailbox.status !== "needs_reconnect" ? mailbox : null;
+  const waiting = !mailbox && !(await canConnectMailbox(workspace));
   return {
     userId: workspace.userId,
     mailbox: usable && {
@@ -55,7 +59,7 @@ export async function openComposer(dealId: string | null): Promise<ComposeSetup>
       name: usable.displayName || displayNameFromEmail(usable.email),
       signatureHtml: usable.signatureHtml,
     },
-    problem: usable ? null : mailbox ? "reconnect" : "none",
+    problem: usable ? null : mailbox ? "reconnect" : waiting ? "not_set_up" : "none",
     templates,
     deal: deal[0] ?? null,
   };
@@ -64,9 +68,9 @@ export async function openComposer(dealId: string | null): Promise<ComposeSetup>
 /** Contacts with an address, and colleagues, whose name, address or company has the text in it. */
 export async function findRecipients(query: string): Promise<Recipient[]> {
   const workspace = await requireCurrentWorkspace();
-  const text = query.trim().slice(0, 100);
-  if (!text) return [];
-  const like = `%${text.replace(/[\\%_]/g, "\\$&")}%`;
+  const terms = searchTerms(query);
+  if (!terms) return [];
+  const name = sql`coalesce(nullif(trim(concat_ws(' ', ${contacts.firstName}, ${contacts.lastName})), ''), ${contacts.email})`;
   const [people, members] = await Promise.all([
     db
       .select({
@@ -74,6 +78,7 @@ export async function findRecipients(query: string): Promise<Recipient[]> {
         lastName: contacts.lastName,
         email: contacts.email,
         company: organizations.name,
+        rank: sql<number>`${matchRank(name, terms, contacts.email)}`.as("rank"),
       })
       .from(contacts)
       .leftJoin(organizations, eq(organizations.id, contacts.organizationId))
@@ -81,36 +86,27 @@ export async function findRecipients(query: string): Promise<Recipient[]> {
         and(
           eq(contacts.workspaceId, workspace.id),
           isNotNull(contacts.email),
-          or(
-            sql`concat_ws(' ', ${contacts.firstName}, ${contacts.lastName}) ilike ${like}`,
-            sql`${contacts.email} ilike ${like}`,
-            sql`${organizations.name} ilike ${like}`,
-          ),
+          hasEveryWord(textOf(contacts.firstName, contacts.lastName, contacts.email, organizations.name), terms),
         ),
       )
-      .orderBy(sql`${contacts.lastContactedAt} desc nulls last`, asc(contacts.firstName))
+      .orderBy(sql`rank`, sql`${contacts.lastContactedAt} desc nulls last`, asc(contacts.firstName))
       .limit(8),
     getWorkspaceMembers(workspace.id),
   ]);
-  const wanted = text.toLowerCase();
-  const colleagues = members.filter(
-    (m) => m.id !== workspace.userId && m.email && `${m.name} ${m.email}`.toLowerCase().includes(wanted),
-  );
-  const found: Recipient[] = [
-    ...people.map((p): Recipient => ({
-      email: cleanAddress(p.email as string),
-      name: contactName(p),
-      kind: "contact",
-      detail: p.company ?? undefined,
-    })),
-    ...colleagues.map((m): Recipient => ({ email: cleanAddress(m.email as string), name: m.name, kind: "colleague", detail: "Colleague" })),
-  ];
+  const found: Array<Recipient & { rank: number }> = people.map((p) => ({
+    email: cleanAddress(p.email as string),
+    name: contactName(p),
+    kind: "contact",
+    detail: p.company ?? undefined,
+    rank: p.rank,
+  }));
+  for (const m of members) {
+    const email = m.id === workspace.userId ? "" : cleanAddress(m.email ?? "");
+    const rank = email ? rankText(query, m.name, { also: email, exact: [email] }) : null;
+    if (rank !== null) found.push({ email, name: m.name, kind: "colleague", detail: "Colleague", rank });
+  }
   // "Sam" means Sam before it means Samira.
-  const rank = (r: Recipient) => {
-    const name = (r.name ?? "").toLowerCase();
-    return r.email === wanted || name.split(/\s+/).includes(wanted) ? 0 : name.startsWith(wanted) || r.email.startsWith(wanted) ? 1 : 2;
-  };
-  return found.sort((a, b) => rank(a) - rank(b));
+  return found.sort((a, b) => a.rank - b.rank).map(({ rank: _rank, ...recipient }) => recipient);
 }
 
 /** Who some typed addresses belong to. */

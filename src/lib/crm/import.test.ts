@@ -12,9 +12,8 @@ import {
   looksLikeHeadings,
   readCompanyRow,
   readContactRow,
-  repeatedEmails,
   toImportRow,
-  type ImportRow,
+  withoutSeparatorLine,
 } from "./import";
 
 const FIELDS: CustomField[] = [
@@ -82,7 +81,7 @@ describe("reading a contact row", () => {
     expect(row.warnings).toEqual([
       "Stage left out: “Hot”. Choose one from the list",
       "LinkedIn left out: “javascript:alert(1)”. That is not a web address",
-      "Seats left out: “many”. Enter a number",
+      "Seats left out: “many”. Enter a number, such as 1250 or 12.5",
     ]);
   });
 });
@@ -92,8 +91,33 @@ describe("reading a company row", () => {
     expect(company({ name: "Acme", website: "www.acme.co.uk/home", kind: "Former customer" }).values).toMatchObject({
       domain: "acme.co.uk", website: "https://www.acme.co.uk/home", kind: "former",
     });
-    expect(company({ name: "Acme", website: "https://linkedin.com/company/acme" }).values).not.toHaveProperty("domain");
+    for (const website of ["https://linkedin.com/company/acme", "https://x.com/acme", "gmail.com", "sites.google.com/acme"]) {
+      expect(company({ name: "Acme", website }).values).not.toHaveProperty("domain");
+    }
+    expect(company({ name: "Acme", website: "acme.wixsite.com" }).values).toMatchObject({ domain: "acme.wixsite.com" });
+  });
+
+  it("leaves out a domain that anyone can use", () => {
+    const row = company({ name: "Acme", domain: "gmail.com" });
+    expect(row.values).not.toHaveProperty("domain");
+    expect(row.warnings).toEqual(["Domain left out: “gmail.com”. Anyone can use gmail.com, so it cannot be this company's domain"]);
     expect(company({ website: "acme.test" }).errors).toEqual(["Give the company a name"]);
+  });
+});
+
+describe("numbers in a file", () => {
+  it("are read when the commas mark thousands, and left out when they could mean something else", () => {
+    const row = company({ name: "Acme", employeeCount: "1,250", annualRevenuePence: "£1,250.50" });
+    expect(row.warnings).toEqual([]);
+    expect(row.values).toMatchObject({ employeeCount: 1250, annualRevenuePence: 125_050 });
+    const unclear = company({ name: "Acme", employeeCount: "12,5", annualRevenuePence: "1234,50" });
+    expect(unclear.values).not.toHaveProperty("employeeCount");
+    expect(unclear.values).not.toHaveProperty("annualRevenuePence");
+    expect(unclear.warnings).toEqual([
+      "Employees left out: “12,5”. Enter a whole number, such as 250",
+      "Annual revenue left out: “1234,50”. Enter an amount, such as 12500 or 12,500.50",
+    ]);
+    expect(contact({ firstName: "Jo", "custom.seats": "12,5" }).warnings).toEqual(["Seats left out: “12,5”. Enter a number, such as 1250 or 12.5"]);
   });
 });
 
@@ -119,9 +143,11 @@ describe("changing a record that is here already", () => {
 });
 
 describe("files and chunks", () => {
-  it("finds an address that is in the file twice", () => {
-    const rows = ["a@x.test", "b@x.test", "A@x.test", ""].map((email, i) => ({ n: i + 2, cells: email ? { email } : {} }));
-    expect([...repeatedEmails(rows as ImportRow[])]).toEqual([[4, 2]]);
+  it("takes off a first line that only names the separator", () => {
+    expect(withoutSeparatorLine("\uFEFFsep=;\r\nName;Email\r\n")).toEqual({ text: "Name;Email\r\n", separator: ";" });
+    expect(withoutSeparatorLine('"sep=,"\nName,Email')).toEqual({ text: "Name,Email", separator: "," });
+    expect(withoutSeparatorLine("sep=\t\nName\tEmail")).toEqual({ text: "Name\tEmail", separator: "\t" });
+    expect(withoutSeparatorLine("\uFEFFSeparate;Email")).toEqual({ text: "Separate;Email" });
   });
 
   it("gets back exactly what the export wrote, formulas included", () => {

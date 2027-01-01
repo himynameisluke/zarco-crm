@@ -12,6 +12,7 @@ import {
   timestamp,
   uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 import {
@@ -207,6 +208,8 @@ export const mailboxes = pgTable(
       .default("active"),
     signatureHtml: text("signature_html"),
     syncCalendar: boolean("sync_calendar").notNull().default(true),
+    // Addresses and domains its owner keeps out of the CRM (src/lib/email/private.ts). For their eyes only.
+    privateAddresses: text("private_addresses").array().notNull().default([]),
     // Where the sync has got to, and the next meetings (src/lib/email/sync-state.ts).
     syncState: jsonb("sync_state").$type<Record<string, unknown>>().notNull().default({}),
     lastSyncedAt: at("last_synced_at"),
@@ -258,6 +261,14 @@ export const emailThreads = pgTable(
 
 export type EmailAddress = { email: string; name?: string | null };
 
+/**
+ * Everything in a message that the inbox search looks through: who it is from
+ * and to, and what it says. The index below holds this exact expression, so a
+ * query has to use this too or it reads every message.
+ */
+export const mailText = (m: Record<"fromName" | "fromEmail" | "toRecipients" | "ccRecipients" | "bodyText", AnyPgColumn>) =>
+  sql`(coalesce(${m.fromName}, '') || ' ' || ${m.fromEmail} || ' ' || jsonb_path_query_array(${m.toRecipients} || ${m.ccRecipients}, '$[*].*')::text || ' ' || coalesce(${m.bodyText}, ''))`;
+
 export const emailMessages = pgTable(
   "email_messages",
   {
@@ -291,10 +302,13 @@ export const emailMessages = pgTable(
     index("email_messages_thread_idx").on(t.threadId, t.sentAt),
     index("email_messages_workspace_idx").on(t.workspaceId, t.sentAt),
     index("email_messages_internet_idx").on(t.internetMessageId),
+    // Finds any three letters or more, and so an address too.
+    index("email_messages_text_idx").using("gin", sql`${mailText(t)} gin_trgm_ops`),
   ],
 );
 
-// People who email us (or we email) that the CRM does not know yet.
+// People who email us (or we email) that the CRM does not know yet. Each
+// mailbox has its own, and only its owner is shown them.
 export const suggestedContacts = pgTable(
   "suggested_contacts",
   {
@@ -310,7 +324,7 @@ export const suggestedContacts = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
-    uniqueIndex("suggested_contacts_email_idx").on(t.workspaceId, t.email),
+    uniqueIndex("suggested_contacts_email_idx").on(t.mailboxId, t.email),
     index("suggested_contacts_status_idx").on(t.workspaceId, t.status, t.lastSeenAt),
   ],
 );
@@ -683,7 +697,10 @@ export const savedViews = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     workspaceId: workspaceId(),
-    userId: uuid("user_id").references(() => authUsers.id, { onDelete: "cascade" }),
+    // Who made it. Null where that was never recorded, or they have left.
+    userId: uuid("user_id").references(() => authUsers.id, { onDelete: "set null" }),
+    /** Everyone in the team sees it. Otherwise only its maker does. */
+    shared: boolean("shared").notNull().default(false),
     entity: text("entity").$type<"contacts" | "organizations" | "deals">().notNull(),
     name: text("name").notNull(),
     // The list page's query string, without the leading "?".

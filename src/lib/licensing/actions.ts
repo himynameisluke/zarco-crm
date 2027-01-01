@@ -11,7 +11,7 @@ import { integrations, invoices, licenceAccounts } from "@/lib/db/schema";
 import { formErrors, formValues, requiredText, textField, type FormState } from "@/lib/forms";
 import { getIntegration, getIntegrationSecret, saveIntegration } from "@/lib/integrations/store";
 import { runJobNow } from "@/lib/jobs/runner";
-import { requireCurrentWorkspace, requireWorkspaceAdmin } from "@/lib/workspace/current";
+import { requireCurrentWorkspace, requireRealWorkspaceAdmin, requireWorkspaceAdmin } from "@/lib/workspace/current";
 
 import { updateSyncState } from "./connection";
 import { LICENSING_JOB } from "./job";
@@ -31,7 +31,7 @@ function revalidate() {
 
 /** Tests the address and key by reading from the portal, saves them if that works, then copies everything. */
 export async function saveLicensingConnection(_: FormState, formData: FormData): Promise<FormState> {
-  const workspace = await requireWorkspaceAdmin();
+  const workspace = await requireRealWorkspaceAdmin();
   if (!hasEncryptionKey()) return { error: "The server has no encryption key yet, so the key cannot be stored safely." };
   const parsed = connectionSchema.safeParse(formValues(formData));
   if (!parsed.success) return formErrors(parsed.error);

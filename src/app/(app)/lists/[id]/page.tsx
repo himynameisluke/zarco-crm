@@ -96,8 +96,8 @@ export default async function ListPage({ params, searchParams }: Props) {
         }
       />
       <Page>
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-          <div className="order-2 min-w-0 lg:order-1">
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="order-2 min-w-0 xl:order-1">
             <div className="mb-3 flex flex-wrap gap-2">
               <SearchFilter placeholder="Search this list" />
               <SelectFilter param="reach" label="Can they be emailed" anyLabel="Everyone" options={REACH} />
@@ -172,7 +172,7 @@ export default async function ListPage({ params, searchParams }: Props) {
               hrefFor={(p) => withQuery(`/lists/${id}`, { q, reach, page: p })}
             />
           </div>
-          <div className="order-1 grid content-start gap-4 lg:order-2">
+          <div className="order-1 grid content-start gap-4 xl:order-2">
             <Section
               title={isLive ? "Live list" : "Fixed list"}
               description={list.description}

@@ -5,6 +5,7 @@ import { audit } from "@/lib/audit";
 import { subjectHref, type SubjectRef } from "@/lib/crm/subjects";
 import { db } from "@/lib/db";
 import { activities, deals, tasks } from "@/lib/db/schema";
+import { unchangedSince } from "@/lib/forms";
 import { notify } from "@/lib/notifications/notify";
 import type { TaskPriorityValue, TaskStatusValue } from "@/lib/projects/labels";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
@@ -26,7 +27,7 @@ export type TaskValues = {
 const mine = (workspaceId: string, id: string) => and(eq(tasks.id, id), eq(tasks.workspaceId, workspaceId));
 
 /** Tells somebody they have been given a task, unless they gave it to themselves. */
-async function tellAssignee(task: Task, userId: string) {
+export async function tellAssignee(task: Task, userId: string) {
   if (!task.assignedTo || task.assignedTo === userId) return;
   const from = (await getWorkspaceMembers(task.workspaceId)).find((m) => m.id === userId)?.name ?? "Someone";
   await notify({
@@ -54,21 +55,29 @@ export async function createTask({ workspaceId, userId }: Who, { subject, ...val
   return task;
 }
 
-/** Saves an edit. Null when the task has been deleted. */
+const isOpen = (status: TaskStatusValue) => status !== "done" && status !== "cancelled";
+
+/**
+ * Saves an edit. With a `version`, from formVersion(), it is "stale" when
+ * somebody has changed the task since. A closed task is opened again only by
+ * unticking it, so a status sent for one is left out.
+ */
 export async function updateTask(
   { workspaceId, userId }: Who,
   id: string,
-  { subject, ...values }: Partial<TaskValues>,
-): Promise<Task | null> {
+  { subject, status, ...values }: Partial<TaskValues>,
+  version?: string,
+): Promise<Task | "gone" | "stale"> {
   const result = await db.transaction(async (tx) => {
     const [before] = await tx.select().from(tasks).where(mine(workspaceId, id)).for("update");
-    if (!before) return null;
+    if (!before) return "gone" as const;
     const moved =
       subject !== undefined && (subject?.id !== (before.subjectId ?? undefined) || subject?.type !== (before.subjectType ?? undefined));
     const [after] = await tx
       .update(tasks)
       .set({
         ...values,
+        ...(isOpen(before.status) && { status }),
         // A phase and a milestone belong to the project the task was on.
         ...(moved && {
           subjectType: subject?.type ?? null,
@@ -78,11 +87,11 @@ export async function updateTask(
         }),
         updatedAt: new Date(),
       })
-      .where(mine(workspaceId, id))
+      .where(and(mine(workspaceId, id), unchangedSince(tasks.updatedAt, version)))
       .returning();
-    return { before, after };
+    return after ? { before, after } : ("stale" as const);
   });
-  if (!result) return null;
+  if (typeof result === "string") return result;
   if (result.after.assignedTo !== result.before.assignedTo) await tellAssignee(result.after, userId);
   return result.after;
 }
@@ -109,7 +118,8 @@ export async function setTaskDone(
   return db.transaction(async (tx) => {
     const [task] = await tx.select().from(tasks).where(mine(workspaceId, id)).for("update");
     if (!task) return false;
-    if ((task.status === "done") === done) return true;
+    // A cancelled task is opened by unticking it too.
+    if (done ? task.status === "done" : isOpen(task.status)) return true;
     const now = new Date();
     await tx
       .update(tasks)

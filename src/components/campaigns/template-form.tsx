@@ -16,7 +16,7 @@ export function TemplateForm({
   const form = useActionForm(saveTemplate.bind(null, template?.id ?? null));
   const errors = form.state?.fieldErrors;
   return (
-    <form onSubmit={form.onSubmit} className="grid gap-4">
+    <form {...form.props} className="grid gap-4">
       <Section>
         <div className="grid gap-4">
           <Field label="Template name" htmlFor="name" error={errors?.name}>
@@ -35,11 +35,11 @@ export function TemplateForm({
       </Section>
       <FormError>{form.state?.error}</FormError>
       {template ? <input type="hidden" name="version" value={template.version} /> : null}
-      <div className="flex gap-2">
-        <SubmitButton pending={form.pending}>Save template</SubmitButton>
+      <div className="flex justify-end gap-2">
         <Link href="/campaigns/templates" className="btn">
           Cancel
         </Link>
+        <SubmitButton pending={form.pending}>Save template</SubmitButton>
       </div>
     </form>
   );

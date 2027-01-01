@@ -1,12 +1,14 @@
 import "server-only";
 import { cache } from "react";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 
 import { getSessionUser, requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { workspaceMembers, workspaces } from "@/lib/db/schema";
+
+import { isFromAnotherWorkspace } from "./opened-in";
 
 // Which workspace this request works in:
 //
@@ -16,6 +18,8 @@ import { workspaceMembers, workspaces } from "@/lib/db/schema";
 //
 // Membership is checked every time, so a cookie for a workspace they have left
 // counts as no cookie.
+//
+// An action from a page that shows another workspace than this is refused.
 
 export const CURRENT_WORKSPACE_COOKIE = "currentWorkspaceId";
 
@@ -62,6 +66,9 @@ export const getCurrentWorkspace = cache(async (): Promise<CurrentWorkspace | nu
 
   const current = mine.find((w) => w.id === cookieId) ?? mine[0];
   if (!current) return null;
+  if (isFromAnotherWorkspace(await headers(), current.id)) {
+    throw new Error("This page shows another workspace than the current one");
+  }
   return { ...current, role: current.role as WorkspaceRole, userId: user.id };
 });
 
@@ -84,6 +91,17 @@ export async function requireWorkspaceAdmin(): Promise<CurrentWorkspace> {
   if (workspace.role === "member") {
     throw new Error("Only an owner or admin can do that");
   }
+  return workspace;
+}
+
+/**
+ * Like requireWorkspaceAdmin, for connecting other services, letting people in
+ * and background work. None of that is for a demo, whose owner made it for
+ * themselves. Pages do not offer it there.
+ */
+export async function requireRealWorkspaceAdmin(): Promise<CurrentWorkspace> {
+  const workspace = await requireWorkspaceAdmin();
+  if (workspace.type !== "real") throw new Error("A demo workspace cannot do that");
   return workspace;
 }
 

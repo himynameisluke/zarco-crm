@@ -3,11 +3,13 @@
 import { useState } from "react";
 import Link from "next/link";
 
+import { CURRENCIES } from "@/app/(app)/deals/schema";
 import {
   BILLING_PERIOD_LABELS,
   CONTRACT_BILLING_PERIODS,
   CONTRACT_STATUS,
   CONTRACT_STATUSES,
+  currencySign,
   yearlyPence,
   type ContractBillingPeriod,
   type ContractStatus,
@@ -15,7 +17,7 @@ import {
 import { EntityPicker } from "@/components/kit/entity-picker";
 import { Field, FormError, SubmitButton } from "@/components/kit/form";
 import { Section } from "@/components/kit/page";
-import type { FormState } from "@/lib/forms";
+import { moneyField, type FormState } from "@/lib/forms";
 import { formatMoney } from "@/lib/format";
 import { useActionForm } from "@/lib/use-action-form";
 
@@ -43,23 +45,17 @@ type ContractFormProps = {
   cancelHref: string;
 };
 
-/** "£1,234.50" as pence, or null while it is not an amount yet. */
-function asPence(text: string): number | null {
-  const clean = text.replace(/[£,\s]/g, "");
-  return /^\d{1,10}(\.\d{1,2})?$/.test(clean) ? Math.round(Number(clean) * 100) : null;
-}
-
 export function ContractForm({ action, defaults, members, submitLabel, cancelHref }: ContractFormProps) {
-  const { state, pending, onSubmit } = useActionForm(action);
+  const { state, pending, props } = useActionForm(action);
   const errors = state?.fieldErrors ?? {};
   const [value, setValue] = useState(defaults.valuePence == null ? "" : (defaults.valuePence / 100).toFixed(2));
   const [period, setPeriod] = useState(defaults.billingPeriod);
-  const currency = defaults.currency ?? "GBP";
-  const pence = asPence(value);
-  const symbol = currency === "GBP" ? "£" : currency;
+  const [currency, setCurrency] = useState(defaults.currency ?? "GBP");
+  const pence = moneyField.safeParse(value).data ?? null;
+  const sign = currencySign(currency);
 
   return (
-    <form onSubmit={onSubmit} className="grid gap-4">
+    <form {...props} className="grid gap-4">
       {/* Visible, or the company and deal pickers are cut off at the edge of the card. */}
       <Section title="What it is" className="overflow-visible">
         <div className="grid gap-4 sm:grid-cols-2">
@@ -121,9 +117,10 @@ export function ContractForm({ action, defaults, members, submitLabel, cancelHre
             </select>
           </Field>
           <Field
-            label={period === "one_off" ? `Amount (${symbol})` : `Amount each time (${symbol})`}
+            label={period === "one_off" ? `Amount (${sign})` : `Amount each time (${sign})`}
             htmlFor="valuePence"
-            error={errors.valuePence}
+            optional
+            error={errors.valuePence ?? errors.currency}
             hint={
               period === "one_off"
                 ? "One-off work is not counted as recurring revenue."
@@ -132,16 +129,29 @@ export function ContractForm({ action, defaults, members, submitLabel, cancelHre
                   : undefined
             }
           >
-            <input
-              id="valuePence"
-              name="valuePence"
-              className="input t-num"
-              inputMode="decimal"
-              autoComplete="off"
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              aria-invalid={Boolean(errors.valuePence)}
-            />
+            <div className="flex gap-2">
+              <input
+                id="valuePence"
+                name="valuePence"
+                className="input t-num"
+                inputMode="decimal"
+                autoComplete="off"
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                aria-invalid={Boolean(errors.valuePence)}
+              />
+              <select
+                name="currency"
+                aria-label="Currency"
+                className="input w-24"
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value)}
+              >
+                {[...new Set([...CURRENCIES, defaults.currency ?? "GBP"])].map((c) => (
+                  <option key={c}>{c}</option>
+                ))}
+              </select>
+            </div>
           </Field>
         </div>
       </Section>

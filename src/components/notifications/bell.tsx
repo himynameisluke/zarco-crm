@@ -4,6 +4,7 @@ import { useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Bell } from "lucide-react";
 
+import { mayLeave } from "@/components/kit/unsaved";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -21,6 +22,7 @@ export function NotificationBell({ items, unread }: { items: NotificationItem[];
   const [, startTransition] = useTransition();
 
   function open(item: NotificationItem) {
+    if (item.href && !mayLeave()) return;
     if (!item.readAt) startTransition(() => markNotificationRead(item.id));
     if (item.href) router.push(item.href);
   }

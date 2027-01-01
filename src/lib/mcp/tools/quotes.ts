@@ -12,9 +12,10 @@ import {
 } from "@/lib/db/schema";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
+import { dateInput } from "../inputs";
+import { markOutside, OUTSIDE_TEXT_NOTE } from "../outside-text";
 import { businessDateString } from "@/lib/dates/business";
 import { formatMoneyExact } from "@/lib/format";
-import { dateField } from "@/lib/forms";
 import { MAX_DESCRIPTION, MAX_LINES, MAX_UNIT_PRICE_PENCE } from "@/lib/quotes/input";
 import { statusIs } from "@/lib/quotes/queries";
 import { quoteStatus, QUOTE_STATUSES } from "@/lib/quotes/status";
@@ -40,11 +41,7 @@ const taxRateSchema = z
   .max(1)
   .refine(decimals(4), "At most 4 decimal places (0.175 is 17.5%)");
 
-const validUntilSchema = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-  .refine((v) => dateField.safeParse(v).success, "That date does not exist")
-  .refine((v) => v >= businessDateString(), "That day has passed");
+const validUntilSchema = dateInput.refine((v) => v >= businessDateString(), "That day has passed");
 
 /** A quote for an assistant: its status as of today, without the record of who decided it. */
 function describeQuote({ decisionEvidence: _, ...quote }: Quote) {
@@ -237,7 +234,8 @@ export function registerQuoteTools(server: McpServer) {
         : [null];
 
       return textResult({
-        quote: describeQuote(quote),
+        note: OUTSIDE_TEXT_NOTE,
+        quote: markOutside(describeQuote(quote), ["declineReason", "decidedByName", "decidedByEmail"]),
         lineItems: items,
         deal: linkedDeal,
         organization: linkedOrg,

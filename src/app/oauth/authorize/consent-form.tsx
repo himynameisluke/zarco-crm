@@ -6,8 +6,8 @@ import { useActionForm } from "@/lib/use-action-form";
 
 import { decide } from "./actions";
 
-export function ConsentForm({ params }: { params: AuthorizeParams }) {
-  const form = useActionForm(decide.bind(null, params));
+export function ConsentForm({ params, workspaceId }: { params: AuthorizeParams; workspaceId: string }) {
+  const form = useActionForm(decide.bind(null, params, workspaceId));
   return (
     <form onSubmit={form.onSubmit} className="grid gap-3">
       <FormError>{form.state?.error}</FormError>

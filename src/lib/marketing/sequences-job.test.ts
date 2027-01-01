@@ -8,6 +8,7 @@ vi.mock("server-only", () => ({}));
 const graph = vi.hoisted(() => ({
   messages: [] as Record<string, unknown>[],
   down: null as Error | null,
+  asked: [] as string[],
   send: vi.fn(),
 }));
 vi.mock("@/lib/microsoft/graph", async (original) => {
@@ -15,6 +16,7 @@ vi.mock("@/lib/microsoft/graph", async (original) => {
   type Message = Record<string, string> & { from: { emailAddress: { address: string } } };
   class GraphClient {
     async get(path: string, { query = {} }: { query?: Record<string, string> } = {}) {
+      graph.asked.push(`${path} ${query.$filter ?? ""}`);
       if (graph.down) throw graph.down;
       const all = graph.messages as Message[];
       const folder = /^\/me\/mailFolders\/(\w+)$/.exec(path);
@@ -45,13 +47,13 @@ vi.mock("./pacing", async (original) => ({ ...(await original<typeof import("./p
 
 import { db } from "@/lib/db";
 import * as t from "@/lib/db/schema";
-import { one, testDatabase, testWorkspace, type TestWorkspace } from "@/lib/db/workspace.fixture";
+import { one, testDatabase, testWorkspace, whereSaid, type TestWorkspace } from "@/lib/db/workspace.fixture";
 import { testMailbox } from "@/lib/email/mailbox.fixture";
 import { noAnswer } from "@/lib/email/outcome";
 import { confirmSent } from "@/lib/email/unconfirmed";
 import { GraphError } from "@/lib/microsoft/graph";
 
-import { answerUnsure } from "./sequences";
+import { answerUnsure, resumeEnrollment, stopForNewAddress } from "./sequences";
 import { sequencesJob } from "./sequences-job";
 
 describe.skipIf(!testDatabase)("the next step of a sequence, against a real database", () => {
@@ -104,6 +106,7 @@ describe.skipIf(!testDatabase)("the next step of a sequence, against a real data
     vi.useFakeTimers({ toFake: ["Date"], now: noon });
     graph.messages = [];
     graph.down = null;
+    graph.asked = [];
     graph.send.mockReset().mockResolvedValue({ ok: true });
     ws = await testWorkspace();
     mailbox = await testMailbox(ws, { lastSyncedAt: before(5) });
@@ -182,6 +185,43 @@ describe.skipIf(!testDatabase)("the next step of a sequence, against a real data
     }
   });
 
+  describe("and the addresses that the mailbox's owner keeps private", () => {
+    const keep = (privateAddresses: string[]) => db.update(t.mailboxes).set({ privateAddresses }).where(eq(t.mailboxes.id, mailbox.id));
+    const noAnswerRecorded = async (enrolment: { id: string }) => {
+      const [send] = await db.select().from(t.emailSends).where(eq(t.emailSends.enrollmentId, enrolment.id));
+      expect(send.repliedAt).toBeNull();
+      expect(await db.select().from(t.emailEvents).where(eq(t.emailEvents.sendId, send.id))).toEqual([]);
+    };
+
+    it("does not look for an answer from one of them, and stops without saying why", async () => {
+      const { enrolment, address, conversation } = await halfway();
+      arrives(address, { conversationId: conversation });
+      await keep([address]);
+      await run();
+      expect(graph.asked).toEqual([]);
+      expect(graph.send).not.toHaveBeenCalled();
+      expect(await now(enrolment)).toMatchObject({ status: "stopped", stoppedReason: "stopped" });
+      await noAnswerRecorded(enrolment);
+    });
+
+    it.each([
+      ["copied to one", (address: string) => ({ from: address, ccRecipients: [{ emailAddress: { address: "jo@private.test", name: "Jo Private" } }] })],
+      ["from one in the same conversation", () => ({ from: "jo@private.test" })],
+    ])("stops for an answer %s, and keeps nothing of it", async (_, answer) => {
+      const { enrolment, contact, address, conversation } = await halfway();
+      const { from, ...more } = answer(address);
+      arrives(from, { conversationId: conversation, subject: "Between ourselves", ...more });
+      await keep(["private.test"]);
+      await run();
+      expect(graph.send).not.toHaveBeenCalled();
+      expect(await now(enrolment)).toMatchObject({ status: "stopped", stoppedReason: "stopped" });
+      await noAnswerRecorded(enrolment);
+      expect(await kept(contact.id)).toHaveLength(0);
+      expect(await whereSaid(ws.id, "jo@private.test")).toEqual([]);
+      expect(await whereSaid(ws.id, "Between ourselves")).toEqual([]);
+    });
+  });
+
   it("puts it off when the mailbox cannot be searched", async () => {
     const { enrolment } = await halfway();
     graph.down = new GraphError(503, "fault", "Microsoft 365 is having trouble.");
@@ -238,6 +278,17 @@ describe.skipIf(!testDatabase)("the next step of a sequence, against a real data
     it("goes on with the next step once it turns out that it did", async () => {
       const { enrolment, send } = await doubtful();
       await db.transaction((tx) => confirmSent(tx, send.id));
+      await run();
+      expect(graph.send).toHaveBeenCalledOnce();
+      expect(await now(enrolment)).toMatchObject({ status: "active", nextStep: 2 });
+    });
+
+    it("does not go on by itself to an address that an assistant changed meanwhile", async () => {
+      const { enrolment, send } = await doubtful();
+      expect(await db.transaction((tx) => stopForNewAddress(tx, ws.id, enrolment.contactId))).toEqual(["Three"]);
+      await db.transaction((tx) => confirmSent(tx, send.id));
+      expect(await now(enrolment)).toMatchObject({ status: "stopped", stoppedReason: "new_address" });
+      expect(await resumeEnrollment(ws.id, enrolment.id)).toBe(true);
       await run();
       expect(graph.send).toHaveBeenCalledOnce();
       expect(await now(enrolment)).toMatchObject({ status: "active", nextStep: 2 });

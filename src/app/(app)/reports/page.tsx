@@ -11,6 +11,7 @@ import { requireUser } from "@/lib/auth";
 import { businessDateString } from "@/lib/dates/business";
 import { dealsHref, rangeParam, type DealFilters } from "@/lib/deals/filters";
 import { getDeals } from "@/lib/deals/queries";
+import { inWhole, otherCurrencies } from "@/lib/deals/totals";
 import { formatMoney, formatMoneyExact } from "@/lib/format";
 import { oneParam } from "@/lib/ids";
 import {
@@ -36,7 +37,7 @@ import { DEAL_STAGE_LABELS } from "../deals/schema";
 
 export const metadata: Metadata = { title: "Reports" };
 
-const count = (n: number, noun = "deal") => `${n.toLocaleString("en-GB")} ${noun}${n === 1 ? "" : "s"}`;
+const count = (n: number, one = "deal", many = `${one}s`) => `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
 /** An odd figure out takes the whole row on a phone, so that no square is left empty. */
 const FILL_ROW = "max-sm:[&>*:last-child:nth-child(odd)]:col-span-2";
 
@@ -84,7 +85,8 @@ export default async function ReportsPage({
   const elsewhere = all.length - deals.length;
   const money = (pence: number) => formatMoney(pence, currency);
   const exact = (pence: number) => formatMoneyExact(pence, currency);
-  const others = recurring.otherCurrencies.map((o) => formatMoney(o.arrPence, o.currency)).join(", ");
+  const othersMonthly = otherCurrencies(inWhole(recurring.mrr));
+  const othersYearly = otherCurrencies(inWhole(recurring.arr));
 
   const table = (filters: DealFilters) =>
     dealsHref({ ...filters, currency: currencies.length > 1 ? currency : undefined }, { view: "table" });
@@ -446,13 +448,13 @@ export default async function ReportsPage({
               {
                 label: "A month",
                 value: formatMoney(Math.round(recurring.mrrPence / 100) * 100),
-                hint: `From ${count(recurring.activeCount, "agreement")}, as things stand today`,
+                hint: `${othersMonthly ? `and ${othersMonthly}. ` : ""}From ${count(recurring.activeCount, "contract or licence", "contracts and licences")}, as things stand today`,
                 href: "/renewals",
               },
               {
                 label: "A year",
                 value: formatMoney(Math.round(recurring.arrPence / 100) * 100),
-                hint: others ? `and ${others}` : "If nothing changes",
+                hint: othersYearly ? `and ${othersYearly}` : "If nothing changes",
                 href: "/renewals",
               },
               { label: "Ending soon", value: recurring.endingSoon, hint: "Inside the notice period", href: "/renewals" },

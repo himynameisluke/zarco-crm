@@ -4,22 +4,17 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { contractProblem } from "@/app/(app)/renewals/schema";
 import { businessDateString } from "@/lib/dates/business";
+import { becomeCustomer } from "@/lib/crm/customers";
 import { db } from "@/lib/db";
 import { contracts, organizations } from "@/lib/db/schema";
-import { dateField } from "@/lib/forms";
 import { addDays } from "@/lib/renewals/dates";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
+import { dateInput } from "../inputs";
 import { entityInWorkspace } from "../scope";
 
 const STATUS_VALUES = ["active", "renewed", "lapsed", "cancelled"] as const;
 const PERIOD_VALUES = ["monthly", "quarterly", "annual", "one_off"] as const;
-
-/** YYYY-MM-DD, and a day that exists: 30 February has the right shape too. */
-const dateInput = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
-  .refine((v) => dateField.safeParse(v).success, "That date does not exist");
 
 const invalidTerms = ({ field, message }: NonNullable<ReturnType<typeof contractProblem>>) =>
   textResult({
@@ -150,6 +145,7 @@ export function registerContractTools(server: McpServer) {
           ownerId: userId,
         })
         .returning();
+      if (inserted.status === "active") await becomeCustomer(db, workspaceId, inserted);
 
       if (input.dealId) {
         await auditMcpWrite({
@@ -178,6 +174,7 @@ export function registerContractTools(server: McpServer) {
         name: z.string().trim().min(1).max(200).optional(),
         status: z.enum(STATUS_VALUES).optional(),
         valuePence: z.number().int().min(0).max(1_000_000_000_00).optional(),
+        currency: z.string().trim().regex(/^[A-Za-z]{3}$/, "Use a currency code such as GBP").toUpperCase().optional(),
         billingPeriod: z.enum(PERIOD_VALUES).optional(),
         startDate: dateInput.optional(),
         endDate: dateInput.optional(),

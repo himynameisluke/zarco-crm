@@ -1,13 +1,8 @@
+import { isFreeMail } from "@/lib/email/addresses";
+import { domainKind } from "@/lib/enrichment/domain";
+
 // Telling companies apart by name and domain. Pure: used by the forms, the
 // import and the duplicates page, so all three agree on what is the same.
-
-/** Mail anyone can have. The part after the @ says nothing about where they work. */
-const FREE_MAIL = new Set([
-  "gmail.com", "googlemail.com", "outlook.com", "outlook.co.uk", "hotmail.com", "hotmail.co.uk", "live.com", "live.co.uk",
-  "msn.com", "yahoo.com", "yahoo.co.uk", "ymail.com", "icloud.com", "me.com", "mac.com", "aol.com", "aol.co.uk",
-  "btinternet.com", "btopenworld.com", "sky.com", "virginmedia.com", "ntlworld.com", "talktalk.net", "tiscali.co.uk",
-  "blueyonder.co.uk", "proton.me", "protonmail.com", "pm.me", "fastmail.com", "zoho.com", "gmx.com", "gmx.co.uk", "mail.com",
-]);
 
 /** "https://www.Acme.co.uk/about" or "jo@acme.co.uk" as "acme.co.uk". Null when there is no domain in it. */
 export function toDomain(input: string | null | undefined): string | null {
@@ -26,8 +21,20 @@ export function toDomain(input: string | null | undefined): string | null {
 
 /** The company's domain in a work email address. Null for a personal one. */
 export function workDomain(email: string | null | undefined): string | null {
-  const domain = email?.includes("@") ? toDomain(email) : null;
-  return domain && !FREE_MAIL.has(domain) ? domain : null;
+  return email?.includes("@") ? ownDomain(email) : null;
+}
+
+/**
+ * toDomain() for a domain that can stand for one company. Null for one that
+ * anybody can have an address or a page at: gmail.com, linkedin.com, wixsite.com.
+ */
+export function ownDomain(input: string | null | undefined): string | null {
+  const domain = toDomain(input);
+  if (!domain || isFreeMail(domain)) return null;
+  const kind = domainKind(domain);
+  // acme.wixsite.com is theirs. wixsite.com is everybody's.
+  const theirs = kind === "hosted" && domainKind(domain.slice(domain.indexOf(".") + 1)) === "hosted";
+  return kind === "own" || theirs ? domain : null;
 }
 
 /** A first guess at a company's name: "holt-consulting.co.uk" as "Holt Consulting". */
@@ -61,6 +68,12 @@ export function companyKey(name: string): string {
 /** "Meridian Legal" and "Meridian Legal LLP", or a letter or two apart. */
 export function nearlySameName(a: string, b: string): boolean {
   return sameKeys(companyKey(a), companyKey(b));
+}
+
+/** Whether two names at one domain can be one company: "Acme" and "Acme Holdings" can, "Acme" and "Birch" cannot. */
+export function namesAgree(a: string, b: string): boolean {
+  const [x, y] = [companyKey(a), companyKey(b)];
+  return sameKeys(x, y) || x.startsWith(`${y} `) || y.startsWith(`${x} `);
 }
 
 /** nearlySameName for names whose keys have been worked out already. */

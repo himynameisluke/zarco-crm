@@ -44,6 +44,10 @@ Then, in Settings, Workspace, fill in the company's legal name and registered ad
 
 Sequences go from the mailbox of whoever starts them, and stop when somebody answers. For a person with no mailbox connected they go through Resend, and then the CRM cannot see the answers. So connect the mailboxes of the people who use sequences.
 
+Everybody in the workspace can read the email the CRM keeps, whichever mailbox it came from. Once connected, each person can list addresses and domains to keep private on the same page. Mail with those is never kept, and adding one takes out what came in before.
+
+Connect services in your own workspace. A demo workspace, which an owner or admin can make from the account menu, is for one person, has nothing connected to it and sends nothing.
+
 Microsoft client secrets run out after two years at most. Put the date in somebody's tasks.
 
 Before you rely on email, connect one mailbox and try it with an address of your own: send, open, click, reply, and send one to an address that does not exist.

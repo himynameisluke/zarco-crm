@@ -40,6 +40,15 @@ describe("parseCustomFields", () => {
     expect(values).toEqual({ colour: "Blue", seats: 1200, since: "2027-02-28", vip: true, about: "<b>O'Neil</b>" });
   });
 
+  it("reads numbers as spreadsheets write them, and refuses ones that could mean two things", () => {
+    const seats = (typed: string) => {
+      const { values, fieldErrors } = parseCustomFields(FIELDS, form([["seats", typed]]));
+      return fieldErrors ? fieldErrors["custom.seats"] : values.seats;
+    };
+    expect(["12.5", "-3", "£1,250.50", "-£40", "£-40", "1.5E+06"].map(seats)).toEqual([12.5, -3, 1250.5, -40, -40, 1_500_000]);
+    for (const typed of ["12,5", "1234,50", "1e"]) expect(seats(typed)).toBe("Enter a number, such as 1250 or 12.5");
+  });
+
   it("leaves out a field that was not on the form, and empties one that was cleared", () => {
     const { values } = parseCustomFields(FIELDS, form([["seats", ""], ["vip", "false"]]));
     expect(values).toEqual({ seats: null, vip: false });
