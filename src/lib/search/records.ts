@@ -2,6 +2,7 @@ import { codeWords } from "@/lib/code-words";
 import { formatDateShort, formatMoney } from "@/lib/format";
 import { isUuid } from "@/lib/ids";
 import { SEQUENCE_STATUSES } from "@/lib/marketing/sequence-status";
+import { QUOTE_STATUS_LABEL, quoteStatus, type QuoteStatus } from "@/lib/quotes/status";
 
 // The kinds of record search knows about, and how each is described. Pure.
 
@@ -113,7 +114,12 @@ export function describe(row: RecordRow): SearchHit {
     contact: [row.extra, row.company],
     organization: [row.extra],
     deal: [row.company, row.code && codeWords(row.code), money],
-    quote: [row.company, row.code && codeWords(row.code), money],
+    // A quote's `extra` is the last day it is good for: one that has run out is still stored as sent.
+    quote: [
+      row.company,
+      row.code && QUOTE_STATUS_LABEL[quoteStatus({ status: row.code as QuoteStatus, validUntil: row.extra })],
+      money,
+    ],
     contract: [row.company, row.code && codeWords(row.code), day && `ends ${day}`],
     project: [row.company, row.code && codeWords(row.code)],
     thread: [row.extra, row.company, day],

@@ -27,6 +27,14 @@ describe("the kinds search finds", () => {
     expect(detail({ kind: "template", code: null, extra: "Good to meet you" })).toBe("Good to meet you");
   });
 
+  it("says a quote has run out, as its own page does", () => {
+    const quote = (code: string, extra: string | null) => describeRow({ ...row, kind: "quote", company: null, day: null, code, extra }).detail;
+    expect(quote("sent", "2020-01-31")).toBe("Expired");
+    expect(quote("viewed", "2999-01-31")).toBe("Opened");
+    expect(quote("sent", null)).toBe("Sent");
+    expect(quote("accepted", "2020-01-31")).toBe("Accepted");
+  });
+
   it("knows the page of each kind, there and back", () => {
     for (const kind of RECORD_KINDS) {
       expect(KIND_LABELS[kind].many).toBeTruthy();

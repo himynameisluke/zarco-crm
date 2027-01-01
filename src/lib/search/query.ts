@@ -42,7 +42,7 @@ const SOURCES: Record<RecordKind, Source> = {
       from deals d left join organizations o on o.id = d.organization_id where d.workspace_id = `,
   },
   quote: {
-    select: sql`q.id, q.quote_number as title, o.name as company, null as extra, q.status::text as code, q.total_pence as pence,
+    select: sql`q.id, q.quote_number as title, o.name as company, q.valid_until::text as extra, q.status::text as code, q.total_pence as pence,
       q.currency, null::timestamptz as day, null as about_type, null::uuid as about_id, q.updated_at as at,
       concat_ws(' ', q.quote_number, o.name, d.name, q.recipient_name) as words
       from quotes q join organizations o on o.id = q.organization_id join deals d on d.id = q.deal_id where q.workspace_id = `,
