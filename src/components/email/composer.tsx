@@ -144,6 +144,7 @@ function ComposerForm({
     setError(undefined);
   }
 
+  // Email with somebody at a company we have is kept anyway.
   const strangers = to.filter((p) => p.kind === "unknown");
 
   function startAgain() {
@@ -222,16 +223,18 @@ function ComposerForm({
           </span>
         </p>
         <RecipientField label="To" people={to} onChange={setTo} autoFocus={to.length === 0}>
-          {showCc ? null : (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowCc(true)}>
-              Cc
-            </button>
-          )}
-          {showBcc ? null : (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowBcc(true)}>
-              Bcc
-            </button>
-          )}
+          <span className="ml-auto flex shrink-0">
+            {showCc ? null : (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowCc(true)}>
+                Cc
+              </button>
+            )}
+            {showBcc ? null : (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowBcc(true)}>
+                Bcc
+              </button>
+            )}
+          </span>
         </RecipientField>
         {showCc ? <RecipientField label="Cc" people={cc} onChange={setCc} autoFocus={cc.length === 0} /> : null}
         {showBcc ? <RecipientField label="Bcc" people={bcc} onChange={setBcc} autoFocus={bcc.length === 0} /> : null}

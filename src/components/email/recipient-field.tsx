@@ -3,9 +3,10 @@
 import { useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { X } from "lucide-react";
 
-import { findRecipients, recognise, type Recipient } from "@/app/(app)/inbox/compose-actions";
+import { findRecipients, recognise } from "@/app/(app)/inbox/compose-actions";
 import { PersonAvatar } from "@/components/kit/avatar";
 import { cleanAddress, parseAddresses, uniqueAddresses } from "@/lib/email/addresses";
+import type { Recipient } from "@/lib/email/send-mail";
 import { cn } from "@/lib/utils";
 
 /** A person on an email. `kind` is missing until we have looked them up. */
@@ -154,7 +155,7 @@ export function RecipientField({ label, people, onChange, autoFocus, children }:
           aria-autocomplete="list"
           aria-activedescendant={open ? `${id}-${active}` : undefined}
           aria-describedby={problem ? `${id}-problem` : undefined}
-          className="h-8 min-w-32 flex-1 bg-transparent outline-none placeholder:text-ink-4 pointer-coarse:text-[16px]"
+          className="h-8 min-w-24 flex-1 bg-transparent outline-none placeholder:text-ink-4 pointer-coarse:text-[16px]"
           placeholder={people.length === 0 ? "Name or email address" : ""}
           value={text}
           onChange={(e) => {

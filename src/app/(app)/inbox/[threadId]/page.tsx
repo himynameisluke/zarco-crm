@@ -82,10 +82,7 @@ export default async function ConversationPage({ params, searchParams }: Props) 
         crumbs={[{ label: "Inbox", href: listHref }, { label: subject }]}
         actions={
           <>
-            <Link href={listHref} className="btn btn-ghost btn-icon sm:hidden" aria-label="Back to the inbox">
-              <ArrowLeft size={17} />
-            </Link>
-            <span className="flex">
+            <span className="hidden sm:flex">
               <StepLink href={hrefOf(newer)} label="Newer conversation" icon={ChevronUp} />
               <StepLink href={hrefOf(older)} label="Older conversation" icon={ChevronDown} />
             </span>
@@ -96,6 +93,14 @@ export default async function ConversationPage({ params, searchParams }: Props) 
       />
       <Page>
         {isMine && thread.isUnread ? <MarkRead threadId={threadId} /> : null}
+        {/* The top bar has no room for a whole subject on a phone, nor for the way back. */}
+        <div className="mb-4 sm:hidden">
+          <Link href={listHref} className="link inline-flex min-h-10 items-center gap-1.5">
+            <ArrowLeft size={16} aria-hidden />
+            Inbox
+          </Link>
+          <p className="text-[17px] font-semibold [overflow-wrap:anywhere]">{subject}</p>
+        </div>
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
           <div className="grid min-w-0 grid-cols-1 gap-3">
             {shown.map(({ message, open, sendId }) => {

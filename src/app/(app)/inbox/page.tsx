@@ -18,7 +18,7 @@ import { SyncNowButton } from "@/components/settings/integrations/microsoft-mail
 import { filterQuery, readFilters, type InboxFilters } from "@/lib/email/filters";
 import { inboxCounts, listThreads, PAGE_SIZE } from "@/lib/email/inbox";
 import { listMailboxes, syncStamp, type MailboxSummary } from "@/lib/email/mailboxes";
-import { STALE_MINUTES, syncMailboxes } from "@/lib/email/sync";
+import { isStale, syncStaleMailboxes } from "@/lib/email/sync";
 import { formatAgo } from "@/lib/format";
 import { oneParam } from "@/lib/ids";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
@@ -46,9 +46,8 @@ export default async function InboxPage({ searchParams }: Props) {
     getWorkspaceMembers(workspace.id),
   ]);
 
-  const staleBefore = new Date(Date.now() - STALE_MINUTES * 60_000);
-  const isStale = boxes.some((b) => b.status === "active" && (!b.lastSyncedAt || b.lastSyncedAt < staleBefore));
-  if (isStale) after(() => syncMailboxes({ workspaceId: workspace.id, staleBefore }, Date.now() + 50_000));
+  const isSyncing = boxes.some(isStale);
+  if (isSyncing) after(() => syncStaleMailboxes(workspace.id));
 
   const nameOf = (userId: string) =>
     userId === workspace.userId ? "You" : (members.find((m) => m.id === userId)?.name ?? "A former colleague");
@@ -69,7 +68,7 @@ export default async function InboxPage({ searchParams }: Props) {
         }
       />
       <Page>
-        {isStale ? <SyncWatcher stamp={stamp} /> : null}
+        {isSyncing ? <SyncWatcher stamp={stamp} /> : null}
         <MailboxNotice mine={mine} />
         <FilterBar filters={filters} hasMailbox={Boolean(mine)} />
         {threads.length === 0 ? (

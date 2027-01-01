@@ -8,7 +8,7 @@ import type { ReadableMessage } from "@/lib/email/message-view";
 
 const STYLE = `
   html, body { margin: 0; padding: 0; background: #fff; }
-  body { color: #2b1b0e; font: 14px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; overflow-wrap: anywhere; overflow-x: auto; overflow-y: hidden; }
+  body { display: flow-root; color: #2b1b0e; font: 14px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; overflow-wrap: anywhere; overflow-x: auto; overflow-y: hidden; }
   img { max-width: 100%; height: auto; }
   a { color: #1b659f; }
   p { margin: 0 0 .85em; }

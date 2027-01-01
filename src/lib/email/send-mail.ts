@@ -26,7 +26,7 @@ import { stripTracking } from "./message-view";
 import { sendEmail, type DeliverOptions } from "./outbound";
 import { addPeopleAsGuessed } from "./people";
 import { sanitizeIncoming } from "./sanitize";
-import { loadUs } from "./threads";
+import { loadDirectory, loadUs } from "./threads";
 import { getMailboxTransport, getMyMailbox, type MyMailbox } from "./transports/mailbox";
 
 // Sending an email that a person has written, from their own mailbox.
@@ -87,6 +87,29 @@ export async function contactsByEmail(workspaceId: string, emails: string[]) {
     .orderBy(sql`${contacts.createdAt} desc`);
   // The oldest wins, as it does in the sync.
   return new Map(rows.map((r) => [cleanAddress(r.email ?? ""), { id: r.id, name: contactName(r) }]));
+}
+
+export type Recipient = EmailAddress & {
+  /** Somebody in the CRM, somebody at a company in the CRM, a colleague, or an address we know nothing of. */
+  kind: "contact" | "company" | "colleague" | "unknown";
+  detail?: string;
+};
+
+/** Who some addresses belong to, in the same order. */
+export async function identify(workspaceId: string, addresses: EmailAddress[]): Promise<Recipient[]> {
+  const emails = addresses.map((a) => a.email);
+  const [known, us, directory] = await Promise.all([
+    contactsByEmail(workspaceId, emails),
+    loadUs(workspaceId),
+    loadDirectory(workspaceId, emails),
+  ]);
+  return addresses.map((a) => {
+    const email = cleanAddress(a.email);
+    const contact = known.get(email);
+    if (contact) return { email, name: contact.name, kind: "contact" };
+    const kind = isUs(us, email) ? "colleague" : directory.companyFor(email) ? "company" : "unknown";
+    return { email, name: a.name ?? null, kind };
+  });
 }
 
 const list = (words: string[]) => (words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words.at(-1)}` : (words[0] ?? ""));
@@ -177,12 +200,8 @@ export async function sendMessage(who: Who, message: OutgoingMessage, confirmed:
   if (message.answering && !original) return error("The email you are answering is no longer in the CRM.");
 
   if (message.addToContacts) {
-    const [known, us] = await Promise.all([
-      contactsByEmail(who.workspaceId, message.to.map((a) => a.email)),
-      loadUs(who.workspaceId),
-    ]);
-    const strangers = message.to.filter((a) => !known.has(cleanAddress(a.email)) && !isUs(us, a.email));
-    await addPeopleAsGuessed(who, strangers.map((a) => ({ email: cleanAddress(a.email), name: a.name ?? null })));
+    const strangers = (await identify(who.workspaceId, message.to)).filter((a) => a.kind === "unknown");
+    await addPeopleAsGuessed(who, strangers.map((a) => ({ email: a.email, name: a.name ?? null })));
   }
   const [first, ...alsoTo] = message.to;
   const contact = (await contactsByEmail(who.workspaceId, [first.email])).get(cleanAddress(first.email));
@@ -212,7 +231,8 @@ export async function sendMessage(who: Who, message: OutgoingMessage, confirmed:
       .update(emailSends)
       .set({ status: "failed" })
       .where(and(eq(emailSends.id, result.sendId), eq(emailSends.status, "queued")));
-    return error(`It was not sent. ${"error" in result ? result.error : "Try again."}`);
+    const why = "error" in result ? result.error : "";
+    return error(["It was not sent.", why, result.status === "retry" ? "Try again in a few minutes." : ""].filter(Boolean).join(" "));
   }
 
   const [send] = await db.select({ threadId: emailSends.threadId }).from(emailSends).where(eq(emailSends.id, result.sendId));

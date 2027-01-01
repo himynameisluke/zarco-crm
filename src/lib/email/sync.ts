@@ -251,8 +251,17 @@ export async function syncMailboxes(
   return outcomes;
 }
 
-/** When somebody opens the inbox, mailboxes not looked at for this long are synced. */
-export const STALE_MINUTES = 5;
+const STALE_MINUTES = 5;
+const staleBefore = () => new Date(Date.now() - STALE_MINUTES * 60_000);
+
+/** Whether a mailbox has gone long enough without a sync to start one when somebody opens the inbox. */
+export const isStale = (box: { status: string; lastSyncedAt: Date | null }): boolean =>
+  box.status === "active" && (!box.lastSyncedAt || box.lastSyncedAt < staleBefore());
+
+export async function syncStaleMailboxes(workspaceId: string): Promise<void> {
+  await syncMailboxes({ workspaceId, staleBefore: staleBefore() }, Date.now() + 50_000);
+}
+
 /** So that a mailbox with years of mail cannot use up the time of every other job. */
 const JOB_SECONDS = 100;
 

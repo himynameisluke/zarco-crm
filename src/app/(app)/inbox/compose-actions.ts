@@ -12,9 +12,7 @@ import { contacts, deals, emailTemplates, organizations, type EmailAddress } fro
 import { cleanAddress, isAddress } from "@/lib/email/addresses";
 import { fillTemplate, replyRecipients, replySubject, type ReplyMode } from "@/lib/email/compose";
 import { getMessage } from "@/lib/email/inbox";
-import { isUs } from "@/lib/email/matching";
-import { contactsByEmail, mergeDataFor, replyToOf, sendMessage, type SendOutcome } from "@/lib/email/send-mail";
-import { loadUs } from "@/lib/email/threads";
+import { identify, mergeDataFor, replyToOf, sendMessage, type Recipient, type SendOutcome } from "@/lib/email/send-mail";
 import { getMyMailbox } from "@/lib/email/transports/mailbox";
 import { isUuid } from "@/lib/ids";
 import { entityInWorkspace } from "@/lib/mcp/scope";
@@ -62,12 +60,6 @@ export async function openComposer(dealId: string | null): Promise<ComposeSetup>
     deal: deal[0] ?? null,
   };
 }
-
-export type Recipient = EmailAddress & {
-  /** Somebody in the CRM, a colleague, or an address we do not know. */
-  kind: "contact" | "colleague" | "unknown";
-  detail?: string;
-};
 
 /** Contacts with an address, and colleagues, whose name, address or company has the text in it. */
 export async function findRecipients(query: string): Promise<Recipient[]> {
@@ -124,14 +116,7 @@ export async function findRecipients(query: string): Promise<Recipient[]> {
 /** Who some typed addresses belong to. */
 export async function recognise(addresses: EmailAddress[]): Promise<Recipient[]> {
   const workspace = await requireCurrentWorkspace();
-  const asked = addresses.slice(0, 100).filter((a) => isAddress(a.email));
-  const [known, us] = await Promise.all([contactsByEmail(workspace.id, asked.map((a) => a.email)), loadUs(workspace.id)]);
-  return asked.map((a) => {
-    const email = cleanAddress(a.email);
-    const contact = known.get(email);
-    if (contact) return { email, name: contact.name, kind: "contact" };
-    return { email, name: a.name ?? null, kind: isUs(us, email) ? "colleague" : "unknown" };
-  });
+  return identify(workspace.id, addresses.slice(0, 100).filter((a) => isAddress(a.email)));
 }
 
 /** A template with the recipient's details filled in. */

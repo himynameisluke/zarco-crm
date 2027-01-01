@@ -96,6 +96,7 @@ describe("bounces", () => {
   });
   it("says why", () => {
     expect(failureReason("Remote server returned '550 5.1.10 RESOLVER.ADR.RecipientNotFound'")).toBe("That address does not exist");
+    expect(failureReason("Your message couldn’t be delivered. jo wasn’t found at example.org.")).toBe("That address does not exist");
     expect(failureReason("552 5.2.2 mailbox full")).toBe("Their mailbox is full");
     expect(failureReason("554 5.7.1 rejected due to policy")).toBe("Their mail system refused it");
     expect(failureReason("Something else")).toBe("It could not be delivered");

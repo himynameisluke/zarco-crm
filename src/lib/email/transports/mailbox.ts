@@ -72,7 +72,7 @@ async function sendFrom(box: Mailbox, email: OutgoingEmail, sendId: string): Pro
   // Saved first: an answer can arrive before we have finished here.
   await db.update(emailSends).set({ internetMessageId: draft.internetMessageId }).where(eq(emailSends.id, sendId));
   try {
-    await graph.post(`/me/messages/${draft.id}/send`);
+    await graph.post(`${draftPath(draft.id)}/send`);
   } catch (error) {
     const fate = await whatHappened(graph, draft.id, error);
     if (fate === "unknown") {
@@ -83,7 +83,7 @@ async function sendFrom(box: Mailbox, email: OutgoingEmail, sendId: string): Pro
       };
     }
     if (fate === "not sent") {
-      await graph.delete(`/me/messages/${draft.id}`).catch(() => undefined);
+      await graph.delete(draftPath(draft.id)).catch(() => undefined);
       return refusal(error);
     }
   }
@@ -152,16 +152,18 @@ async function draftFromOriginal(graph: GraphClient, email: OutgoingEmail, field
   // Outlook has put the original underneath. Our words go above it.
   const quoted = load(stripTracking(draft.body?.content ?? ""))("body").html() ?? "";
   try {
-    await graph.patch(`/me/messages/${draft.id}`, {
+    await graph.patch(draftPath(draft.id), {
       ...fields,
       body: { contentType: "HTML", content: withQuote(email.html, quoted) },
     });
   } catch (error) {
-    await graph.delete(`/me/messages/${draft.id}`).catch(() => undefined);
+    await graph.delete(draftPath(draft.id)).catch(() => undefined);
     throw error;
   }
   return draft;
 }
+
+const draftPath = (id: string) => `/me/messages/${encodeURIComponent(id)}`;
 
 const withQuote = (html: string, quoted: string) => (quoted ? html.replace("</body>", () => `${quoted}</body>`) : html);
 
@@ -172,7 +174,7 @@ async function whatHappened(graph: GraphClient, draftId: string, error: unknown)
   for (let attempt = 0; attempt < 3; attempt++) {
     await new Promise((done) => setTimeout(done, 1000));
     try {
-      const now = await graph.get<GraphMessage>(`/me/messages/${draftId}`, { query: { $select: "isDraft" } });
+      const now = await graph.get<GraphMessage>(draftPath(draftId), { query: { $select: "isDraft" } });
       if (now.isDraft === false) return "sent";
       if (attempt === 2) return "not sent";
     } catch {

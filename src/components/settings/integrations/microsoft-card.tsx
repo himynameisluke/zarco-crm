@@ -139,7 +139,7 @@ async function Connected({
       />
       {mailbox.lastError ? (
         <p role="alert" className="rounded-md bg-crit-bg px-3 py-2 text-crit-text">
-          {mailbox.lastError}
+          {isBroken ? "Microsoft needs you to sign in again. Until you do, no new email comes in." : mailbox.lastError}
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">

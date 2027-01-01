@@ -39,7 +39,7 @@ export function ArchiveButton({ threadId, archived, nextHref }: { threadId: stri
       }
     >
       {pending ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Icon size={15} aria-hidden />}
-      {archived ? "Move to inbox" : "Archive"}
+      <span className="max-sm:sr-only">{archived ? "Move to inbox" : "Archive"}</span>
     </button>
   );
 }
