@@ -105,22 +105,6 @@ export function cleanListQuery(spec: ListSpec, query: string): string {
 
 export const hasFilters = (state: ListState) => Object.keys(state.filters).length > 0;
 
-/** The words searched for, without their accents. Every one has to match somewhere, in any order. */
-export function searchTerms(q: string | undefined): string[] {
-  return (q ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/\s+/).filter(Boolean).slice(0, 8);
-}
-
-/**
- * The digits to look for when the search is a phone number, or null. "01708
- * 123456" and "+44 1708 123456" are the same number, so the prefix goes.
- */
-export function phoneSearch(q: string | undefined): string | null {
-  const text = (q ?? "").trim();
-  if (!/^\+?[\d\s().-]+$/.test(text)) return null;
-  const digits = phoneKey(text);
-  return digits.length >= 3 ? digits : null;
-}
-
 /** A phone number with its formatting and its 0 or 44 prefix taken off. */
 export function phoneKey(phone: string): string {
   return phone

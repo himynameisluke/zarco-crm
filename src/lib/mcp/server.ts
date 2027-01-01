@@ -17,7 +17,7 @@ import { registerTeamTools } from "./tools/team";
 
 export const MCP_SERVER_INFO = {
   name: "zarco-crm",
-  version: "0.11.0",
+  version: "0.12.0",
 } as const;
 
 /** What every assistant is told when it connects, whichever tools it goes on to use. */

@@ -5,7 +5,7 @@ import { db } from "@/lib/db";
 import { contacts, mailboxes, organizations, suggestedContacts } from "@/lib/db/schema";
 
 import { cleanAddress, companyDomains, companyNameFromDomain, domainOf, isFreeMail, splitName } from "./addresses";
-import { attachContact, loadDirectory } from "./threads";
+import { attachContacts, loadDirectory } from "./threads";
 
 // Turning addresses the mailboxes have come across into contacts.
 
@@ -110,7 +110,7 @@ export async function addPerson(who: Who, person: NewPerson): Promise<{ contactI
     .update(suggestedContacts)
     .set({ status: "added" })
     .where(and(eq(suggestedContacts.workspaceId, workspaceId), eq(suggestedContacts.email, email)));
-  await attachContact(workspaceId, result.contactId);
+  await attachContacts(workspaceId, [result.contactId]);
   return result;
 }
 

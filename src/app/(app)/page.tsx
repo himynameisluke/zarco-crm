@@ -24,8 +24,7 @@ import { oneParam } from "@/lib/ids";
 import { getEngagement, getOverdueInvoices, getRepliesWaiting, getSetupSteps } from "@/lib/reports/home";
 import { pipeline, results } from "@/lib/reports/metrics";
 import { getRecurringRevenue } from "@/lib/reports/recurring";
-import { groupTasks } from "@/lib/tasks/groups";
-import { getTasks } from "@/lib/tasks/queries";
+import { getTaskGroups } from "@/lib/tasks/queries";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
@@ -58,7 +57,7 @@ export default async function HomePage({
       getWorkspaceMembers(workspace.id),
       getWorkspaceSettings(workspace.id),
       getDeals(workspace.id),
-      getTasks({ workspaceId: workspace.id, assignee: who, state: "open", limit: 500 }),
+      getTaskGroups({ workspaceId: workspace.id, assignee: who, perGroup: SHOWN }),
       getUpcomingMeetings(workspace.id, who),
       getRepliesWaiting(workspace.id, who, SHOWN),
       getEngagement(workspace.id, who, SHOWN),
@@ -73,8 +72,9 @@ export default async function HomePage({
   const people = members.map(({ id, name }) => ({ id, name }));
   const firstName = (members.find((m) => m.id === user.id)?.name ?? "").split(" ")[0];
 
-  const { overdue, today: dueToday } = groupTasks(openTasks.tasks, now);
-  const urgent = [...overdue, ...dueToday];
+  const { overdue, today: dueToday } = openTasks;
+  const urgent = [...overdue.tasks, ...dueToday.tasks];
+  const urgentTotal = overdue.total + dueToday.total;
   const tasksHref = everyone ? "/tasks?who=all" : "/tasks";
 
   const deals = everyone ? allDeals : allDeals.filter((d) => d.ownerId === user.id);
@@ -168,8 +168,8 @@ export default async function HomePage({
               description={
                 urgent.length > 0
                   ? [
-                      overdue.length > 0 ? `${overdue.length} overdue` : null,
-                      dueToday.length > 0 ? `${dueToday.length} due today` : null,
+                      overdue.total > 0 ? `${overdue.total.toLocaleString("en-GB")} overdue` : null,
+                      dueToday.total > 0 ? `${dueToday.total.toLocaleString("en-GB")} due today` : null,
                     ]
                       .filter(Boolean)
                       .join(", ")
@@ -178,7 +178,7 @@ export default async function HomePage({
               flush
               action={
                 <Link href={tasksHref} className="link text-[13px]">
-                  {urgent.length > SHOWN ? `See all ${urgent.length}` : "All tasks"}
+                  {urgentTotal > SHOWN ? `See all ${urgentTotal.toLocaleString("en-GB")}` : "All tasks"}
                 </Link>
               }
             >

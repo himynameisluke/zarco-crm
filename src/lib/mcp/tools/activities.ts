@@ -4,6 +4,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { db } from "@/lib/db";
 import { activities } from "@/lib/db/schema";
+import { isInFuture, logActivity } from "@/lib/timeline/log";
 import { requireMcpWorkspace, textResult } from "../context";
 import { markActivity, OUTSIDE_TEXT_NOTE } from "../outside-text";
 import { entityInWorkspace } from "../scope";
@@ -158,7 +159,7 @@ export function registerActivityTools(server: McpServer) {
     "log_activity",
     {
       description:
-        "Log a note / call / meeting / email against any entity (contact, organization, deal, or project). Use this to record things Claude observed in a conversation, or to attach a transcript to a contact. The activity is stamped with source='mcp' so it's distinguishable from manual entries in the timeline.",
+        "Log a note / call / meeting / email against any entity (contact, organization, deal, or project). Use this to record things Claude observed in a conversation, or to attach a transcript to a contact. A call, meeting or email moves the 'last contacted' date of the contact and their company, and anything on a deal moves its last activity; a note is not contact. It records what has happened: for something still to come, use create_task. The activity is stamped with source='mcp' so it's distinguishable from manual entries in the timeline.",
       inputSchema: {
         type: z.enum(LOGGABLE_TYPES),
         subjectType: z.enum(SUBJECT_TYPES),
@@ -179,7 +180,7 @@ export function registerActivityTools(server: McpServer) {
           .string()
           .datetime({ offset: true })
           .optional()
-          .describe("ISO 8601 timestamp; defaults to now"),
+          .describe("ISO 8601 timestamp, not in the future; defaults to now"),
       },
       annotations: { destructiveHint: false, idempotentHint: false },
     },
@@ -197,20 +198,24 @@ export function registerActivityTools(server: McpServer) {
 
       const occurredAt = input.occurredAt ? new Date(input.occurredAt) : new Date();
 
-      const [inserted] = await db
-        .insert(activities)
-        .values({
-          workspaceId,
+      if (isInFuture(occurredAt)) {
+        return textResult({
+          error: "invalid_input",
+          message: "occurredAt is in the future. Only what has happened can be logged: use create_task for something to come.",
+        });
+      }
+
+      const inserted = await logActivity(
+        { workspaceId, userId },
+        {
+          subject: { type: input.subjectType, id: input.subjectId },
           type: input.type,
-          source: "mcp",
-          subjectType: input.subjectType,
-          subjectId: input.subjectId,
-          subject: input.subject,
+          title: input.subject,
           body: input.body ?? null,
-          occurredAt,
-          createdBy: userId,
-        })
-        .returning();
+          at: occurredAt,
+        },
+        "mcp",
+      );
 
       return textResult({ logged: inserted });
     },

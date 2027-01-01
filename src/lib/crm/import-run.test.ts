@@ -8,8 +8,9 @@ vi.mock("server-only", () => ({}));
 import { db } from "@/lib/db";
 import * as t from "@/lib/db/schema";
 
-import type { ImportRow } from "./import";
-import { findExisting, importChunk, type ImportSettings } from "./import-run";
+import { readCompanyRow, readContactRow, type ImportRow } from "./import";
+import { companyLookup, companyPlanner, contactLookup, contactPlanner, outcomeOf, type ImportSettings } from "./import-plan";
+import { importChunk, loadKnown } from "./import-run";
 import type { Viewer } from "./views";
 
 // Runs against a real database, as merge-run.test.ts does.
@@ -35,6 +36,18 @@ describe.skipIf(!url)("importing", () => {
     viewer = { id: workspace.id, userId };
     settings = { batchId: randomUUID(), policy: "fill", ownerId: null, tags: ["expo"], createCompanies: true };
   });
+
+  /** What the preview says: the whole file planned at once, before anything is saved. */
+  const preview = async (entity: "contacts" | "organizations", input: ImportRow[], change: Partial<ImportSettings> = {}) => {
+    const rules = { ...settings, ...change };
+    const newId = (kind: string) => `new ${kind}`;
+    if (entity === "contacts") {
+      const read = input.map((row) => ({ n: row.n, ...readContactRow(row, []) }));
+      return read.map(contactPlanner(await loadKnown(db, viewer, entity, contactLookup(read)), rules, [], newId));
+    }
+    const read = input.map((row) => ({ n: row.n, ...readCompanyRow(row, []) }));
+    return read.map(companyPlanner(await loadKnown(db, viewer, entity, companyLookup(read)), rules, [], newId));
+  };
 
   const sheet = rows(
     { fullName: "Ann Ames", email: "Ann@Acme.test", company: "Acme Ltd" },
@@ -95,9 +108,63 @@ describe.skipIf(!url)("importing", () => {
     await db.insert(t.organizations).values({ workspaceId: viewer.id, name: "Acme Holdings", domain: "acme.test" });
     await db.insert(t.organizations).values({ workspaceId: viewer.id, name: "Birch Ltd" });
     const list = rows({ name: "Acme", website: "https://www.acme.test" }, { name: "Birch Limited", city: "Leeds" }, { name: "New" });
-    expect(await findExisting(viewer, "organizations", list)).toEqual([2, 3]);
+    expect((await preview("organizations", list)).map((p) => p.match?.name)).toEqual(["Acme Holdings", "Birch Ltd", undefined]);
     expect(await results("organizations", list)).toEqual(["updated", "updated", "added"]);
     expect(await companies()).toMatchObject([{ name: "Acme Holdings" }, { name: "Birch Ltd", city: "Leeds" }, { name: "New" }]);
+  });
+
+  it("does what the preview says, however the file is cut up", async () => {
+    await db.insert(t.organizations).values([
+      { workspaceId: viewer.id, name: "Harbour Lights", domain: "harbour.test" },
+      { workspaceId: viewer.id, name: "Council", domain: "town.test" },
+    ]);
+    await db.insert(t.contacts).values([
+      { workspaceId: viewer.id, firstName: "Ann", lastName: "Ames", email: "info@harbour.test", phone: "020" },
+      { workspaceId: viewer.id, firstName: "Dee", lastName: "Dunn" },
+    ]);
+    const list = rows(
+      { fullName: "Ann Ames", email: "info@harbour.test", phone: "020" },
+      { fullName: "Bob Barr", email: "info@harbour.test", company: "Harbour", companyDomain: "harbour.test" },
+      { fullName: "B Barr", email: "info@harbour.test", title: "Buyer" },
+      { fullName: "Dee Dunn", phone: "021" },
+      { fullName: "Dee Dunn", phone: "021" },
+      { fullName: "Eve Eden", email: "eve@parks.test", company: "Parks Department", companyDomain: "town.test" },
+      { fullName: "Flo Fox", email: "flo@parks.test", company: "Parks Dept", companyDomain: "https://linkedin.com/company/parks" },
+      { fullName: "Eve Eden", company: "Parks Department", notes: "Met twice" },
+      { fullName: "Nobody", email: "nope" },
+    );
+    const planned = await preview("contacts", list);
+    const done = [];
+    for (let i = 0; i < list.length; i += 2) done.push(...(await importChunk(viewer, "contacts", list.slice(i, i + 2), settings)));
+    expect(done).toEqual(planned.map(outcomeOf));
+    // Tags are put on everybody, so somebody here already changes even when the file has nothing else new.
+    expect(done.map((o) => o.result)).toEqual([
+      "updated", "added", "updated", "updated", "unchanged", "added", "added", "updated", "failed",
+    ]);
+    expect((await companies()).map((c) => [c.name, c.domain])).toEqual([
+      ["Council", "town.test"], ["Harbour Lights", "harbour.test"], ["Parks Department", null], ["Parks Dept", "parks.test"],
+    ]);
+    const sharing = (await people()).filter((p) => p.email === "info@harbour.test").map((p) => [p.firstName, p.title]);
+    expect(sharing.sort()).toEqual([["Ann", null], ["Bob", "Buyer"]]);
+
+    const firms = rows(
+      { name: "Parks", domain: "town.test" },
+      { name: "Town Council", website: "town.test" },
+      { name: "Harbour Lights Ltd", website: "https://harbour.test", city: "Poole" },
+      { name: "Harbour Lights", city: "Poole" },
+    );
+    const plannedFirms = await preview("organizations", firms);
+    const doneFirms = [];
+    for (const firm of firms) doneFirms.push(...(await importChunk(viewer, "organizations", [firm], settings)));
+    expect(doneFirms).toEqual(plannedFirms.map(outcomeOf));
+    expect(doneFirms.map((o) => o.result)).toEqual(["added", "added", "updated", "unchanged"]);
+  });
+
+  it("adds no company for somebody who is left as they are", async () => {
+    await db.insert(t.contacts).values({ workspaceId: viewer.id, firstName: "Ann", email: "ann@acme.test" });
+    const row = rows({ fullName: "Ann", email: "ann@acme.test", company: "Acme Ltd" });
+    expect(await results("contacts", row, { policy: "skip" })).toEqual(["skipped"]);
+    expect(await companies()).toEqual([]);
   });
 
   it("leaves another team's records alone", async () => {

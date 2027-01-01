@@ -6,7 +6,7 @@ Where the project stands. How things work is in [README.md](README.md), [docs/CO
 
 Every page was rebuilt in the Zarco theme, on the same database and the same assistant tools. New: email and calendar from Microsoft 365, open and click tracking, sequences, mailing lists and campaigns, licences and invoices from the licensing portal, company look-up, import, merge, custom fields, invites, roles, history, reports and search.
 
-Before it goes live: apply migrations 0009 and 0010, add the new environment variables, then merge. [docs/SETUP.md](docs/SETUP.md) has the steps.
+Before it goes live: apply migrations 0009 to 0012, add the new environment variables, then merge. [docs/SETUP.md](docs/SETUP.md) has the steps.
 
 ## Left out on purpose
 

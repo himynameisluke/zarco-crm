@@ -90,13 +90,13 @@ function PaletteBody({ onDone }: { onDone: () => void }) {
   const settled = answer?.query === query;
   const failed = settled && !answer.found;
   // While the next answer is on its way the last one stays, so that the list
-  // does not flash. It is for other words, so Enter must not open any of it:
-  // until then that goes to a page that fits, or to the full search.
+  // does not flash. It is for other words, so the keyboard must not open any of
+  // it: until then that goes to a page that fits, or to the full search.
   const lastFound = answer?.found && (settled || (query && answer.query)) ? answer.found : null;
   const groups = paletteGroups(typed, lastFound);
   const items = groups.flatMap((g) => g.items);
-  const best = settled || !query ? items[0] : paletteGroups(typed, null)[0].items[0];
-  const selected = items.find((i) => i.id === moved) ?? best;
+  const ready = settled || !query ? items : paletteGroups(typed, null).flatMap((g) => g.items);
+  const selected = ready.find((i) => i.id === moved) ?? ready[0];
   const domId = (id: string) => `${listId}-${id}`;
 
   function open(item: PaletteItem | undefined) {
@@ -106,7 +106,7 @@ function PaletteBody({ onDone }: { onDone: () => void }) {
   }
 
   function moveTo(index: number) {
-    const item = items[(index + items.length) % items.length];
+    const item = ready[(index + ready.length) % ready.length];
     setMoved(item.id);
     document.getElementById(domId(item.id))?.scrollIntoView({ block: "nearest" });
   }
@@ -114,7 +114,7 @@ function PaletteBody({ onDone }: { onDone: () => void }) {
   function onKeyDown(e: React.KeyboardEvent) {
     // Enter that finishes a word in Japanese or Chinese is not a choice.
     if (e.nativeEvent.isComposing) return;
-    const at = items.findIndex((i) => i.id === selected?.id);
+    const at = ready.findIndex((i) => i.id === selected?.id);
     if (e.key === "ArrowDown") moveTo(at + 1);
     else if (e.key === "ArrowUp") moveTo(at - 1);
     else if (e.key === "Enter") open(selected);

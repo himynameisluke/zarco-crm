@@ -66,9 +66,9 @@ export function differs<Row>(field: MergeField<Row>, a: Row, b: Row): boolean {
 
 /** Keeps what the staying record says, and fills its gaps from the other. */
 export function defaultChoice<Row>(field: MergeField<Row>, a: Row, b: Row): Choice {
-  if (isEmpty(field, b)) return "a";
-  const unset = isEmpty(field, a) || (field.weak !== undefined && a[field.columns[0]] === field.weak);
-  return unset ? "b" : "a";
+  if (isEmpty(field, a)) return isEmpty(field, b) ? "a" : "b";
+  const unset = field.weak !== undefined && a[field.columns[0]] === field.weak;
+  return unset && differs(field, a, b) ? "b" : "a";
 }
 
 /** The columns of the merged record that come from the fields above. A choice nobody made is the default one. */

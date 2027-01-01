@@ -116,7 +116,8 @@ function TaskRow({
   onMove: (date: string, name: string) => void;
   onEdit: () => void;
 }) {
-  const done = task.status === "done";
+  const cancelled = task.status === "cancelled";
+  const done = task.status === "done" || cancelled;
   const now = new Date();
   const today = businessDateString(now);
   const group = taskGroup(task.dueAt, now);
@@ -145,7 +146,9 @@ function TaskRow({
           {task.title}
         </button>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] text-ink-3">
-          {done ? (
+          {cancelled ? (
+            <Pill>{TASK_STATUS_LABELS.cancelled}</Pill>
+          ) : done ? (
             <span>Done {task.completedAt ? formatAgo(task.completedAt) : "just now"}</span>
           ) : task.dueAt ? (
             <span

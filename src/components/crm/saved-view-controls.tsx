@@ -63,6 +63,7 @@ export function SavedViewControls({ entity, query, view, path }: SavedViewContro
     ) : null;
   }
 
+  const mayShare = view.canRemove;
   return (
     <>
       {changed ? (
@@ -75,21 +76,24 @@ export function SavedViewControls({ entity, query, view, path }: SavedViewContro
           View <ChevronDown size={14} aria-hidden />
         </DropdownMenuTrigger>
         <DropdownMenuContent>
-          <DropdownMenuItem onClick={() => setDialog("edit")}>Rename or share</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => setDialog("edit")}>{mayShare ? "Rename or share" : "Rename"}</DropdownMenuItem>
           {changed ? <DropdownMenuItem onClick={() => setDialog("new")}>Save as a new view</DropdownMenuItem> : null}
-          <DropdownMenuItem variant="destructive" onClick={() => setDialog("delete")}>
-            Delete view
-          </DropdownMenuItem>
+          {view.canRemove ? (
+            <DropdownMenuItem variant="destructive" onClick={() => setDialog("delete")}>
+              Delete view
+            </DropdownMenuItem>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
       <ViewDialog
         open={dialog === "edit"}
-        title="Rename or share"
+        title={mayShare ? "Rename or share" : "Rename"}
         confirmLabel="Save"
         name={view.name}
         shared={view.shared}
+        fixed={!mayShare}
         onClose={() => setDialog(null)}
-        onSave={async (name, shared) => (await updateView(entity, view.id, { name, shared })).error}
+        onSave={async (name, shared) => (await updateView(entity, view.id, mayShare ? { name, shared } : { name })).error}
       />
       <ViewDialog
         open={dialog === "new"}
@@ -143,6 +147,7 @@ function ViewDialog({
   confirmLabel,
   name = "",
   shared = false,
+  fixed = false,
   onClose,
   onSave,
 }: {
@@ -151,6 +156,8 @@ function ViewDialog({
   confirmLabel: string;
   name?: string;
   shared?: boolean;
+  /** Whether it is shared is not theirs to change. */
+  fixed?: boolean;
   onClose: () => void;
   /** Returns what went wrong, if anything. */
   onSave: (name: string, shared: boolean) => Promise<string | undefined>;
@@ -179,10 +186,16 @@ function ViewDialog({
           <Field label="Name" htmlFor="view-name">
             <input id="view-name" name="name" className="input" defaultValue={name} maxLength={60} autoFocus autoComplete="off" />
           </Field>
-          <label className="flex min-h-[40px] items-center gap-2.5 text-[13.5px]">
-            <input type="checkbox" name="shared" defaultChecked={shared} className="size-4 accent-link" />
-            Everyone in the team can see and change it
-          </label>
+          {fixed ? (
+            <p className="text-[13px] text-ink-3">
+              Everyone in the team sees the new name. Whoever made this view, or an admin, can stop sharing it.
+            </p>
+          ) : (
+            <label className="flex min-h-[40px] items-center gap-2.5 text-[13.5px]">
+              <input type="checkbox" name="shared" defaultChecked={shared} className="size-4 accent-link" />
+              Everyone in the team can see and change it
+            </label>
+          )}
           <DialogFooter>
             <button type="button" className="btn" disabled={pending} onClick={onClose}>
               Cancel

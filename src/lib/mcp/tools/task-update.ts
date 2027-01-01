@@ -17,6 +17,12 @@ export const UPDATE_TASK_FIELDS = {
     .optional()
     .describe("ISO 8601 timestamp, or null to clear the due date"),
   priority: z.enum(TASK_PRIORITIES).optional(),
+  assignedTo: z
+    .string()
+    .uuid()
+    .nullable()
+    .optional()
+    .describe("Who is to do it: an id from list_team_members, or null for nobody. They are told, unless it is the connected person."),
 };
 
 /* The exact input shape update_task registers with the MCP server. Kept away

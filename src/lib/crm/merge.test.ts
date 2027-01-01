@@ -57,6 +57,13 @@ describe("merging two contacts", () => {
     expect(CONTACT_MERGE_FIELDS.filter((f) => defaultChoice(f, a, b) === "b").map((f) => f.key)).toEqual(["phone", "stage"]);
   });
 
+  it("takes nothing from the other when both say the same, or it says nothing", () => {
+    const taken = (x: ContactRecord, y: ContactRecord) =>
+      CONTACT_MERGE_FIELDS.filter((f) => defaultChoice(f, x, y) === "b").map((f) => f.key);
+    expect(taken(contact({ id: "a" }), contact({ id: "b" }))).toEqual([]);
+    expect(taken(contact({ id: "a", phone: "020" }), contact({ id: "b", phone: "020" }))).toEqual([]);
+  });
+
   it("merges custom fields one by one", () => {
     const mine = { seats: 5, vip: false, region: "" };
     const theirs = { seats: 9, region: "North", old: "x" };

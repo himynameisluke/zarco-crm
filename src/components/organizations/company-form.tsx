@@ -15,6 +15,7 @@ import { Field, FormError, SubmitButton } from "@/components/kit/form";
 import { fillCompanyForm } from "@/components/organizations/fill-company";
 import type { SimilarRecord } from "@/lib/crm/contacts-save";
 import { customInputName, type CustomField } from "@/lib/crm/custom-fields-values";
+import { blankBoxes } from "@/lib/crm/looked-up";
 import type { EntityOption } from "@/lib/crm/search";
 import { COMPANY_KINDS, LEAD_SOURCES } from "@/lib/crm/vocabulary";
 import type { FormState } from "@/lib/forms";
@@ -72,6 +73,7 @@ export function CompanyForm({ action, values, owners, fields, tags, cancelHref }
   // The one the boxes were filled from. If the page refreshes underneath with
   // a colleague's change, this must not move on without them.
   const [version] = useState(values.version);
+  const [blank] = useState(() => blankBoxes(values));
   const [typed, setTyped] = useState({ name: values.name ?? "", domain: values.domain ?? "" });
   const [similar, setSimilar] = useState<SimilarRecord[]>([]);
   const exceptId = values.id;
@@ -107,7 +109,12 @@ export function CompanyForm({ action, values, owners, fields, tags, cancelHref }
 
   return (
     <form {...form.formProps} className="grid grid-cols-[minmax(0,1fr)] gap-4">
-      {version ? <input type="hidden" name="version" value={version} /> : null}
+      {version ? (
+        <>
+          <input type="hidden" name="version" value={version} />
+          <input type="hidden" name="blank" value={blank} />
+        </>
+      ) : null}
       <FormError>{form.error}</FormError>
       {values.id ? null : (
         <div ref={lookup} className="card p-4 sm:p-5">

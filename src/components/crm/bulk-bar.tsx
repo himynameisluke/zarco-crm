@@ -61,7 +61,7 @@ export function BulkBar({ entity, ids, total, query, options, onSelect }: BulkBa
     startTransition(async () => {
       const all = await selectAllMatching(entity, query);
       onSelect(all);
-      if (all.length < total) toast.info(`The first ${MAX_SELECTION.toLocaleString("en-GB")} are selected`);
+      if (all.length < total) toast.info(`The first ${noun(all.length)} are selected, in the order of the list`);
     });
   }
 
@@ -77,7 +77,7 @@ export function BulkBar({ entity, ids, total, query, options, onSelect }: BulkBa
         </p>
         {ids.length < Math.min(total, MAX_SELECTION) ? (
           <button type="button" className="btn btn-sm btn-ghost" disabled={pending} onClick={selectAll}>
-            Select all {total.toLocaleString("en-GB")}
+            Select {total > MAX_SELECTION ? "the first" : "all"} {Math.min(total, MAX_SELECTION).toLocaleString("en-GB")}
           </button>
         ) : null}
         <BulkMenu

@@ -21,7 +21,7 @@ import {
 import { cleanAddress } from "./addresses";
 import type { InboxFilters } from "./filters";
 import { suggestedTo } from "./people";
-import { withAddress } from "./threads";
+import { mailSays, withAddress } from "./threads";
 
 // Reading conversations, for the inbox and for the pages of contacts,
 // companies and deals.
@@ -43,6 +43,11 @@ const notACopy = sql`not exists (
   where mine.thread_id = ${emailThreads.id} and mine.sent_at = ${emailThreads.lastMessageAt}
     and (t2.message_count, t2.id) > (${emailThreads.messageCount}, ${emailThreads.id}))`;
 
+/** The conversations with a message like this. Found from the messages, which have an index for it. */
+const withMessage = (workspaceId: string, like: SQL) =>
+  sql`${emailThreads.id} in (select ${emailMessages.threadId} from ${emailMessages}
+    where ${emailMessages.workspaceId} = ${workspaceId} and ${like})`;
+
 function matching(workspaceId: string, userId: string, { who, show, q }: InboxFilters): SQL | undefined {
   return and(
     eq(emailThreads.workspaceId, workspaceId),
@@ -57,10 +62,8 @@ function matching(workspaceId: string, userId: string, { who, show, q }: InboxFi
           contains(sql`concat_ws(' ', ${contacts.firstName}, ${contacts.lastName}, ${contacts.email})`, q),
           contains(organizations.name, q),
           contains(deals.name, q),
-          sql`exists (select 1 from ${emailMessages} where ${emailMessages.threadId} = ${emailThreads.id}
-            and (${contains(emailMessages.bodyText, q)}
-              or ${contains(sql`concat_ws(' ', ${emailMessages.fromName}, ${emailMessages.fromEmail})`, q)}
-              or ${contains(sql`${emailMessages.toRecipients}::text`, q)}))`,
+          // One or two letters are in nearly every message, so those are only looked for above.
+          q.length > 2 ? withMessage(workspaceId, mailSays(q)) : undefined,
         )
       : undefined,
   );
@@ -196,10 +199,7 @@ async function aboutSubject(workspaceId: string, { type, id }: SubjectRef): Prom
     .from(contacts)
     .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId)));
   // Also the conversations they were only copied into.
-  const onIt = contact?.email
-    ? sql`exists (select 1 from ${emailMessages} where ${emailMessages.threadId} = ${emailThreads.id}
-        and ${withAddress(cleanAddress(contact.email))})`
-    : undefined;
+  const onIt = contact?.email ? withMessage(workspaceId, withAddress(cleanAddress(contact.email))) : undefined;
   return or(eq(emailThreads.contactId, id), onIt);
 }
 
