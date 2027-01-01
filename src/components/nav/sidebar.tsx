@@ -13,8 +13,16 @@ import type { WorkspaceOption } from "./account-menu";
 
 export type { SidebarCounts };
 
+const PALETTE_EVENT = "zarco:command-palette:open";
+
 export function openCommandPalette() {
-  window.dispatchEvent(new Event("zarco:command-palette:open"));
+  window.dispatchEvent(new Event(PALETTE_EVENT));
+}
+
+/** Runs `listener` when something asks for the search window. Returns how to stop. */
+export function onCommandPaletteOpen(listener: () => void): () => void {
+  window.addEventListener(PALETTE_EVENT, listener);
+  return () => window.removeEventListener(PALETTE_EVENT, listener);
 }
 
 function NavLink({ item, counts }: { item: NavItem; counts: SidebarCounts }) {

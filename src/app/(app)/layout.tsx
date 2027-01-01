@@ -42,7 +42,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <aside className="hidden w-60 shrink-0 md:block">
         <Sidebar {...sidebar} bell={<NotificationBell {...notifications} />} />
       </aside>
-      <MobileNav bell={<NotificationBell {...notifications} />}>
+      {/* A new one for each workspace, so that the drawer closes when they switch. */}
+      <MobileNav key={workspace.id} bell={<NotificationBell {...notifications} />}>
         <Sidebar {...sidebar} />
       </MobileNav>
       <main
