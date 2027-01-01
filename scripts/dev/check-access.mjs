@@ -176,6 +176,12 @@ function candidates(hint) {
   return [...ids].sort((a, b) => likeness(b.table, hint) - likeness(a.table, hint)).map((r) => r.id);
 }
 
+/**
+ * Whether a record was found. 502 is a file that is kept in somebody's mailbox:
+ * we know which one, and Microsoft is not there to hand it over.
+ */
+const isFound = (status) => status === 200 || status === 502;
+
 /** An address the owner can open, so that a refusal to anybody else means something. */
 async function realAddress(path, owner) {
   const parts = path.split("/");
@@ -189,7 +195,7 @@ async function realAddress(path, owner) {
   const combinations = options.reduce((all, some) => all.flatMap((c) => some.map((id) => [...c, id])), [[]]);
   for (const combination of combinations) {
     const address = parts.map((part, i) => (slots.includes(i) ? combination[slots.indexOf(i)] : part)).join("/");
-    if ((await ask(address, { cookie: owner })).status === 200) return address;
+    if (isFound((await ask(address, { cookie: owner })).status)) return address;
   }
   return null;
 }
@@ -254,7 +260,7 @@ async function checkProtected({ path, methods }, { owner, member, other }) {
     const answer = await ask(address, { method, cookie: other });
     if (answer.status >= 500) fail(`${method} ${path} from another workspace: ${answer.status}`);
     if (leak(answer.body)) fail(`${method} ${path} from another workspace shows “${leak(answer.body)}”`);
-    if (path.includes("[") && answer.status === 200 && !isNotFound(answer)) {
+    if (path.includes("[") && isFound(answer.status) && !isNotFound(answer)) {
       fail(`${method} ${path} opens for another workspace`);
     }
   }
@@ -265,7 +271,7 @@ async function checkProtected({ path, methods }, { owner, member, other }) {
     }
   }
   const asMember = await ask(address, { cookie: member });
-  if (asMember.status >= 500) fail(`GET ${path} as a member: ${asMember.status}`);
+  if (asMember.status >= 500 && !isFound(asMember.status)) fail(`GET ${path} as a member: ${asMember.status}`);
   if (asMember.body.includes(ADMINS_ONLY)) fail(`${path} shows a member what only admins may see`);
   return { adminsOnly: (await ask(address, { cookie: owner })).body.includes(ADMINS_ONLY) };
 }
