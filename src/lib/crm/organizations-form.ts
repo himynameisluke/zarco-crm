@@ -9,7 +9,7 @@ import { COMPANY_KINDS, type CompanyKind } from "./vocabulary";
 // What the company form may send. Undefined means the form did not have it.
 
 /** People paste a whole web address or an email address. Keep the domain out of it. */
-const domainField = z.preprocess(
+export const domainField = z.preprocess(
   (v) => (typeof v === "string" && v.trim() === "" ? null : v),
   z
     .string()

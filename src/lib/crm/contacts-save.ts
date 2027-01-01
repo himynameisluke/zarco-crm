@@ -62,19 +62,43 @@ async function unseenTwin(viewer: Viewer, email: string | null | undefined, form
   return twin ? problem("email", `${contactName(twin)} already has this address. Save again to keep both.`) : null;
 }
 
+type ContactValues = Omit<typeof contacts.$inferInsert, "id" | "workspaceId">;
+
+/** Adds a contact, for the form and for an assistant: with the mail we already had with them, and a score. */
+export async function addContact(workspaceId: string, values: ContactValues): Promise<{ id: string }> {
+  const [row] = await db.insert(contacts).values({ ...values, workspaceId }).returning({ id: contacts.id });
+  if (values.email) await attachContacts(workspaceId, [row.id]);
+  await refreshScores([row.id]);
+  return row;
+}
+
+/** Changes a contact, for the form and for an assistant. False if they have gone, or changed since `version`. */
+export async function changeContact(
+  workspaceId: string,
+  id: string,
+  changes: Partial<ContactValues>,
+  version?: string,
+): Promise<boolean> {
+  const mine = and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId));
+  const [before] = await db.select({ email: contacts.email }).from(contacts).where(mine);
+  const [row] = await db
+    .update(contacts)
+    .set({ ...changes, updatedAt: new Date() })
+    .where(and(mine, unchangedSince(contacts.updatedAt, version)))
+    .returning({ id: contacts.id });
+  if (!row) return false;
+  if (changes.email && changes.email !== before?.email?.toLowerCase()) await attachContacts(workspaceId, [id]);
+  await refreshScores([id]);
+  return true;
+}
+
 export async function saveNewContact(viewer: Viewer, formData: FormData): Promise<Saved> {
   const form = await readContactForm(viewer, formData);
   if ("problem" in form) return form;
   const twin = await unseenTwin(viewer, form.values.email, formData);
   if (twin) return twin;
   const { ownerId = viewer.userId, ...values } = form.values;
-  const [row] = await db
-    .insert(contacts)
-    .values({ ...values, ownerId, custom: mergeCustom({}, form.custom), workspaceId: viewer.id })
-    .returning({ id: contacts.id });
-  if (values.email) await attachContacts(viewer.id, [row.id]);
-  await refreshScores([row.id]);
-  return row;
+  return addContact(viewer.id, { ...values, ownerId, custom: mergeCustom({}, form.custom) });
 }
 
 export async function saveContact(viewer: Viewer, id: string, formData: FormData): Promise<Saved> {
@@ -83,20 +107,13 @@ export async function saveContact(viewer: Viewer, id: string, formData: FormData
   if (!before) return { problem: { error: "This contact has been deleted or merged. Your changes were not saved." } };
   const form = await readContactForm(viewer, formData, before.custom);
   if ("problem" in form) return form;
-  const newAddress = form.values.email && form.values.email !== before.email?.toLowerCase();
-  if (newAddress) {
+  if (form.values.email !== before.email?.toLowerCase()) {
     const twin = await unseenTwin(viewer, form.values.email, formData, id);
     if (twin) return twin;
   }
-  const [row] = await db
-    .update(contacts)
-    .set({ ...form.values, custom: mergeCustom(before.custom, form.custom), updatedAt: new Date() })
-    .where(and(mine, unchangedSince(contacts.updatedAt, String(formData.get("version")))))
-    .returning({ id: contacts.id });
-  if (!row) return { problem: { error: STALE_ERROR } };
-  if (newAddress) await attachContacts(viewer.id, [id]);
-  await refreshScores([id]);
-  return row;
+  const changes = { ...form.values, custom: mergeCustom(before.custom, form.custom) };
+  const saved = await changeContact(viewer.id, id, changes, String(formData.get("version")));
+  return saved ? { id } : { problem: { error: STALE_ERROR } };
 }
 
 export type TypedContact = { firstName: string; lastName: string; email: string };

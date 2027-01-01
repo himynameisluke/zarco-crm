@@ -1,11 +1,16 @@
 import { z } from "zod";
-import { and, desc, eq, gte, ilike, or } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray } from "drizzle-orm";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
+import { domainField } from "@/lib/crm/organizations-form";
+import { findSimilarCompanies } from "@/lib/crm/organizations-save";
 import { db } from "@/lib/db";
 import { authUsers, contacts, deals, organizations } from "@/lib/db/schema";
+import { enrichInBackground } from "@/lib/enrichment";
+import { bestMatches } from "@/lib/search/query";
 import { displayNameFromEmail } from "@/lib/workspace/display-name";
 import { auditMcpWrite } from "../audit";
+import { contains } from "../contains";
 import { requireMcpWorkspace, textResult } from "../context";
 import { givenFields, NOTHING_TO_CHANGE, ownerIdInput, webAddress } from "../inputs";
 import { memberReferenceError } from "../scope";
@@ -16,23 +21,40 @@ function nullable(value: string | undefined | null): string | null {
   return value?.trim() || null;
 }
 
+const DUPLICATES_NOTE =
+  "possibleDuplicates lists organizations here already with the same domain or the same or nearly the same name: if there are any, tell the user, who can merge them in the CRM.";
+
+const DOMAIN_INPUT = "The company's own email domain, e.g. acme.co.uk. Not one that anyone can use, such as gmail.com.";
+
+const similarTo = (workspaceId: string, o: typeof organizations.$inferSelect) =>
+  findSimilarCompanies(workspaceId, { name: o.name, domain: o.domain ?? "" }, o.id);
+
+/** "https://www.Acme.co.uk/about" as "acme.co.uk", by the same rule as the company form. */
+function readDomain(typed: string | null | undefined) {
+  const read = domainField.safeParse(typed);
+  return read.success
+    ? { domain: read.data ?? null }
+    : { problem: { error: "invalid_input", message: `domain: ${read.error.issues[0].message}` } };
+}
+
 export function registerOrganizationTools(server: McpServer) {
   server.registerTool(
     "find_organization",
     {
       description:
-        "Search organizations by name or domain. Returns up to 20 matches with id, name, domain, industry, ownerName. Use get_organization for full details and related contacts/deals.",
+        "Search organizations by name, domain, phone number, company number, town or postcode. Returns the 20 best matches, the closest first, with id, name, domain, industry, ownerName. total is how many match altogether. Use get_organization for full details and related contacts/deals.",
       inputSchema: {
         query: z
           .string()
           .min(1)
-          .describe("Substring match against name or domain"),
+          .describe("Every word has to match, in any order. Capitals, accents and punctuation make no difference."),
       },
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
     async ({ query }, { authInfo }) => {
       const { workspaceId } = await requireMcpWorkspace(authInfo);
-      const pattern = `%${query}%`;
+      // The same search as the website's.
+      const { ids, total } = await bestMatches(workspaceId, "organization", query, 20);
       const rows = await db
         .select({
           id: organizations.id,
@@ -43,18 +65,9 @@ export function registerOrganizationTools(server: McpServer) {
         })
         .from(organizations)
         .leftJoin(authUsers, eq(organizations.ownerId, authUsers.id))
-        .where(
-          and(
-            eq(organizations.workspaceId, workspaceId),
-            or(
-              ilike(organizations.name, pattern),
-              ilike(organizations.domain, pattern),
-            ),
-          ),
-        )
-        .orderBy(desc(organizations.updatedAt))
-        .limit(20);
-      return textResult({ count: rows.length, organizations: rows.map(withOwnerName) });
+        .where(and(eq(organizations.workspaceId, workspaceId), inArray(organizations.id, ids)));
+      rows.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+      return textResult({ count: rows.length, total, organizations: rows.map(withOwnerName) });
     },
   );
 
@@ -62,7 +75,7 @@ export function registerOrganizationTools(server: McpServer) {
     "get_organization",
     {
       description:
-        "Get a single organization with all fields, its contacts, and its deals. Heavy query — only use when you need the full graph.",
+        "Get a single organization with all fields, its contacts, and its deals, the 50 most recently updated of each. contactsTotal and dealsTotal are how many there are altogether: use list_contacts for more of its contacts. Heavy query — only use when you need the full graph.",
       inputSchema: {
         id: z.string().uuid().describe("Organization UUID"),
       },
@@ -88,7 +101,11 @@ export function registerOrganizationTools(server: McpServer) {
         ownerName: row.ownerEmail ? displayNameFromEmail(row.ownerEmail) : null,
       };
 
-      const [orgContacts, orgDeals] = await Promise.all([
+      const ofOrg = {
+        contacts: and(eq(contacts.workspaceId, workspaceId), eq(contacts.organizationId, id)),
+        deals: and(eq(deals.workspaceId, workspaceId), eq(deals.organizationId, id)),
+      };
+      const [orgContacts, orgDeals, [contactCount], [dealCount]] = await Promise.all([
         db
           .select({
             id: contacts.id,
@@ -98,12 +115,7 @@ export function registerOrganizationTools(server: McpServer) {
             title: contacts.title,
           })
           .from(contacts)
-          .where(
-            and(
-              eq(contacts.workspaceId, workspaceId),
-              eq(contacts.organizationId, id),
-            ),
-          )
+          .where(ofOrg.contacts)
           .orderBy(desc(contacts.updatedAt))
           .limit(50),
         db
@@ -117,17 +129,19 @@ export function registerOrganizationTools(server: McpServer) {
             closeDate: deals.closeDate,
           })
           .from(deals)
-          .where(
-            and(eq(deals.workspaceId, workspaceId), eq(deals.organizationId, id)),
-          )
+          .where(ofOrg.deals)
           .orderBy(desc(deals.updatedAt))
           .limit(50),
+        db.select({ n: count() }).from(contacts).where(ofOrg.contacts),
+        db.select({ n: count() }).from(deals).where(ofOrg.deals),
       ]);
 
       return textResult({
         organization: org,
         contacts: orgContacts,
+        contactsTotal: contactCount.n,
         deals: orgDeals.map((d) => ({ ...d, value: formatMoney(d.valuePence, d.currency) })),
+        dealsTotal: dealCount.n,
       });
     },
   );
@@ -136,10 +150,11 @@ export function registerOrganizationTools(server: McpServer) {
     "create_organization",
     {
       description:
-        "Create a new organization. Name is required; everything else optional. Returns the created organization with its UUID. Logs an audit activity.",
+        "Create a new organization. Name is required; everything else optional. Returns the created organization with its UUID. Logs an audit activity. " +
+        DUPLICATES_NOTE,
       inputSchema: {
         name: z.string().trim().min(1).max(200),
-        domain: z.string().trim().max(200).optional(),
+        domain: z.string().trim().max(200).optional().describe(DOMAIN_INPUT),
         website: webAddress.optional(),
         industry: z.string().trim().max(120).optional(),
         employeeCount: z.number().int().min(0).max(10_000_000).optional(),
@@ -152,13 +167,15 @@ export function registerOrganizationTools(server: McpServer) {
       const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
       const ownerError = await memberReferenceError(workspaceId, input.ownerId, "ownerId");
       if (ownerError) return textResult(ownerError);
+      const { domain, problem } = readDomain(input.domain);
+      if (problem) return textResult(problem);
 
       const [inserted] = await db
         .insert(organizations)
         .values({
           workspaceId,
           name: input.name,
-          domain: nullable(input.domain),
+          domain,
           website: nullable(input.website),
           industry: nullable(input.industry),
           employeeCount: input.employeeCount ?? null,
@@ -176,7 +193,8 @@ export function registerOrganizationTools(server: McpServer) {
         userId,
       });
 
-      return textResult({ created: inserted });
+      enrichInBackground(workspaceId, inserted.id);
+      return textResult({ created: inserted, possibleDuplicates: await similarTo(workspaceId, inserted) });
     },
   );
 
@@ -184,11 +202,12 @@ export function registerOrganizationTools(server: McpServer) {
     "update_organization",
     {
       description:
-        "Update an existing organization. Pass only the fields you want to change, and null to clear one. Passing none is an error. Returns the updated row. Logs an audit activity.",
+        "Update an existing organization. Pass only the fields you want to change, and null to clear one. Passing none is an error. Returns the updated row. Logs an audit activity. " +
+        DUPLICATES_NOTE,
       inputSchema: {
         id: z.string().uuid(),
         name: z.string().trim().min(1).max(200).optional(),
-        domain: z.string().trim().max(200).nullable().optional(),
+        domain: z.string().trim().max(200).nullable().optional().describe(DOMAIN_INPUT),
         website: webAddress.nullable().optional(),
         industry: z.string().trim().max(120).nullable().optional(),
         employeeCount: z.number().int().min(0).max(10_000_000).nullable().optional(),
@@ -206,6 +225,11 @@ export function registerOrganizationTools(server: McpServer) {
       const changes = givenFields(patch);
       const changedFields = Object.keys(changes);
       if (changedFields.length === 0) return textResult(NOTHING_TO_CHANGE);
+      if (changes.domain) {
+        const { domain, problem } = readDomain(changes.domain);
+        if (problem) return textResult(problem);
+        changes.domain = domain;
+      }
 
       const [updated] = await db
         .update(organizations)
@@ -227,7 +251,8 @@ export function registerOrganizationTools(server: McpServer) {
         userId,
       });
 
-      return textResult({ updated });
+      const renamed = "name" in changes || "domain" in changes;
+      return textResult({ updated, ...(renamed && { possibleDuplicates: await similarTo(workspaceId, updated) }) });
     },
   );
 
@@ -235,7 +260,7 @@ export function registerOrganizationTools(server: McpServer) {
     "list_organizations",
     {
       description:
-        "List organizations with optional filters. No query string required (unlike find_organization). Filters: industry (substring), createdSinceDays. Default limit 50, max 200. Ordered by updated_at desc. Rows carry ownerName (the account owner's display name, null when unowned).",
+        "List organizations with optional filters. No query string required (unlike find_organization). Filters: industry (substring), createdSinceDays. Default limit 50, max 200. total is how many match, however many are returned. Ordered by updated_at desc. Rows carry ownerName (the account owner's display name, null when unowned).",
       inputSchema: {
         industry: z.string().trim().max(120).optional(),
         createdSinceDays: z.number().int().min(1).max(365).optional(),
@@ -247,7 +272,7 @@ export function registerOrganizationTools(server: McpServer) {
       const { workspaceId } = await requireMcpWorkspace(authInfo);
       const filters = [
         eq(organizations.workspaceId, workspaceId),
-        industry ? ilike(organizations.industry, `%${industry}%`) : undefined,
+        industry ? contains(organizations.industry, industry) : undefined,
         createdSinceDays
           ? gte(
               organizations.createdAt,
@@ -272,8 +297,9 @@ export function registerOrganizationTools(server: McpServer) {
         .where(and(...filters))
         .orderBy(desc(organizations.updatedAt))
         .limit(limit);
+      const [{ total }] = await db.select({ total: count() }).from(organizations).where(and(...filters));
 
-      return textResult({ count: rows.length, organizations: rows.map(withOwnerName) });
+      return textResult({ count: rows.length, total, organizations: rows.map(withOwnerName) });
     },
   );
 }

@@ -27,7 +27,7 @@ export type TaskValues = {
 const mine = (workspaceId: string, id: string) => and(eq(tasks.id, id), eq(tasks.workspaceId, workspaceId));
 
 /** Tells somebody they have been given a task, unless they gave it to themselves. */
-async function tellAssignee(task: Task, userId: string) {
+export async function tellAssignee(task: Task, userId: string) {
   if (!task.assignedTo || task.assignedTo === userId) return;
   const from = (await getWorkspaceMembers(task.workspaceId)).find((m) => m.id === userId)?.name ?? "Someone";
   await notify({

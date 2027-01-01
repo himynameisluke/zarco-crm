@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { and, asc, desc, eq, gte, inArray, isNotNull, lt } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, lt } from "drizzle-orm";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { db } from "@/lib/db";
@@ -8,7 +8,8 @@ import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
 import { entityInWorkspace, memberReferenceError } from "../scope";
 import { OPEN_TASK_STATUSES, TASK_PRIORITIES, TASK_STATUSES } from "@/lib/projects/labels";
-import { setTaskDone } from "@/lib/tasks/writes";
+import { createTask, setTaskDone, tellAssignee } from "@/lib/tasks/writes";
+import { getWorkspaceMembers } from "@/lib/workspace/members";
 import { UPDATE_TASK_INPUT, planTaskUpdate } from "./task-update";
 
 const SUBJECT_TYPES = ["contact", "organization", "deal", "project"] as const;
@@ -34,7 +35,7 @@ export function registerTaskTools(server: McpServer) {
           .string()
           .uuid()
           .optional()
-          .describe("Who is to do it: an id from list_team_members. The connected person if left out."),
+          .describe("Who is to do it: an id from list_team_members. The connected person if left out. Anyone else is told they have been given it."),
       },
       annotations: { destructiveHint: false, idempotentHint: false },
     },
@@ -61,21 +62,17 @@ export function registerTaskTools(server: McpServer) {
       const assigneeError = await memberReferenceError(workspaceId, input.assignedTo, "assignedTo");
       if (assigneeError) return textResult(assigneeError);
 
-      const [inserted] = await db
-        .insert(tasks)
-        .values({
-          workspaceId,
+      const inserted = await createTask(
+        { workspaceId, userId },
+        {
           title: input.title,
           description: input.description ?? null,
           dueAt: input.dueAt ? new Date(input.dueAt) : null,
           priority: input.priority,
-          status: "todo",
-          subjectType: input.subjectType ?? null,
-          subjectId: input.subjectId ?? null,
           assignedTo: input.assignedTo ?? userId,
-          createdBy: userId,
-        })
-        .returning();
+          subject: input.subjectType && input.subjectId ? { type: input.subjectType, id: input.subjectId } : null,
+        },
+      );
 
       if (input.subjectType && input.subjectId) {
         await auditMcpWrite({
@@ -121,7 +118,7 @@ export function registerTaskTools(server: McpServer) {
     "update_task",
     {
       description:
-        "Update an existing task: status (todo / in_progress / done / blocked / cancelled), title, description, due date or priority. Pass only what you want to change — anything omitted is left alone. Providing no editable fields is an error. Set dueAt to null to clear a due date. Moving a task to 'done' stamps completedAt and logs to the linked entity's timeline; moving it back OUT of done clears completedAt and reopens it. To simply close a task, complete_task is the shorter path.",
+        "Update an existing task: status (todo / in_progress / done / blocked / cancelled), title, description, due date, priority or who it is for. Pass only what you want to change — anything omitted is left alone. Providing no editable fields is an error. Set dueAt to null to clear a due date. Moving a task to 'done' stamps completedAt and logs to the linked entity's timeline; moving it back OUT of done clears completedAt and reopens it. To simply close a task, complete_task is the shorter path.",
       inputSchema: UPDATE_TASK_INPUT,
       annotations: { destructiveHint: false, idempotentHint: true },
     },
@@ -134,11 +131,15 @@ export function registerTaskTools(server: McpServer) {
           status: tasks.status,
           subjectType: tasks.subjectType,
           subjectId: tasks.subjectId,
+          assignedTo: tasks.assignedTo,
         })
         .from(tasks)
         .where(and(eq(tasks.id, id), eq(tasks.workspaceId, workspaceId)))
         .limit(1);
       if (!before) return textResult({ error: "not_found", id });
+
+      const assigneeError = await memberReferenceError(workspaceId, patch.assignedTo, "assignedTo");
+      if (assigneeError) return textResult(assigneeError);
 
       const plan = planTaskUpdate(patch, { status: before.status }, new Date());
       if ("error" in plan) return textResult(plan);
@@ -163,6 +164,7 @@ export function registerTaskTools(server: McpServer) {
         .where(and(eq(tasks.id, id), eq(tasks.workspaceId, workspaceId)))
         .returning();
       if (!updated) return textResult({ error: "not_found", id });
+      if (updated.assignedTo !== before.assignedTo) await tellAssignee(updated, userId);
 
       if (before.subjectType && before.subjectId && plan.transition !== "completed") {
         await auditMcpWrite({
@@ -184,22 +186,26 @@ export function registerTaskTools(server: McpServer) {
     "list_tasks",
     {
       description:
-        "List tasks with optional filters. Use this to answer 'what's on my plate?' style questions. Filters: status (default excludes 'done' and 'cancelled' — i.e. open work), dueWithinDays (e.g. 7 = due in the next week), overdue (true = past due, not done), subjectType + subjectId (tasks linked to one entity). Default limit 50.",
+        "List everybody's tasks, with optional filters. For 'my tasks' or 'what's on my plate?', pass assignedTo: \"me\", or the answer has the whole team's. Each has who it is for (assignedTo and assigneeName, null for nobody), and total is how many match, however many are returned. Filters: assignedTo, status (default excludes 'done' and 'cancelled' — i.e. open work), dueWithinDays (e.g. 7 = due in the next week), overdue (true = past due, not done), subjectType + subjectId (tasks linked to one entity). Default limit 50.",
       inputSchema: {
         status: z.enum(TASK_STATUSES).optional(),
         dueWithinDays: z.number().int().min(1).max(365).optional(),
         overdue: z.boolean().optional(),
         subjectType: z.enum(SUBJECT_TYPES).optional(),
         subjectId: z.string().uuid().optional(),
+        assignedTo: z
+          .union([z.literal("me"), z.string().uuid()])
+          .optional()
+          .describe("'me' for the connected person, or an id from list_team_members. Everybody's if left out."),
         limit: z.number().int().min(1).max(200).default(50),
       },
       annotations: { destructiveHint: false, idempotentHint: true },
     },
     async (
-      { status, dueWithinDays, overdue, subjectType, subjectId, limit },
+      { status, dueWithinDays, overdue, subjectType, subjectId, assignedTo, limit },
       { authInfo },
     ) => {
-      const { workspaceId } = await requireMcpWorkspace(authInfo);
+      const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
       const now = new Date();
       const filters = [
         eq(tasks.workspaceId, workspaceId),
@@ -224,6 +230,7 @@ export function registerTaskTools(server: McpServer) {
           : undefined,
         subjectType ? eq(tasks.subjectType, subjectType) : undefined,
         subjectId ? eq(tasks.subjectId, subjectId) : undefined,
+        assignedTo ? eq(tasks.assignedTo, assignedTo === "me" ? userId : assignedTo) : undefined,
       ].filter(Boolean) as Parameters<typeof and>[number][];
 
       const rows = await db
@@ -232,6 +239,8 @@ export function registerTaskTools(server: McpServer) {
           title: tasks.title,
           description: tasks.description,
           status: tasks.status,
+          priority: tasks.priority,
+          assignedTo: tasks.assignedTo,
           dueAt: tasks.dueAt,
           completedAt: tasks.completedAt,
           subjectType: tasks.subjectType,
@@ -244,7 +253,17 @@ export function registerTaskTools(server: McpServer) {
         .orderBy(asc(tasks.dueAt), desc(tasks.createdAt))
         .limit(limit);
 
-      return textResult({ count: rows.length, tasks: rows });
+      const [members, [{ total }]] = await Promise.all([
+        getWorkspaceMembers(workspaceId),
+        db.select({ total: count() }).from(tasks).where(and(...filters)),
+      ]);
+      const names = new Map(members.map((m) => [m.id, m.name]));
+
+      return textResult({
+        count: rows.length,
+        total,
+        tasks: rows.map((row) => ({ ...row, assigneeName: row.assignedTo ? (names.get(row.assignedTo) ?? null) : null })),
+      });
     },
   );
 }

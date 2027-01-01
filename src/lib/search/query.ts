@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import { hasEveryWord, hasPhone, matchRank } from "./match";
 import { describe, RECORD_KINDS, type RecordKind, type RecordRef, type RecordRow, type SearchHit } from "./records";
 import type { Suggestions } from "./suggestions";
-import { RANK, type SearchTerms } from "./text";
+import { RANK, searchTerms, type SearchTerms } from "./text";
 
 // One statement searches every kind of record, so that the palette makes one
 // trip to the database for each pause in typing.
@@ -125,6 +125,18 @@ export async function searchRecords(
     .filter((g) => g.hits.length > 0)
     .sort((a, b) => a.rank - b.rank)
     .map(({ kind, total, hits }) => ({ kind, total, hits }));
+}
+
+/** The ids of the best matches of one kind, best first, for a caller that shows its own columns. */
+export async function bestMatches(
+  workspaceId: string,
+  kind: RecordKind,
+  query: string,
+  limit: number,
+): Promise<{ ids: string[]; total: number }> {
+  const terms = searchTerms(query);
+  const [found] = terms ? await searchRecords(workspaceId, terms, { kinds: [kind], limit }) : [];
+  return { ids: found?.hits.map((hit) => hit.id) ?? [], total: found?.total ?? 0 };
 }
 
 /** How many records of each kind match. */
