@@ -19,6 +19,7 @@ import {
 
 import { deleteManualActivity, loadOlderActivity } from "@/app/activities/actions";
 import { ConfirmButton } from "@/components/kit/confirm-button";
+import { codeWords } from "@/lib/code-words";
 import type { SubjectRef } from "@/lib/crm/subjects";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import type { TimelineItem } from "@/lib/timeline/queries";
@@ -89,9 +90,11 @@ export function Timeline({ initial, subject, emptyText }: TimelineProps) {
 
 const LONG = 400;
 
-function Entry({ item }: { item: TimelineItem }) {
+/** One thing that happened. Under a heading with the date, `clock` shows the time instead of how long ago. */
+export function Entry({ item, clock }: { item: TimelineItem; clock?: string }) {
   const [open, setOpen] = useState(false);
   const Icon = ICONS[item.type];
+  const title = item.title ?? codeWords(item.type);
   const isLong = (item.body?.length ?? 0) > LONG;
   const body = isLong && !open ? `${item.body?.slice(0, LONG).trimEnd()}…` : item.body;
 
@@ -103,14 +106,14 @@ function Entry({ item }: { item: TimelineItem }) {
       </span>
       <div className="min-w-0 flex-1 pt-0.5">
         <div className="flex items-start justify-between gap-2">
-          <p className="font-medium break-words">{item.title ?? "Untitled"}</p>
+          <p className="font-medium break-words">{title}</p>
           {item.source === "manual" ? (
             <ConfirmButton
               action={() => deleteManualActivity(item.id)}
               title="Delete this entry?"
               description="It is removed for everyone and cannot be brought back."
               confirmLabel="Delete entry"
-              ariaLabel={`Delete ${item.title ?? "entry"}`}
+              ariaLabel={`Delete ${title}`}
               className="btn btn-ghost btn-icon btn-sm opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
             >
               <Trash2 size={14} />
@@ -120,7 +123,7 @@ function Entry({ item }: { item: TimelineItem }) {
         <p className="text-[12.5px] text-ink-3">
           {item.author ? `${item.author} · ` : ""}
           <time dateTime={new Date(item.occurredAt).toISOString()} title={formatDateTime(item.occurredAt)}>
-            {formatRelative(item.occurredAt)}
+            {clock ?? formatRelative(item.occurredAt)}
           </time>
           {item.about ? (
             <>
@@ -130,6 +133,7 @@ function Entry({ item }: { item: TimelineItem }) {
               </Link>
             </>
           ) : null}
+          {item.source === "mcp" ? " · through the AI assistant" : null}
         </p>
         {body ? <p className="mt-1 break-words whitespace-pre-wrap text-ink-2">{body}</p> : null}
         {isLong ? (

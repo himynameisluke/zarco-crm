@@ -1,4 +1,4 @@
-import { CommandPaletteLoader } from "@/components/command-palette/loader";
+import { CommandPalette } from "@/components/command-palette/command-palette";
 import { MobileNav } from "@/components/nav/mobile-nav";
 import { Sidebar } from "@/components/nav/sidebar";
 import { NotificationBell } from "@/components/notifications/bell";
@@ -56,7 +56,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         ) : null}
         {children}
       </main>
-      <CommandPaletteLoader />
+      <CommandPalette />
       <Toaster />
     </div>
   );
