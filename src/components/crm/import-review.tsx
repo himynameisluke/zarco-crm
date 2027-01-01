@@ -83,7 +83,6 @@ export function ImportReview({ entity, customFields, members, tags, me, sheet, o
   const good = checked.length - bad;
   const listed = (onlyProblems ? checked.filter((c) => c.notes.length > 0) : checked).slice(0, PREVIEW);
   const used = columns.flatMap((key) => fields.find((f) => f.key === key) ?? []);
-  const noun = (n: number) => (isContacts ? counted(n, "contact") : counted(n, "company", "companies"));
   const count = (...results: RowPlan<unknown>["result"][]) => plans?.filter((p) => results.includes(p.result)).length ?? 0;
   const counts: Array<[number, string]> = [
     [count("added"), "new"],
@@ -272,7 +271,7 @@ export function ImportReview({ entity, customFields, members, tags, me, sheet, o
             })
           }
         >
-          Import {noun(good)}
+          Import {counted(good, "row")}
         </button>
       </div>
     </div>
