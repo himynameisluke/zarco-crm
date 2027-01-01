@@ -97,8 +97,14 @@ export async function setTaskDone(
   { workspaceId, userId }: Who,
   id: string,
   done: boolean,
-  /** What to go back to when unticking. */
-  reopenAs: OpenStatus = "todo",
+  {
+    reopenAs = "todo",
+    source = "system",
+  }: {
+    /** What to go back to when unticking. */
+    reopenAs?: OpenStatus;
+    source?: "system" | "mcp";
+  } = {},
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
     const [task] = await tx.select().from(tasks).where(mine(workspaceId, id)).for("update");
@@ -121,7 +127,7 @@ export async function setTaskDone(
         .values({
           workspaceId,
           type: "task_completed",
-          source: "system",
+          source,
           subjectType: task.subjectType,
           subjectId: task.subjectId,
           subject: `Done: ${task.title}`,

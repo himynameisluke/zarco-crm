@@ -1,123 +1,85 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
-import { createClient } from "@/lib/supabase/server";
-import { getCurrentWorkspace } from "@/lib/workspace/current";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  buildErrorRedirect,
-  validateAuthorizeRequest,
-} from "@/lib/oauth/authorize-request";
+import { requireUser } from "@/lib/auth";
+import { oneParam } from "@/lib/ids";
+import { AUTHORIZE_PARAMS, checkAuthorizeRequest, type AuthorizeParams } from "@/lib/oauth/authorize-request";
+import { redirectTarget } from "@/lib/oauth/redirect-uri";
+import { requireCurrentWorkspace } from "@/lib/workspace/current";
+import { getWorkspaceSettings } from "@/lib/workspace/settings";
 
 import { ConsentForm } from "./consent-form";
 
-export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Connect an assistant" };
 
-function ErrorScreen({
-  error,
-  description,
-}: {
-  error: string;
-  description: string;
-}) {
-  return (
-    <div className="flex min-h-screen items-center justify-center bg-muted/30 p-4">
-      <Card className="w-full max-w-md">
-        <CardHeader>
-          <CardTitle>Authorization error</CardTitle>
-          <CardDescription>
-            We can&apos;t process this OAuth request safely. The link may have
-            been tampered with, or the requesting application isn&apos;t
-            registered.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-2 text-sm">
-          <p className="font-mono text-destructive">{error}</p>
-          <p className="text-muted-foreground">{description}</p>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
+/**
+ * Where an assistant sends somebody to be let in. Signing in comes first, so
+ * that nobody can use this address to bounce a stranger to another site.
+ */
 export default async function AuthorizePage({
   searchParams,
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const raw = await searchParams;
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(raw)) {
-    if (typeof value === "string") params.set(key, value);
+  const user = await requireUser();
+  const workspace = await requireCurrentWorkspace();
+
+  const query = await searchParams;
+  const params: AuthorizeParams = {};
+  for (const name of AUTHORIZE_PARAMS) {
+    const value = oneParam(query[name]);
+    if (value !== undefined) params[name] = value;
   }
-
-  const result = await validateAuthorizeRequest(params);
-
-  if (result.kind === "client_error") {
-    return <ErrorScreen error={result.error} description={result.description} />;
-  }
-
-  if (result.kind === "redirect_error") {
-    redirect(
-      buildErrorRedirect(
-        result.redirectUri,
-        result.error,
-        result.description,
-        result.state,
-      ),
+  const check = await checkAuthorizeRequest(params);
+  if (check.kind === "sendBack") redirect(check.to);
+  if (check.kind === "refused") {
+    return (
+      <>
+        <h1 className="text-lg font-semibold">This request cannot be trusted</h1>
+        <p className="mt-0.5 text-ink-3">{check.reason} Nothing has been shared.</p>
+      </>
     );
   }
 
-  const req = result.request;
-
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    const next = `/oauth/authorize?${params.toString()}`;
-    redirect(`/login?next=${encodeURIComponent(next)}`);
-  }
-
-  // The workspace this grant will be bound to (what decideConsent stamps).
-  // Shown on the form so "which books am I connecting?" is never a surprise —
-  // switch workspace in the CRM first if it's the wrong one.
-  const workspace = await getCurrentWorkspace();
+  const { client, redirectUri } = check.request;
+  const target = redirectTarget(redirectUri);
+  const { assistantMaySend } = await getWorkspaceSettings(workspace.id);
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-muted/30 p-4">
-      <Card className="w-full max-w-md">
-        <CardHeader>
-          <CardTitle>Authorize {req.client.clientName}</CardTitle>
-          <CardDescription>
-            Review and approve access to your Zarco CRM.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <ConsentForm
-            clientName={req.client.clientName}
-            userEmail={user.email ?? "unknown"}
-            workspaceName={workspace?.name ?? null}
-            scope={req.scope}
-            hiddenFields={{
-              client_id: req.clientId,
-              redirect_uri: req.redirectUri,
-              response_type: req.responseType,
-              code_challenge: req.codeChallenge,
-              code_challenge_method: req.codeChallengeMethod,
-              scope: req.scope,
-              state: req.state,
-              resource: req.resource,
-            }}
-          />
-        </CardContent>
-      </Card>
+    <div className="grid gap-4">
+      <h1 className="text-lg font-semibold">Let an assistant into the CRM?</h1>
+      <div className="rounded-lg bg-sky-soft p-3">
+        <p className="text-[13px] text-ink-3">Access goes to</p>
+        <p className="text-[19px] font-semibold [overflow-wrap:anywhere]">
+          {target.isThisComputer ? "A program on this computer" : target.host}
+        </p>
+        {target.isThisComputer ? <p className="t-code text-ink-3">{target.host}</p> : null}
+        <p className="mt-2 text-[13px] text-ink-3 [overflow-wrap:anywhere]">
+          It calls itself &ldquo;{client.clientName}&rdquo;. Nobody has checked that name, so go by the address above.
+        </p>
+      </div>
+      <p className="text-[13.5px]">
+        {target.isThisComputer
+          ? "Only allow this if you have just started connecting a program here yourself."
+          : "Only allow this if you have just started connecting an assistant yourself."}
+      </p>
+      <div>
+        <p className="text-[13.5px] font-semibold">In {workspace.name}, as you ({user.email}), it can:</p>
+        <ul className="mt-1 list-disc space-y-1 pl-5 text-[13.5px]">
+          <li>read every company, contact, deal, project, licence and invoice, and the email kept in the CRM</li>
+          <li>add and change records</li>
+          <li>delete records. History keeps a copy of each one</li>
+          {assistantMaySend ? <li>send email and quotes to customers from your mailbox</li> : null}
+        </ul>
+        {assistantMaySend ? null : (
+          <p className="mt-2 text-[13.5px]">It cannot send email or quotes. An admin has not allowed that.</p>
+        )}
+        <p className="mt-2 text-[13px] text-ink-3">
+          An assistant may check with you first, but the CRM cannot make it. Disconnect it at any time in Settings, AI
+          access.
+        </p>
+      </div>
+      <ConsentForm params={params} />
     </div>
   );
 }

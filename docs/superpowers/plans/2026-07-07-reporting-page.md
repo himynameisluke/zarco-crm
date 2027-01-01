@@ -56,7 +56,7 @@
 
 Run:
 ```bash
-cd "/Users/lukeburywood/Documents/code/zarco-crm" && pnpm add -D vitest vite-tsconfig-paths
+pnpm add -D vitest vite-tsconfig-paths
 ```
 Expected: both added under `devDependencies`.
 
@@ -1397,8 +1397,8 @@ git push origin main
 
 - [ ] **Step 3: Browser-verify on prod**
 
-Open `https://zarco-crm.vercel.app/reports`. Confirm:
-- All four cards render with real numbers (the Zarco workspace has ~22 open deals + contracts).
+Open `/reports` on the live site. Confirm:
+- All four cards render with real numbers.
 - The forecast "Weighted pipeline" tile matches the dashboard's weighted-forecast figure (shared `STAGE_WEIGHTS`).
 - The `3m / 6m / 12m` toggle changes the Win/loss counts and the URL (`?period=`).
 - The "Reports" sidebar item is present after "Renewals" and highlights when active.

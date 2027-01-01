@@ -83,7 +83,7 @@ export async function setTaskDone(
 ): Promise<{ error?: string }> {
   const me = await who();
   if (!isUuid(id)) return { error: GONE };
-  const found = await writes.setTaskDone(me, id, done === true, OPEN.find((s) => s === reopenAs));
+  const found = await writes.setTaskDone(me, id, done === true, { reopenAs: OPEN.find((s) => s === reopenAs) });
   refresh();
   return found ? {} : { error: GONE };
 }

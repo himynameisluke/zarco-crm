@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { db } from "@/lib/db";
 import { workspaces } from "@/lib/db/schema";
+import { formVersion } from "@/lib/forms";
 
 // workspaces.settings. Every field has a default, so a workspace that has never
 // opened its settings works, and a field added here needs no migration.
@@ -45,16 +46,27 @@ export const getWorkspaceSettings = cache(async (workspaceId: string): Promise<W
   return parseWorkspaceSettings(row?.settings);
 });
 
-export async function saveWorkspaceSettings(workspaceId: string, changes: Partial<WorkspaceSettings>) {
-  await db.transaction(async (tx) => {
+/**
+ * Changes some of the settings and leaves the rest. With `version`, the
+ * `updatedAt` the form was loaded with, it saves nothing and returns false if
+ * somebody else has changed them since.
+ */
+export async function saveWorkspaceSettings(
+  workspaceId: string,
+  changes: Partial<WorkspaceSettings>,
+  { name, version }: { name?: string; version?: string } = {},
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
     const [row] = await tx
-      .select({ settings: workspaces.settings })
+      .select({ settings: workspaces.settings, updatedAt: workspaces.updatedAt })
       .from(workspaces)
       .where(eq(workspaces.id, workspaceId))
       .for("update");
+    if (!row || (version && formVersion(row.updatedAt) !== version)) return false;
     await tx
       .update(workspaces)
-      .set({ settings: { ...parseWorkspaceSettings(row?.settings), ...changes }, updatedAt: new Date() })
+      .set({ name, settings: { ...parseWorkspaceSettings(row.settings), ...changes }, updatedAt: new Date() })
       .where(eq(workspaces.id, workspaceId));
+    return true;
   });
 }

@@ -6,8 +6,9 @@ import { db } from "@/lib/db";
 import { tasks } from "@/lib/db/schema";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
-import { entityInWorkspace } from "../scope";
+import { entityInWorkspace, memberReferenceError } from "../scope";
 import { OPEN_TASK_STATUSES, TASK_PRIORITIES, TASK_STATUSES } from "@/lib/projects/labels";
+import { setTaskDone } from "@/lib/tasks/writes";
 import { UPDATE_TASK_INPUT, planTaskUpdate } from "./task-update";
 
 const SUBJECT_TYPES = ["contact", "organization", "deal", "project"] as const;
@@ -29,6 +30,11 @@ export function registerTaskTools(server: McpServer) {
         priority: z.enum(TASK_PRIORITIES).default("normal"),
         subjectType: z.enum(SUBJECT_TYPES).optional(),
         subjectId: z.string().uuid().optional(),
+        assignedTo: z
+          .string()
+          .uuid()
+          .optional()
+          .describe("Who is to do it: an id from list_team_members. The connected person if left out."),
       },
       annotations: { destructiveHint: false, idempotentHint: false },
     },
@@ -52,6 +58,8 @@ export function registerTaskTools(server: McpServer) {
           message: `${input.subjectType} ${input.subjectId} does not exist in this workspace`,
         });
       }
+      const assigneeError = await memberReferenceError(workspaceId, input.assignedTo, "assignedTo");
+      if (assigneeError) return textResult(assigneeError);
 
       const [inserted] = await db
         .insert(tasks)
@@ -64,7 +72,7 @@ export function registerTaskTools(server: McpServer) {
           status: "todo",
           subjectType: input.subjectType ?? null,
           subjectId: input.subjectId ?? null,
-          assignedTo: userId,
+          assignedTo: input.assignedTo ?? userId,
           createdBy: userId,
         })
         .returning();
@@ -89,7 +97,7 @@ export function registerTaskTools(server: McpServer) {
     "complete_task",
     {
       description:
-        "Mark a task as done. Records completedAt timestamp. If the task is linked to an entity, logs a task_completed audit activity on that entity's timeline.",
+        "Mark a task as done. Records completedAt timestamp. If the task is linked to an entity, logs a task_completed audit activity on that entity's timeline. A task that is already done keeps the time it was first completed.",
       inputSchema: {
         id: z.string().uuid(),
       },
@@ -98,31 +106,13 @@ export function registerTaskTools(server: McpServer) {
     async ({ id }, { authInfo }) => {
       const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
 
-      const [updated] = await db
-        .update(tasks)
-        .set({
-          status: "done",
-          completedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(and(eq(tasks.id, id), eq(tasks.workspaceId, workspaceId)))
-        .returning();
-
-      if (!updated) {
+      if (!(await setTaskDone({ workspaceId, userId }, id, true, { source: "mcp" }))) {
         return textResult({ error: "not_found", id });
       }
-
-      if (updated.subjectType && updated.subjectId) {
-        await auditMcpWrite({
-          workspaceId,
-          type: "task_completed",
-          subjectType: updated.subjectType,
-          subjectId: updated.subjectId,
-          subject: `Completed: ${updated.title}`,
-          userId,
-        });
-      }
-
+      const [updated] = await db
+        .select()
+        .from(tasks)
+        .where(and(eq(tasks.id, id), eq(tasks.workspaceId, workspaceId)));
       return textResult({ updated });
     },
   );
@@ -160,6 +150,13 @@ export function registerTaskTools(server: McpServer) {
         return textResult({ unchanged: { id, status: before.status } });
       }
 
+      // Ticking and unticking go through the website's code, so the timeline reads the same.
+      if (plan.transition) {
+        const done = plan.transition === "completed";
+        if (!(await setTaskDone({ workspaceId, userId }, id, done, { source: "mcp" }))) {
+          return textResult({ error: "not_found", id });
+        }
+      }
       const [updated] = await db
         .update(tasks)
         .set(plan.values)
@@ -167,20 +164,13 @@ export function registerTaskTools(server: McpServer) {
         .returning();
       if (!updated) return textResult({ error: "not_found", id });
 
-      if (before.subjectType && before.subjectId) {
-        // A close reuses complete_task's activity type so the two paths read
-        // identically on the timeline; everything else is a plain note.
+      if (before.subjectType && before.subjectId && plan.transition !== "completed") {
         await auditMcpWrite({
           workspaceId,
-          type: plan.transition === "completed" ? "task_completed" : "note",
+          type: "note",
           subjectType: before.subjectType,
           subjectId: before.subjectId,
-          subject:
-            plan.transition === "completed"
-              ? `Completed: ${updated.title}`
-              : plan.transition === "reopened"
-                ? `Reopened: ${updated.title}`
-                : `Updated task: ${updated.title}`,
+          subject: plan.transition === "reopened" ? `Reopened: ${updated.title}` : `Updated task: ${updated.title}`,
           body: `Changed: ${plan.changedFields.join(", ")}`,
           userId,
         });

@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 
 import { businessDateString, parseBusinessDateTime } from "@/lib/dates/business";
@@ -352,6 +352,7 @@ export async function listOverdueProjectWork(workspaceId: string, now: Date = ne
           eq(tasks.workspaceId, workspaceId),
           eq(tasks.subjectType, "project"),
           inArray(tasks.status, [...OPEN_TASK_STATUSES]),
+          ne(projects.status, "completed"),
           lt(tasks.dueAt, parseBusinessDateTime(`${today}T00:00`) as Date),
         ),
       )
@@ -370,6 +371,7 @@ export async function listOverdueProjectWork(workspaceId: string, now: Date = ne
         and(
           eq(projectMilestones.workspaceId, workspaceId),
           isNull(projectMilestones.completedAt),
+          ne(projects.status, "completed"),
           lt(projectMilestones.dueDate, today),
         ),
       )

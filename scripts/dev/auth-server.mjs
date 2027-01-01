@@ -6,8 +6,13 @@
 //
 //   DATABASE_URL=postgresql://... node scripts/dev/auth-server.mjs [port]
 //
+// Like the real project it has open sign-up switched off. Accounts are made
+// through /admin/users with SUPABASE_SERVICE_ROLE_KEY, which is how the CRM
+// turns an invite into an account. No email is sent: "forgot your password"
+// links are printed here, and GET /dev/last-link?email=... returns the latest.
+//
 // It refuses to start against anything but a database on this machine.
-import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import postgres from "postgres";
 
@@ -21,12 +26,18 @@ if (!["localhost", "127.0.0.1", "::1"].includes(host)) {
 const port = Number(process.argv[2] ?? process.env.AUTH_PORT ?? 54321);
 const secret = process.env.DEV_JWT_SECRET ?? "local-development-only";
 const sql = postgres(url, { max: 4, onnotice: () => {} });
-const refreshTokens = new Map(); // token -> user id; lost on restart by design
+const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+// All of this is lost on restart by design.
+const refreshTokens = new Map(); // token -> { userId, sessionId }
+const signedOut = new Set(); // ids of sessions that were ended
+const recoveries = new Map(); // code in a reset link -> { userId, challenge }
+const lastLinks = new Map(); // email -> its latest reset link
 
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const sign = (body) => createHmac("sha256", secret).update(body).digest("base64url");
 
-function mintJwt(user) {
+function mintJwt(user, sessionId) {
   const now = Math.floor(Date.now() / 1000);
   const body = `${b64({ alg: "HS256", typ: "JWT" })}.${b64({
     sub: user.id,
@@ -35,7 +46,7 @@ function mintJwt(user) {
     aud: "authenticated",
     iat: now,
     exp: now + 3600,
-    session_id: randomUUID(),
+    session_id: sessionId,
   })}`;
   return `${body}.${sign(body)}`;
 }
@@ -73,17 +84,26 @@ const publicUser = (user) => ({
   identities: [],
 });
 
-function session(user) {
+function session(user, sessionId = randomUUID()) {
   const refresh = randomBytes(24).toString("base64url");
-  refreshTokens.set(refresh, user.id);
+  refreshTokens.set(refresh, { userId: user.id, sessionId });
   return {
-    access_token: mintJwt(user),
+    access_token: mintJwt(user, sessionId),
     token_type: "bearer",
     expires_in: 3600,
     expires_at: Math.floor(Date.now() / 1000) + 3600,
     refresh_token: refresh,
     user: publicUser(user),
   };
+}
+
+/** Ends the sessions of a user that match, as signing out does. */
+function endSessions(userId, matches) {
+  for (const [token, held] of refreshTokens) {
+    if (held.userId !== userId || !matches(held.sessionId)) continue;
+    refreshTokens.delete(token);
+    signedOut.add(held.sessionId);
+  }
 }
 
 const byId = (id) => sql`select * from auth.users where id = ${id}`.then((r) => r[0]);
@@ -96,15 +116,40 @@ async function handle(req, body) {
 
   if (path === "/health") return [200, { ok: true }];
 
-  if (path === "/signup" && req.method === "POST") {
+  if (path === "/signup") {
+    return [422, { code: "signup_disabled", msg: "Signups not allowed for this instance" }];
+  }
+
+  if (path === "/dev/last-link") {
+    return [200, { link: lastLinks.get(String(searchParams.get("email")).toLowerCase()) ?? null }];
+  }
+
+  if (path === "/admin/users" && req.method === "POST") {
+    if (!serviceKey || req.headers.authorization !== `Bearer ${serviceKey}`) {
+      return [403, { code: "not_admin", msg: "User not allowed" }];
+    }
     if (await byEmail(body.email)) {
-      return [422, { code: "user_already_exists", msg: "User already registered" }];
+      return [422, { code: "email_exists", msg: "A user with this email address has already been registered" }];
     }
     const [user] = await sql`
       insert into auth.users (id, email, encrypted_password)
       values (${randomUUID()}, ${String(body.email).toLowerCase()}, ${hashPassword(body.password)})
       returning *`;
-    return [200, session(user)];
+    return [200, publicUser(user)];
+  }
+
+  // The same answer whether or not the account exists, as Supabase gives.
+  if (path === "/recover" && req.method === "POST") {
+    const user = await byEmail(body.email);
+    if (user) {
+      const code = randomUUID();
+      recoveries.set(code, { userId: user.id, challenge: body.code_challenge });
+      const link = new URL(searchParams.get("redirect_to"));
+      link.searchParams.set("code", code);
+      lastLinks.set(user.email, link.toString());
+      console.log(`Password reset for ${user.email}: ${link}`);
+    }
+    return [200, {}];
   }
 
   if (path === "/token" && req.method === "POST") {
@@ -117,16 +162,28 @@ async function handle(req, body) {
       return [200, session(user)];
     }
     if (grant === "refresh_token") {
-      const id = refreshTokens.get(body.refresh_token);
-      const user = id && (await byId(id));
+      const held = refreshTokens.get(body.refresh_token);
+      const user = held && (await byId(held.userId));
       if (!user) return [400, { code: "refresh_token_not_found", msg: "Invalid Refresh Token" }];
-      return [200, session(user)];
+      return [200, session(user, held.sessionId)];
+    }
+    if (grant === "pkce") {
+      const held = recoveries.get(body.auth_code);
+      recoveries.delete(body.auth_code);
+      const challenge = createHash("sha256").update(body.code_verifier ?? "").digest("base64url");
+      if (!held || held.challenge !== challenge) {
+        return [400, { code: "bad_code_verifier", msg: "code challenge does not match" }];
+      }
+      return [200, session(await byId(held.userId))];
     }
     return [400, { msg: `Unsupported grant ${grant}` }];
   }
 
   const claims = readJwt(req.headers.authorization);
   if (!claims) return [401, { code: "no_authorization", msg: "Invalid or expired token" }];
+  if (signedOut.has(claims.session_id)) {
+    return [403, { code: "session_not_found", msg: "Session from session_id claim does not exist" }];
+  }
   const user = await byId(claims.sub);
   if (!user) return [403, { code: "user_not_found", msg: "User not found" }];
 
@@ -137,7 +194,12 @@ async function handle(req, body) {
     }
     return [200, publicUser(await byId(user.id))];
   }
-  if (path === "/logout") return [204, null];
+  if (path === "/logout") {
+    const scope = searchParams.get("scope") ?? "global";
+    const mine = claims.session_id;
+    endSessions(user.id, (id) => scope === "global" || (scope === "others" ? id !== mine : id === mine));
+    return [204, null];
+  }
   return [404, { msg: `No such endpoint: ${req.method} ${path}` }];
 }
 

@@ -1,86 +1,47 @@
 "use client";
 
-import { useActionState, useRef, useEffect } from "react";
-import { Loader2, Check } from "lucide-react";
+import { toast } from "sonner";
 
-import { updatePassword, type UpdatePasswordState } from "./actions";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { changePassword } from "@/app/(auth)/actions";
+import { Field, FormError, SubmitButton } from "@/components/kit/form";
+import { PASSWORD_MIN } from "@/lib/password";
+import { useActionForm } from "@/lib/use-action-form";
 
-const initialState: UpdatePasswordState = null;
-
-export function ChangePasswordForm() {
-  const formRef = useRef<HTMLFormElement>(null);
-  const [state, formAction, pending] = useActionState(
-    updatePassword,
-    initialState,
-  );
-
-  const isSuccess = state && "success" in state && state.success;
-  const errorMessage = state && "error" in state ? state.error : null;
-
-  // Reset the form on success so the temp password isn't lingering.
-  useEffect(() => {
-    if (isSuccess) formRef.current?.reset();
-  }, [isSuccess]);
+export function ChangePasswordForm({ email }: { email: string }) {
+  const form = useActionForm(changePassword, {
+    onSuccess: (element) => {
+      element.reset();
+      toast.success("Password changed. Your other devices are signed out.");
+    },
+  });
+  const errors = form.state?.fieldErrors;
 
   return (
-    <form ref={formRef} action={formAction} className="grid gap-4 max-w-md">
-      <div className="grid gap-2">
-        <Label htmlFor="currentPassword">Current password</Label>
-        <Input
-          id="currentPassword"
-          name="currentPassword"
+    <form onSubmit={form.onSubmit} className="grid max-w-sm gap-4">
+      {/* So that a password manager saves the new password against the right account. */}
+      <input type="hidden" name="username" value={email} autoComplete="username" />
+      <Field label="Current password" htmlFor="current" error={errors?.current}>
+        <input id="current" name="current" type="password" className="input" autoComplete="current-password" required />
+      </Field>
+      <Field
+        label="New password"
+        htmlFor="password"
+        error={errors?.password}
+        hint={`At least ${PASSWORD_MIN} characters. Three or four words work well.`}
+      >
+        <input
+          id="password"
+          name="password"
           type="password"
-          autoComplete="current-password"
-          required
-          disabled={pending}
-        />
-      </div>
-      <div className="grid gap-2">
-        <Label htmlFor="newPassword">New password</Label>
-        <Input
-          id="newPassword"
-          name="newPassword"
-          type="password"
+          className="input"
           autoComplete="new-password"
-          minLength={8}
+          minLength={PASSWORD_MIN}
           required
-          disabled={pending}
         />
-      </div>
-      <div className="grid gap-2">
-        <Label htmlFor="confirmPassword">Confirm new password</Label>
-        <Input
-          id="confirmPassword"
-          name="confirmPassword"
-          type="password"
-          autoComplete="new-password"
-          minLength={8}
-          required
-          disabled={pending}
-        />
-      </div>
-
-      {errorMessage ? (
-        <p className="text-sm text-destructive">{errorMessage}</p>
-      ) : null}
-      {isSuccess ? (
-        <p
-          className="text-sm flex items-center gap-1.5"
-          style={{ color: "oklch(0.85 0.18 145)" }}
-        >
-          <Check size={14} />
-          Password updated.
-        </p>
-      ) : null}
-
+      </Field>
+      {errors ? null : <FormError>{form.state?.error}</FormError>}
       <div>
-        <Button type="submit" disabled={pending}>
-          {pending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-          Update password
-        </Button>
+        <SubmitButton pending={form.pending}>Change password</SubmitButton>
       </div>
     </form>
   );

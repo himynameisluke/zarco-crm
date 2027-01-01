@@ -2,7 +2,7 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db";
-import { workspaceMembers } from "@/lib/db/schema";
+import { oauthClients, workspaceMembers } from "@/lib/db/schema";
 import { getPrimaryWorkspaceIdForUser } from "@/lib/workspace/current";
 
 /**
@@ -84,6 +84,15 @@ export async function requireMcpWorkspace(
     throw new Error("User has no workspace; cannot perform this action");
   }
   return { ...ctx, workspaceId };
+}
+
+/** What the assistant calls itself, for the history page. */
+export async function mcpClientName(clientId: string): Promise<string | null> {
+  const [client] = await db
+    .select({ name: oauthClients.clientName })
+    .from(oauthClients)
+    .where(eq(oauthClients.id, clientId));
+  return client?.name ?? null;
 }
 
 /**
