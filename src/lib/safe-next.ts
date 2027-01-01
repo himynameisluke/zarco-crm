@@ -11,7 +11,9 @@ export function safeNextPath(value: unknown): string {
     const base = "https://crm.invalid";
     const url = new URL(value, base);
     if (url.origin !== base) return "/";
-    return url.pathname + url.search + url.hash;
+    const path = url.pathname + url.search + url.hash;
+    // Working out "." and ".." can leave two slashes at the front.
+    return path.startsWith("//") ? "/" : path;
   } catch {
     return "/";
   }
