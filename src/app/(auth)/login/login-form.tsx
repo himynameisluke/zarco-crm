@@ -1,11 +1,12 @@
 "use client";
 
 import { useActionState } from "react";
+import Link from "next/link";
 
 import { signIn, type AuthFormState } from "@/app/(auth)/actions";
 import { Field, FormError, SubmitButton } from "@/components/kit/form";
 
-export function LoginForm({ next }: { next: string }) {
+export function LoginForm({ next, email }: { next: string; email?: string }) {
   const [state, action] = useActionState<AuthFormState, FormData>(signIn, null);
 
   return (
@@ -18,9 +19,9 @@ export function LoginForm({ next }: { next: string }) {
           type="email"
           className="input"
           autoComplete="email"
-          defaultValue={state?.email}
+          defaultValue={state?.email ?? email}
           required
-          autoFocus
+          autoFocus={!email}
         />
       </Field>
       <Field label="Password" htmlFor="password">
@@ -31,10 +32,16 @@ export function LoginForm({ next }: { next: string }) {
           className="input"
           autoComplete="current-password"
           required
+          autoFocus={Boolean(email)}
         />
       </Field>
       <FormError>{state?.error}</FormError>
       <SubmitButton pendingLabel="Signing in…">Sign in</SubmitButton>
+      <p className="text-center text-[13px] text-ink-3">
+        <Link href="/forgot" className="link">
+          Forgot your password?
+        </Link>
+      </p>
       <p className="text-center text-[13px] text-ink-3">
         No account? Ask whoever runs this workspace to send you an invite.
       </p>

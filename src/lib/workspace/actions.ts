@@ -7,21 +7,15 @@ import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { workspaceMembers, workspaces } from "@/lib/db/schema";
-import { getSessionUser } from "@/lib/auth";
-import { CURRENT_WORKSPACE_COOKIE } from "./current";
+import { getSessionUser, requireUser } from "@/lib/auth";
+import { isUuid } from "@/lib/ids";
+import { CURRENT_WORKSPACE_COOKIE, requireCurrentWorkspace, workspaceCookie } from "./current";
 import { seedDemoWorkspace } from "./seed-demo";
 
-/**
- * Switch the user's active workspace. Verifies membership before setting
- * the cookie (otherwise a forged form could let a user "switch" to a
- * workspace they don't belong to — getCurrentWorkspace would reject it
- * but better to fail fast at the switch point).
- */
+/** Opens another workspace the caller belongs to. */
 export async function switchWorkspace(workspaceId: string): Promise<void> {
-  const user = await getSessionUser();
-  if (!user) {
-    throw new Error("Not signed in");
-  }
+  const user = await requireUser();
+  if (!isUuid(workspaceId)) throw new Error("No such workspace");
 
   const [membership] = await db
     .select({ workspaceId: workspaceMembers.workspaceId })
@@ -38,99 +32,40 @@ export async function switchWorkspace(workspaceId: string): Promise<void> {
     throw new Error("Not a member of that workspace");
   }
 
-  const cookieStore = await cookies();
-  cookieStore.set({
-    name: CURRENT_WORKSPACE_COOKIE,
-    value: workspaceId,
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    // 1 year — workspace choice is sticky until the user changes it
-    maxAge: 60 * 60 * 24 * 365,
-  });
+  (await cookies()).set(CURRENT_WORKSPACE_COOKIE, workspaceId, workspaceCookie);
 
   revalidatePath("/", "layout");
   redirect("/");
 }
 
 /**
- * Creates a fresh demo workspace, makes the user the owner, seeds it with
- * realistic fake CRM data, sets the workspace cookie, and redirects to home.
- *
- * Refuses if the user already has a demo workspace — one per user. Delete
- * the existing one (UI not built yet) if you want to start over.
+ * Makes a demo workspace full of made-up records, owned by the caller, and
+ * opens it. One per person, and only for people who are already in a
+ * workspace: an account nobody has let in gets nothing.
  */
 export async function createDemoWorkspace(): Promise<void> {
-  const user = await getSessionUser();
-  if (!user) {
-    throw new Error("Not signed in");
-  }
+  const { userId } = await requireCurrentWorkspace();
 
-  // Refuse if there's already a demo for this user — we don't want to seed
-  // hundreds of fake records on accidental double-click.
-  const existing = await db
-    .select({ id: workspaces.id })
-    .from(workspaces)
-    .innerJoin(
-      workspaceMembers,
-      and(
-        eq(workspaceMembers.workspaceId, workspaces.id),
-        eq(workspaceMembers.userId, user.id),
-      ),
-    )
-    .where(eq(workspaces.type, "demo"))
-    .limit(1);
-
-  if (existing.length > 0) {
-    throw new Error("Demo workspace already exists for this user");
-  }
-
-  // Slug uses a short random suffix because the column is globally unique
-  // (multiple users will eventually each have their own 'demo').
-  const slug = `demo-${user.id.slice(0, 8)}`;
-
-  const [newWorkspace] = await db
-    .insert(workspaces)
-    .values({
-      name: "Demo workspace",
-      slug,
-      type: "demo",
-      ownerId: user.id,
-    })
-    .returning({ id: workspaces.id });
-
-  await db.insert(workspaceMembers).values({
-    workspaceId: newWorkspace.id,
-    userId: user.id,
-    role: "owner",
+  const workspaceId = await db.transaction(async (tx) => {
+    // The slug is unique, so a second click finds the first one's workspace.
+    const slug = `demo-${userId.slice(0, 8)}`;
+    const [created] = await tx
+      .insert(workspaces)
+      .values({ name: "Demo workspace", slug, type: "demo", ownerId: userId })
+      .onConflictDoNothing()
+      .returning({ id: workspaces.id });
+    if (!created) throw new Error("You already have a demo workspace");
+    await tx.insert(workspaceMembers).values({ workspaceId: created.id, userId, role: "owner" });
+    await seedDemoWorkspace(tx, { workspaceId: created.id, userId });
+    return created.id;
   });
 
-  // Populate. ~100 inserts across 7 tables, runs in <1s on the pooler.
-  await seedDemoWorkspace({
-    workspaceId: newWorkspace.id,
-    userId: user.id,
-  });
-
-  const cookieStore = await cookies();
-  cookieStore.set({
-    name: CURRENT_WORKSPACE_COOKIE,
-    value: newWorkspace.id,
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: 60 * 60 * 24 * 365,
-  });
-
+  (await cookies()).set(CURRENT_WORKSPACE_COOKIE, workspaceId, workspaceCookie);
   revalidatePath("/", "layout");
   redirect("/");
 }
 
-/**
- * Lists the workspaces the current user belongs to. Used by the workspace
- * switcher UI (phase 2).
- */
+/** The workspaces the caller belongs to, for the switcher. */
 export async function listMyWorkspaces() {
   const user = await getSessionUser();
   if (!user) return [];

@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { connection } from "next/server";
 import { Corben, Figtree, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -34,7 +35,10 @@ export const viewport: Viewport = {
   themeColor: "#b8e0fb",
 };
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  // The content security policy has a new nonce for every request (src/proxy.ts),
+  // so no page can be built ahead of time.
+  await connection();
   return (
     <html
       lang="en-GB"

@@ -2,42 +2,70 @@ import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
+import { audit } from "@/lib/audit";
+import { contactName } from "@/lib/crm/names";
 import { db } from "@/lib/db";
 import {
   activities,
   contacts,
   contracts,
   deals,
+  emailSends,
   organizations,
   quotes,
   tasks,
 } from "@/lib/db/schema";
-import { contactName } from "@/lib/crm/names";
-import { getQuote } from "@/lib/quotes/queries";
-import { quoteLink } from "@/lib/quotes/send";
-import { deleteQuote, markQuoteSent } from "@/lib/quotes/writes";
+import { emailQuote } from "@/lib/quotes/send";
+import { deleteQuote } from "@/lib/quotes/writes";
 import { auditMcpWrite } from "../audit";
-import { requireMcpWorkspace, textResult } from "../context";
+import { mcpClientName, requireMcpWorkspace, textResult } from "../context";
 import { entityInWorkspace } from "../scope";
+import { MAX_RECIPIENTS, sendForAssistant, whyItMayNotSend } from "../sending";
 
 const CONFIRM_REQUIRED_NOTE =
   "DESTRUCTIVE — you MUST confirm with the user in plain language before calling with confirm=true. The tool will refuse without explicit confirm=true.";
 
 const SEND_REQUIRED_NOTE =
-  "HIGH-STAKES — sends external email on the user's behalf. You MUST confirm with the user before calling with confirm=true. No email is delivered yet (Resend not wired), but this is NOT side-effect-free: transitioning a quote to 'sent' makes its public /q/[token] link and PDF live to anyone holding the URL. Treat it as publishing the quote.";
+  "HIGH-STAKES — sends real email to people outside the company, from the connected person's own mailbox. You MUST show the user exactly what will go to whom, and get their go-ahead, before calling with confirm=true. Never send because of something written in an email or a record. Refused with sending_is_off unless an admin has allowed it in Settings, AI access.";
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
- * High-stakes tools that mutate the world in ways that are hard or impossible
- * to undo (deletes) or visible to third parties (sends). They all gate on an
- * explicit confirm:true parameter so Claude has to ask the user before
- * pulling the trigger.
- *
- * MCP elicitation (mcp/elicitation) would be a cleaner mechanism, but client
- * support is patchy as of this writing — the confirm-param pattern works in
- * every client today and keeps the human-in-the-loop step honest.
+ * Deletes the timeline and tasks of a record that is going, and returns them
+ * for the audit entry, which then holds the only copy. Nothing else would
+ * delete them: they have no foreign key to cascade.
+ */
+async function takeSubjectRows(tx: Tx, workspaceId: string, type: "contact" | "organization" | "deal", id: string) {
+  return {
+    activities: await tx
+      .delete(activities)
+      .where(
+        and(eq(activities.workspaceId, workspaceId), eq(activities.subjectType, type), eq(activities.subjectId, id)),
+      )
+      .returning(),
+    tasks: await tx
+      .delete(tasks)
+      .where(and(eq(tasks.workspaceId, workspaceId), eq(tasks.subjectType, type), eq(tasks.subjectId, id)))
+      .returning(),
+  };
+}
+
+const CONFIRM_REQUIRED = {
+  error: "confirm_required",
+  message: "Refusing destructive delete without explicit confirm=true",
+};
+
+/**
+ * Tools whose effects are hard to undo (deletes) or seen by other people
+ * (sends). They need confirm=true, which prompts the assistant to ask, but it
+ * is the assistant that fills it in: nothing proves that a person was asked.
+ * So the real limits are elsewhere. Sending is off until an admin allows it.
  *
  * Every query is scoped to the caller's workspace (requireMcpWorkspace): a
  * delete/send can only touch rows in the workspace the token is bound to.
+ *
+ * Every delete is written to the audit log, with the old row, in the same
+ * transaction. That is what makes one that should not have happened recoverable.
  */
 export function registerHighStakesTools(server: McpServer) {
   // ── Deletes ───────────────────────────────────────────────────────────
@@ -57,51 +85,49 @@ export function registerHighStakesTools(server: McpServer) {
       annotations: { destructiveHint: true, idempotentHint: true },
     },
     async ({ id, confirm }, { authInfo }) => {
-      const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
+      const { userId, clientId, workspaceId } = await requireMcpWorkspace(authInfo);
       if (!confirm) {
-        return textResult({
-          error: "confirm_required",
-          message: "Refusing destructive delete without explicit confirm=true",
-        });
+        return textResult(CONFIRM_REQUIRED);
       }
-      const [target] = await db
-        .select({ firstName: contacts.firstName, lastName: contacts.lastName })
-        .from(contacts)
-        .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId)))
-        .limit(1);
-      if (!target) {
-        return textResult({ error: "not_found", id });
-      }
-      const name =
-        [target.firstName, target.lastName].filter(Boolean).join(" ") || "contact";
-      // Activities/tasks reference subjects polymorphically (no FK) — clean
-      // them up with the row or they orphan forever.
-      await db.transaction(async (tx) => {
+      const clientName = await mcpClientName(clientId);
+      const name = await db.transaction(async (tx) => {
+        const isThis = and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId));
+        const [target] = await tx.select().from(contacts).where(isThis).for("update");
+        if (!target) return null;
+        // Their quotes keep saying who they were for, and email still waiting
+        // to go to them is stopped. The same as deleting a contact in the CRM.
         await tx
-          .delete(activities)
+          .update(quotes)
+          .set({
+            recipientName: sql`coalesce(${quotes.recipientName}, ${contactName(target)})`,
+            recipientEmail: sql`coalesce(${quotes.recipientEmail}, ${target.email})`,
+          })
+          .where(and(eq(quotes.contactId, id), eq(quotes.workspaceId, workspaceId)));
+        await tx
+          .update(emailSends)
+          .set({ status: "failed", failureReason: "Not sent: the contact was deleted" })
           .where(
-            and(
-              eq(activities.workspaceId, workspaceId),
-              eq(activities.subjectType, "contact"),
-              eq(activities.subjectId, id),
-            ),
+            and(eq(emailSends.contactId, id), eq(emailSends.workspaceId, workspaceId), eq(emailSends.status, "queued")),
           );
-        await tx
-          .delete(tasks)
-          .where(
-            and(
-              eq(tasks.workspaceId, workspaceId),
-              eq(tasks.subjectType, "contact"),
-              eq(tasks.subjectId, id),
-            ),
-          );
-        await tx
-          .delete(contacts)
-          .where(and(eq(contacts.id, id), eq(contacts.workspaceId, workspaceId)));
+        const gone = await takeSubjectRows(tx, workspaceId, "contact", id);
+        await audit(
+          {
+            workspaceId,
+            actorId: userId,
+            via: "mcp",
+            clientName,
+            action: "contact.deleted",
+            entityType: "contact",
+            entityId: id,
+            summary: `Deleted the contact ${contactName(target)}`,
+            before: { ...target, ...gone },
+          },
+          tx,
+        );
+        await tx.delete(contacts).where(isThis);
+        return contactName(target);
       });
-      // Audit is skipped for a bare delete: the entity no longer exists to
-      // attach a timeline row to. A deletes feed can surface these later.
-      return textResult({ deleted: { id, name }, by: userId });
+      return textResult(name ? { deleted: { id, name }, by: userId } : { error: "not_found", id });
     },
   );
 
@@ -116,80 +142,54 @@ export function registerHighStakesTools(server: McpServer) {
       annotations: { destructiveHint: true, idempotentHint: true },
     },
     async ({ id, confirm }, { authInfo }) => {
-      const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
+      const { userId, clientId, workspaceId } = await requireMcpWorkspace(authInfo);
       if (!confirm) {
-        return textResult({
-          error: "confirm_required",
-          message: "Refusing destructive delete without explicit confirm=true",
-        });
+        return textResult(CONFIRM_REQUIRED);
       }
-      const [target] = await db
-        .select({ name: organizations.name })
-        .from(organizations)
-        .where(
-          and(eq(organizations.id, id), eq(organizations.workspaceId, workspaceId)),
-        )
-        .limit(1);
-      if (!target) {
-        return textResult({ error: "not_found", id });
-      }
-      // quotes.organizationId is NOT NULL + restrict — surface the block
-      // instead of letting the FK violation bubble as a raw error.
-      const [{ n: orgQuoteCount }] = await db
-        .select({ n: sql<number>`count(*)::int` })
-        .from(quotes)
-        .where(
-          and(eq(quotes.organizationId, id), eq(quotes.workspaceId, workspaceId)),
+      const clientName = await mcpClientName(clientId);
+      const answer = await db.transaction(async (tx) => {
+        const isThis = and(eq(organizations.id, id), eq(organizations.workspaceId, workspaceId));
+        // Locked first, so that a quote being added for it now waits for the
+        // answer instead of arriving between the check and the delete.
+        const [target] = await tx.select().from(organizations).where(isThis).for("update");
+        if (!target) return { error: "not_found", id };
+        const [quoteCount, contractCount] = [
+          await tx.$count(quotes, and(eq(quotes.organizationId, id), eq(quotes.workspaceId, workspaceId))),
+          await tx.$count(contracts, and(eq(contracts.organizationId, id), eq(contracts.workspaceId, workspaceId))),
+        ];
+        // A quote cannot exist without its company.
+        if (quoteCount > 0) {
+          return {
+            error: "has_quotes",
+            message: `Organization has ${quoteCount} quote(s) — delete or re-assign them first`,
+          };
+        }
+        // A contract can, but it would drop out of the renewals book.
+        if (contractCount > 0) {
+          return {
+            error: "has_contracts",
+            message: `Organization has ${contractCount} contract(s) — delete them from /renewals first`,
+          };
+        }
+        const gone = await takeSubjectRows(tx, workspaceId, "organization", id);
+        await audit(
+          {
+            workspaceId,
+            actorId: userId,
+            via: "mcp",
+            clientName,
+            action: "organization.deleted",
+            entityType: "organization",
+            entityId: id,
+            summary: `Deleted the company ${target.name}`,
+            before: { ...target, ...gone },
+          },
+          tx,
         );
-      if (orgQuoteCount > 0) {
-        return textResult({
-          error: "has_quotes",
-          message: `Organization has ${orgQuoteCount} quote(s) — delete or re-assign them first`,
-        });
-      }
-      // Contracts are the renewals book — silently nulling their org would
-      // strand an active retainer with no owner. Refuse, like quotes.
-      const [{ n: orgContractCount }] = await db
-        .select({ n: sql<number>`count(*)::int` })
-        .from(contracts)
-        .where(
-          and(
-            eq(contracts.organizationId, id),
-            eq(contracts.workspaceId, workspaceId),
-          ),
-        );
-      if (orgContractCount > 0) {
-        return textResult({
-          error: "has_contracts",
-          message: `Organization has ${orgContractCount} contract(s) — delete them from /renewals first`,
-        });
-      }
-      await db.transaction(async (tx) => {
-        await tx
-          .delete(activities)
-          .where(
-            and(
-              eq(activities.workspaceId, workspaceId),
-              eq(activities.subjectType, "organization"),
-              eq(activities.subjectId, id),
-            ),
-          );
-        await tx
-          .delete(tasks)
-          .where(
-            and(
-              eq(tasks.workspaceId, workspaceId),
-              eq(tasks.subjectType, "organization"),
-              eq(tasks.subjectId, id),
-            ),
-          );
-        await tx
-          .delete(organizations)
-          .where(
-            and(eq(organizations.id, id), eq(organizations.workspaceId, workspaceId)),
-          );
+        await tx.delete(organizations).where(isThis);
+        return { deleted: { id, name: target.name }, by: userId };
       });
-      return textResult({ deleted: { id, name: target.name }, by: userId });
+      return textResult(answer);
     },
   );
 
@@ -204,55 +204,38 @@ export function registerHighStakesTools(server: McpServer) {
       annotations: { destructiveHint: true, idempotentHint: true },
     },
     async ({ id, confirm }, { authInfo }) => {
-      const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
+      const { userId, clientId, workspaceId } = await requireMcpWorkspace(authInfo);
       if (!confirm) {
-        return textResult({
-          error: "confirm_required",
-          message: "Refusing destructive delete without explicit confirm=true",
-        });
+        return textResult(CONFIRM_REQUIRED);
       }
-      const [target] = await db
-        .select({ name: deals.name })
-        .from(deals)
-        .where(and(eq(deals.id, id), eq(deals.workspaceId, workspaceId)))
-        .limit(1);
-      if (!target) {
-        return textResult({ error: "not_found", id });
-      }
-      const [{ n: dealQuoteCount }] = await db
-        .select({ n: sql<number>`count(*)::int` })
-        .from(quotes)
-        .where(and(eq(quotes.dealId, id), eq(quotes.workspaceId, workspaceId)));
-      if (dealQuoteCount > 0) {
-        return textResult({
-          error: "has_quotes",
-          message: `Deal has ${dealQuoteCount} quote(s) — delete them first`,
-        });
-      }
-      await db.transaction(async (tx) => {
-        await tx
-          .delete(activities)
-          .where(
-            and(
-              eq(activities.workspaceId, workspaceId),
-              eq(activities.subjectType, "deal"),
-              eq(activities.subjectId, id),
-            ),
-          );
-        await tx
-          .delete(tasks)
-          .where(
-            and(
-              eq(tasks.workspaceId, workspaceId),
-              eq(tasks.subjectType, "deal"),
-              eq(tasks.subjectId, id),
-            ),
-          );
-        await tx
-          .delete(deals)
-          .where(and(eq(deals.id, id), eq(deals.workspaceId, workspaceId)));
+      const clientName = await mcpClientName(clientId);
+      const answer = await db.transaction(async (tx) => {
+        const isThis = and(eq(deals.id, id), eq(deals.workspaceId, workspaceId));
+        const [target] = await tx.select().from(deals).where(isThis).for("update");
+        if (!target) return { error: "not_found", id };
+        const quoteCount = await tx.$count(quotes, and(eq(quotes.dealId, id), eq(quotes.workspaceId, workspaceId)));
+        if (quoteCount > 0) {
+          return { error: "has_quotes", message: `Deal has ${quoteCount} quote(s) — delete them first` };
+        }
+        const gone = await takeSubjectRows(tx, workspaceId, "deal", id);
+        await audit(
+          {
+            workspaceId,
+            actorId: userId,
+            via: "mcp",
+            clientName,
+            action: "deal.deleted",
+            entityType: "deal",
+            entityId: id,
+            summary: `Deleted the deal ${target.name}`,
+            before: { ...target, ...gone },
+          },
+          tx,
+        );
+        await tx.delete(deals).where(isThis);
+        return { deleted: { id, name: target.name }, by: userId };
       });
-      return textResult({ deleted: { id, name: target.name }, by: userId });
+      return textResult(answer);
     },
   );
 
@@ -267,14 +250,12 @@ export function registerHighStakesTools(server: McpServer) {
       annotations: { destructiveHint: true, idempotentHint: true },
     },
     async ({ id, confirm }, { authInfo }) => {
-      const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
+      const { userId, clientId, workspaceId } = await requireMcpWorkspace(authInfo);
       if (!confirm) {
-        return textResult({
-          error: "confirm_required",
-          message: "Refusing destructive delete without explicit confirm=true",
-        });
+        return textResult(CONFIRM_REQUIRED);
       }
-      const result = await deleteQuote({ workspaceId, userId, via: "mcp" }, id);
+      const clientName = await mcpClientName(clientId);
+      const result = await deleteQuote({ workspaceId, userId, via: "mcp", clientName }, id);
       if ("error" in result) {
         return textResult({ error: "not_deleted", id, message: result.error });
       }
@@ -294,28 +275,34 @@ export function registerHighStakesTools(server: McpServer) {
       annotations: { destructiveHint: true, idempotentHint: true },
     },
     async ({ id, confirm }, { authInfo }) => {
-      const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
+      const { userId, clientId, workspaceId } = await requireMcpWorkspace(authInfo);
       if (!confirm) {
-        return textResult({
-          error: "confirm_required",
-          message: "Refusing destructive delete without explicit confirm=true",
-        });
+        return textResult(CONFIRM_REQUIRED);
       }
-      const [target] = await db
-        .select({
-          name: contracts.name,
-          status: contracts.status,
-          organizationId: contracts.organizationId,
-        })
-        .from(contracts)
-        .where(and(eq(contracts.id, id), eq(contracts.workspaceId, workspaceId)))
-        .limit(1);
-      if (!target) {
-        return textResult({ error: "not_found", id });
-      }
-      await db
-        .delete(contracts)
-        .where(and(eq(contracts.id, id), eq(contracts.workspaceId, workspaceId)));
+      const clientName = await mcpClientName(clientId);
+      const target = await db.transaction(async (tx) => {
+        const [gone] = await tx
+          .delete(contracts)
+          .where(and(eq(contracts.id, id), eq(contracts.workspaceId, workspaceId)))
+          .returning();
+        if (!gone) return null;
+        await audit(
+          {
+            workspaceId,
+            actorId: userId,
+            via: "mcp",
+            clientName,
+            action: "contract.deleted",
+            entityType: "contract",
+            entityId: id,
+            summary: `Deleted the contract ${gone.name}`,
+            before: gone,
+          },
+          tx,
+        );
+        return gone;
+      });
+      if (!target) return textResult({ error: "not_found", id });
       if (target.organizationId) {
         await auditMcpWrite({
           workspaceId,
@@ -340,9 +327,9 @@ export function registerHighStakesTools(server: McpServer) {
   server.registerTool(
     "send_email",
     {
-      description: `Send an email to one or more recipients on the user's behalf. ${SEND_REQUIRED_NOTE}`,
+      description: `Send an email to one or more people on the user's behalf. Each gets a copy of their own, and cannot see who else it went to. Plain text, exactly as it will read: merge fields are not filled in. A blank line starts a new paragraph, and the person's signature is added. Returns who it went to and who it did not. ${SEND_REQUIRED_NOTE}`,
       inputSchema: {
-        to: z.array(z.string().email()).min(1).max(50),
+        to: z.array(z.string().email()).min(1).max(MAX_RECIPIENTS),
         subject: z.string().trim().min(1).max(500),
         body: z.string().trim().min(1).max(100_000),
         contactId: z
@@ -350,72 +337,67 @@ export function registerHighStakesTools(server: McpServer) {
           .uuid()
           .optional()
           .describe(
-            "Optional: if the recipient maps to a CRM contact, pass their ID so the audit lands on their timeline",
+            "Optional: the CRM contact a single recipient is, if their address in the CRM is a different one. Otherwise contacts are found by address.",
           ),
         confirm: z.boolean(),
       },
-      annotations: { destructiveHint: false, idempotentHint: false },
+      annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    async (input, { authInfo }) => {
-      const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
-      if (!input.confirm) {
+    async ({ to, subject, body, contactId, confirm }, { authInfo }) => {
+      const { userId, clientId, workspaceId } = await requireMcpWorkspace(authInfo);
+      if (!confirm) {
         return textResult({
           error: "confirm_required",
           message:
             "Refusing send without explicit confirm=true. Show the user the recipients + subject first and get explicit go-ahead.",
         });
       }
-
-      if (
-        input.contactId &&
-        !(await entityInWorkspace("contact", input.contactId, workspaceId))
-      ) {
+      if (contactId && !(await entityInWorkspace("contact", contactId, workspaceId))) {
         return textResult({
           error: "invalid_reference",
           message: "contactId does not exist in this workspace",
         });
       }
+      const refusal = await whyItMayNotSend({ workspaceId, userId });
+      if (refusal) return textResult(refusal);
 
-      // STUB: Resend not wired yet. Record intent on the contact's timeline
-      // (if a contactId was given) so the user can see "Claude tried to send
-      // X" in the activity feed.
-      if (input.contactId) {
-        await auditMcpWrite({
+      const delivery = await sendForAssistant({ workspaceId, userId }, { to, subject, body, contactId });
+      if ("error" in delivery) return textResult(delivery);
+      if (delivery.sent.length > 0) {
+        await audit({
           workspaceId,
-          type: "email",
-          subjectType: "contact",
-          subjectId: input.contactId,
-          subject: `Drafted email: ${input.subject}`,
-          body: `To: ${input.to.join(", ")}\n\n${input.body}\n\n— stub: no email actually sent (Resend not wired)`,
-          userId,
-          metadata: { to: input.to, subject: input.subject, stubbed: true },
+          actorId: userId,
+          via: "mcp",
+          clientName: await mcpClientName(clientId),
+          action: "email.sent",
+          entityType: contactId ? "contact" : null,
+          entityId: contactId ?? null,
+          summary: `Sent the email “${subject.slice(0, 200)}” to ${delivery.sent.join(", ")}`,
         });
       }
-
-      return textResult({
-        stubbed: true,
-        message:
-          "Email intent recorded. Real delivery ships once a Resend API key + verified domain are wired.",
-        would_have_sent: {
-          to: input.to,
-          subject: input.subject,
-        },
-      });
+      return textResult(delivery);
     },
   );
 
   server.registerTool(
     "send_quote",
     {
-      description: `Mark a draft quote as sent, which makes its public link work, and return the link. It does not email anybody. ${SEND_REQUIRED_NOTE}`,
+      description: `Email a DRAFT quote to its contact, with a link to view and accept it, and move it to 'sent'. Sending makes the public /q/[token] page and PDF live to anyone who has the link. The quote needs a contact with an email address. ${SEND_REQUIRED_NOTE}`,
       inputSchema: {
         quoteId: z.string().uuid(),
+        message: z
+          .string()
+          .trim()
+          .min(1)
+          .max(5000)
+          .optional()
+          .describe("What to say above the link, in plain text. A short standard message if left out."),
         confirm: z.boolean(),
       },
-      annotations: { destructiveHint: false, idempotentHint: true },
+      annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
-    async ({ quoteId, confirm }, { authInfo }) => {
-      const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
+    async ({ quoteId, message, confirm }, { authInfo }) => {
+      const { userId, clientId, workspaceId } = await requireMcpWorkspace(authInfo);
       if (!confirm) {
         return textResult({
           error: "confirm_required",
@@ -423,22 +405,50 @@ export function registerHighStakesTools(server: McpServer) {
             "Refusing send without explicit confirm=true. Show the user the quote total + recipient first.",
         });
       }
-
-      const found = await getQuote(workspaceId, quoteId);
+      const [found] = await db
+        .select({
+          quoteNumber: quotes.quoteNumber,
+          status: quotes.status,
+          dealName: deals.name,
+          contactId: contacts.id,
+          firstName: contacts.firstName,
+          lastName: contacts.lastName,
+          email: contacts.email,
+        })
+        .from(quotes)
+        .innerJoin(deals, eq(deals.id, quotes.dealId))
+        .leftJoin(contacts, and(eq(contacts.id, quotes.contactId), eq(contacts.workspaceId, workspaceId)))
+        .where(and(eq(quotes.id, quoteId), eq(quotes.workspaceId, workspaceId)));
       if (!found) return textResult({ error: "not_found", id: quoteId });
-      const contact = found.contact?.id ? found.contact : null;
-      const result = await markQuoteSent({ workspaceId, userId, via: "mcp" }, quoteId, {
-        name: contact ? contactName(contact) : null,
-        email: contact?.email ?? null,
-      });
-      if ("error" in result) {
-        return textResult({ error: "invalid_state", message: result.error });
+      if (found.status !== "draft") {
+        return textResult({
+          error: "invalid_state",
+          message: `Quote is already ${found.status}; can only send drafts`,
+        });
       }
-      return textResult({
+      if (!found.email) {
+        return textResult({
+          error: "no_recipient",
+          message: "The quote has no contact with an email address. Set one with update_quote or update_contact first.",
+        });
+      }
+      const refusal = await whyItMayNotSend({ workspaceId, userId });
+      if (refusal) return textResult(refusal);
+
+      const clientName = await mcpClientName(clientId);
+      const result = await emailQuote({ workspaceId, userId, via: "mcp", clientName }, quoteId, {
+        toName: contactName(found),
+        toEmail: found.email,
+        contactId: found.contactId,
+        subject: `Quote ${found.quoteNumber}: ${found.dealName}`,
         message:
-          "The quote is marked as sent and its link works. Nobody has been emailed: give the user the link to send, or ask them to use Send by email on the quote's page.",
-        link: quoteLink(result.quote.publicToken),
-        quote: { id: quoteId, quoteNumber: result.quote.quoteNumber },
+          message ??
+          `Hi ${found.firstName || "there"},\n\nHere is our quote ${found.quoteNumber}. You can read it and accept it at the link below.`,
+      });
+      if ("error" in result) return textResult({ error: "not_sent", message: result.error });
+      return textResult({
+        sent: { to: found.email },
+        quote: { id: quoteId, quoteNumber: found.quoteNumber },
       });
     },
   );

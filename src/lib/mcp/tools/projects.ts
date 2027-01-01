@@ -1,9 +1,8 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-import { entityInWorkspace } from "../scope";
+import { entityInWorkspace, memberReferenceError } from "../scope";
 import { requireMcpWorkspace, textResult } from "../context";
-import { isWorkspaceMember } from "@/lib/workspace/members";
 import {
   getProjectDetail,
   listOverdueProjectWork,
@@ -29,23 +28,6 @@ import {
 } from "@/lib/projects/labels";
 
 const PROJECT_STATUS_VALUES = ["not_started", "in_progress", "on_hold", "completed"] as const;
-
-/**
- * Same membership check the web actions run on owner/assignee ids
- * (src/lib/workspace/members.ts) — without it MCP could assign a project
- * owner/task assignee/risk owner from another workspace entirely. Returns
- * the tools' standard invalid_reference error payload, or null when clear.
- */
-async function memberReferenceError(
-  workspaceId: string,
-  userId: string | null | undefined,
-  field: string,
-): Promise<{ error: "invalid_reference"; message: string } | null> {
-  if (userId && !(await isWorkspaceMember(workspaceId, userId))) {
-    return { error: "invalid_reference", message: `${field} is not a member of this workspace` };
-  }
-  return null;
-}
 
 export function registerProjectTools(server: McpServer) {
   server.registerTool(

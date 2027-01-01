@@ -34,23 +34,27 @@ function minorDigits(currency: string): number {
  * Returns null for null/undefined so "no value recorded" never becomes "£0".
  * An unrecognised currency code degrades to a labelled number rather than
  * guessing a symbol, so a wrong currency is visible instead of silent.
+ * Pass `exact` for an invoice, where rounding to whole pounds would be wrong.
  */
 export function formatMoney(
   minor: number | null | undefined,
   currency: string | null | undefined = "GBP",
+  { exact = false }: { exact?: boolean } = {},
 ): string | null {
   if (minor === null || minor === undefined || Number.isNaN(Number(minor))) return null;
   const code = (currency || "GBP").toUpperCase();
+  const digits = exact ? minorDigits(code) : 0;
   const major = Number(minor) / 10 ** minorDigits(code);
   try {
     return new Intl.NumberFormat(LOCALE, {
       style: "currency",
       currency: code,
       currencyDisplay: "narrowSymbol",
-      maximumFractionDigits: 0,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     }).format(major);
   } catch {
-    return `${code} ${major.toLocaleString(LOCALE, { maximumFractionDigits: 0 })}`;
+    return `${code} ${major.toLocaleString(LOCALE, { maximumFractionDigits: digits })}`;
   }
 }
 

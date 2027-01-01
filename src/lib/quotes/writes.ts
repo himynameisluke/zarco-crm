@@ -25,7 +25,13 @@ import { lineTotalPence, quoteTotals, type PricedLine } from "./totals";
 
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type Quote = typeof quotes.$inferSelect;
-export type Actor = { workspaceId: string; userId: string; via: "web" | "mcp" };
+export type Actor = {
+  workspaceId: string;
+  userId: string;
+  via: "web" | "mcp";
+  /** Which assistant it was. */
+  clientName?: string | null;
+};
 /** `field` is the form field the message belongs beside. */
 export type Refusal = { error: string; field?: string };
 
@@ -193,6 +199,7 @@ export async function deleteQuote(actor: Actor, id: string): Promise<{ quote: Qu
         workspaceId: actor.workspaceId,
         actorId: actor.userId,
         via: actor.via,
+        clientName: actor.clientName,
         action: "quote.delete",
         entityType: "quote",
         entityId: id,
@@ -281,6 +288,7 @@ export async function recordSent(tx: Tx, actor: Actor, quote: Quote, how: string
       workspaceId: actor.workspaceId,
       actorId: actor.userId,
       via: actor.via,
+      clientName: actor.clientName,
       action: "quote.send",
       entityType: "quote",
       entityId: quote.id,
@@ -335,6 +343,7 @@ export async function withdrawQuote(actor: Actor, id: string): Promise<{ quote: 
         workspaceId: actor.workspaceId,
         actorId: actor.userId,
         via: actor.via,
+        clientName: actor.clientName,
         action: "quote.withdraw",
         entityType: "quote",
         entityId: id,

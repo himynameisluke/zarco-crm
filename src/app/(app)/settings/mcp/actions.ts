@@ -1,44 +1,58 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq, isNull } from "drizzle-orm";
 
+import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
-import { oauthAccessTokens, oauthAuthorizationCodes } from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
+import { isUuid } from "@/lib/ids";
+import { disconnectClient, getConnections } from "@/lib/oauth/connections";
+import { requireCurrentWorkspace, requireWorkspaceAdmin } from "@/lib/workspace/current";
+import { saveWorkspaceSettings } from "@/lib/workspace/settings";
 
-/**
- * Disconnects an OAuth client from the CURRENT USER's account: revokes all
- * of their live access tokens for it and deletes their pending authorization
- * codes.
- *
- * Deliberately does NOT delete the oauth_clients row — the client itself
- * isn't owned by any one user (registration is anonymous DCR), and deleting
- * it would cascade-revoke every OTHER user's tokens too. Scoping every write
- * to (clientId, userId) is what makes this safe to expose in the UI.
- */
-export async function revokeOAuthClient(clientId: string) {
-  const user = await requireUser();
+/** Ends a connection: your own, or anybody's in the workspace if you are an owner. */
+export async function disconnect(userId: string, clientId: string): Promise<{ error?: string }> {
+  const workspace = await requireCurrentWorkspace();
+  if (!isUuid(userId) || !isUuid(clientId)) return { error: "That connection does not exist." };
+  const isOwn = userId === workspace.userId;
+  if (!isOwn && workspace.role !== "owner") return { error: "Only an owner can end somebody else's connection." };
+  const connection = (await getConnections(workspace.id, userId)).find((c) => c.clientId === clientId);
+  if (!connection) return { error: "That connection has already ended. Reload the page." };
 
-  await db
-    .update(oauthAccessTokens)
-    .set({ revokedAt: new Date() })
-    .where(
-      and(
-        eq(oauthAccessTokens.clientId, clientId),
-        eq(oauthAccessTokens.userId, user.id),
-        isNull(oauthAccessTokens.revokedAt),
-      ),
+  await db.transaction(async (tx) => {
+    const ended = await disconnectClient(tx, { workspaceId: workspace.id, userId, clientId });
+    if (ended === 0) return;
+    await audit(
+      {
+        workspaceId: workspace.id,
+        actorId: workspace.userId,
+        via: "web",
+        action: "assistant.disconnected",
+        entityType: "assistant",
+        entityId: clientId,
+        summary: `Disconnected “${connection.clientName}”${isOwn ? "" : `, which ${connection.userName} had connected`}`,
+        before: { userId, clientId },
+      },
+      tx,
     );
-
-  await db
-    .delete(oauthAuthorizationCodes)
-    .where(
-      and(
-        eq(oauthAuthorizationCodes.clientId, clientId),
-        eq(oauthAuthorizationCodes.userId, user.id),
-      ),
-    );
-
+  });
   revalidatePath("/settings/mcp");
+  return {};
+}
+
+/** Whether assistants may send email and quotes at all, for the whole workspace. */
+export async function setAssistantMaySend(allowed: boolean): Promise<{ error?: string }> {
+  const workspace = await requireWorkspaceAdmin();
+  const assistantMaySend = allowed === true;
+  await saveWorkspaceSettings(workspace.id, { assistantMaySend });
+  await audit({
+    workspaceId: workspace.id,
+    actorId: workspace.userId,
+    via: "web",
+    action: "assistant.sending_changed",
+    summary: assistantMaySend
+      ? "Let assistants send email and quotes"
+      : "Stopped assistants sending email and quotes",
+  });
+  revalidatePath("/settings/mcp");
+  return {};
 }

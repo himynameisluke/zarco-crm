@@ -1,7 +1,8 @@
 import "server-only";
-import { sql } from "drizzle-orm";
+import { eq, lt, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
+import { rateLimits } from "@/lib/db/schema";
 
 /**
  * Counts one hit against `key` and says whether it is within the limit.
@@ -33,4 +34,18 @@ export async function rateLimit(
 /** The caller's address, for a rate-limit key. */
 export function clientIp(headers: Headers): string {
   return headers.get("x-real-ip") ?? headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+}
+
+/** Starts a key again from nothing, such as the failed sign-ins of somebody who then got it right. */
+export async function clearRateLimit(key: string): Promise<void> {
+  await db.delete(rateLimits).where(eq(rateLimits.key, key));
+}
+
+/** Counters whose window is over mean nothing, and there is one for every address that ever called. */
+export async function deleteOldRateLimits(): Promise<number> {
+  const gone = await db
+    .delete(rateLimits)
+    .where(lt(rateLimits.resetAt, new Date()))
+    .returning({ key: rateLimits.key });
+  return gone.length;
 }

@@ -7,15 +7,14 @@ import { authUsers, contacts, deals, organizations } from "@/lib/db/schema";
 import { displayNameFromEmail } from "@/lib/workspace/display-name";
 import { auditMcpWrite } from "../audit";
 import { requireMcpWorkspace, textResult } from "../context";
+import { givenFields, NOTHING_TO_CHANGE, ownerIdInput, webAddress } from "../inputs";
+import { memberReferenceError } from "../scope";
 import { withOwnerName } from "./owner-name";
 import { formatMoney } from "../money";
 
 function nullable(value: string | undefined | null): string | null {
-  if (!value) return null;
-  const trimmed = value.trim();
-  return trimmed.length ? trimmed : null;
+  return value?.trim() || null;
 }
-
 
 export function registerOrganizationTools(server: McpServer) {
   server.registerTool(
@@ -141,15 +140,19 @@ export function registerOrganizationTools(server: McpServer) {
       inputSchema: {
         name: z.string().trim().min(1).max(200),
         domain: z.string().trim().max(200).optional(),
-        website: z.string().trim().url().max(500).optional(),
+        website: webAddress.optional(),
         industry: z.string().trim().max(120).optional(),
         employeeCount: z.number().int().min(0).max(10_000_000).optional(),
+        ownerId: ownerIdInput,
         notes: z.string().trim().max(5000).optional(),
       },
       annotations: { destructiveHint: false, idempotentHint: false },
     },
     async (input, { authInfo }) => {
       const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
+      const ownerError = await memberReferenceError(workspaceId, input.ownerId, "ownerId");
+      if (ownerError) return textResult(ownerError);
+
       const [inserted] = await db
         .insert(organizations)
         .values({
@@ -160,7 +163,7 @@ export function registerOrganizationTools(server: McpServer) {
           industry: nullable(input.industry),
           employeeCount: input.employeeCount ?? null,
           notes: nullable(input.notes),
-          ownerId: userId,
+          ownerId: input.ownerId ?? userId,
         })
         .returning();
 
@@ -181,34 +184,32 @@ export function registerOrganizationTools(server: McpServer) {
     "update_organization",
     {
       description:
-        "Update an existing organization. Pass only the fields you want to change. Returns the updated row. Logs an audit activity.",
+        "Update an existing organization. Pass only the fields you want to change, and null to clear one. Passing none is an error. Returns the updated row. Logs an audit activity.",
       inputSchema: {
         id: z.string().uuid(),
         name: z.string().trim().min(1).max(200).optional(),
-        domain: z.string().trim().max(200).optional(),
-        website: z.string().trim().url().max(500).optional(),
-        industry: z.string().trim().max(120).optional(),
-        employeeCount: z.number().int().min(0).max(10_000_000).optional(),
-        notes: z.string().trim().max(5000).optional(),
+        domain: z.string().trim().max(200).nullable().optional(),
+        website: webAddress.nullable().optional(),
+        industry: z.string().trim().max(120).nullable().optional(),
+        employeeCount: z.number().int().min(0).max(10_000_000).nullable().optional(),
+        ownerId: z.string().uuid().nullable().optional().describe("An id from list_team_members"),
+        notes: z.string().trim().max(5000).nullable().optional(),
       },
       annotations: { destructiveHint: false, idempotentHint: true },
     },
     async ({ id, ...patch }, { authInfo }) => {
       const { userId, workspaceId } = await requireMcpWorkspace(authInfo);
 
-      const updateValues: Record<string, unknown> = { updatedAt: new Date() };
-      if (patch.name !== undefined) updateValues.name = patch.name;
-      if (patch.domain !== undefined) updateValues.domain = nullable(patch.domain);
-      if (patch.website !== undefined) updateValues.website = nullable(patch.website);
-      if (patch.industry !== undefined)
-        updateValues.industry = nullable(patch.industry);
-      if (patch.employeeCount !== undefined)
-        updateValues.employeeCount = patch.employeeCount;
-      if (patch.notes !== undefined) updateValues.notes = nullable(patch.notes);
+      const ownerError = await memberReferenceError(workspaceId, patch.ownerId, "ownerId");
+      if (ownerError) return textResult(ownerError);
+
+      const changes = givenFields(patch);
+      const changedFields = Object.keys(changes);
+      if (changedFields.length === 0) return textResult(NOTHING_TO_CHANGE);
 
       const [updated] = await db
         .update(organizations)
-        .set(updateValues)
+        .set({ ...changes, updatedAt: new Date() })
         .where(
           and(eq(organizations.id, id), eq(organizations.workspaceId, workspaceId)),
         )
@@ -216,20 +217,13 @@ export function registerOrganizationTools(server: McpServer) {
 
       if (!updated) return textResult({ error: "not_found", id });
 
-      const changedFields = Object.keys(updateValues).filter(
-        (k) => k !== "updatedAt",
-      );
-
       await auditMcpWrite({
         workspaceId,
         type: "note",
         subjectType: "organization",
         subjectId: id,
         subject: `Updated organization ${updated.name}`,
-        body:
-          changedFields.length > 0
-            ? `Changed: ${changedFields.join(", ")}`
-            : undefined,
+        body: `Changed: ${changedFields.join(", ")}`,
         userId,
       });
 
