@@ -138,15 +138,17 @@ export async function listContacts(viewer: Viewer, state: ListState, page: numbe
 /** Everyone on the list, for the export. */
 export const allContacts = (viewer: Viewer, state: ListState) => rowsFor(viewer, state);
 
-/** The ids of everyone on the list, for "select all". */
+/** The ids of everyone on the list, for "select all". In the list's order, so that a long one is cut at its end. */
 export async function matchingContactIds(viewer: Viewer, state: ListState): Promise<string[]> {
   const open = openDealsBy(viewer.id);
   const rows = await db
     .select({ id: contacts.id })
     .from(contacts)
     .leftJoin(organizations, eq(organizations.id, contacts.organizationId))
+    .leftJoin(authUsers, eq(authUsers.id, contacts.ownerId))
     .leftJoin(open, eq(open.contactId, contacts.id))
     .where(whereFor(viewer, state, open))
+    .orderBy(...orderFor(state, open))
     .limit(MAX_SELECTION);
   return rows.map((r) => r.id);
 }

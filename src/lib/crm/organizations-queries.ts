@@ -183,15 +183,17 @@ async function countCompanies(viewer: Viewer, state: ListState): Promise<number>
 /** Every company on the list, for the export. */
 export const allCompanies = (viewer: Viewer, state: ListState) => rowsFor(viewer, state);
 
-/** The ids of every company on the list, for "select all". */
+/** The ids of every company on the list, for "select all". In the list's order, so that a long one is cut at its end. */
 export async function matchingCompanyIds(viewer: Viewer, state: ListState): Promise<string[]> {
   const figures = figuresFor(viewer.id);
   const rows = await db
     .select({ id: organizations.id })
     .from(organizations)
+    .leftJoin(authUsers, eq(authUsers.id, organizations.ownerId))
     .leftJoin(figures.deals, eq(figures.deals.organizationId, organizations.id))
     .leftJoin(figures.people, eq(figures.people.organizationId, organizations.id))
     .where(whereFor(viewer, state, figures))
+    .orderBy(...orderFor(state, figures))
     .limit(MAX_SELECTION);
   return rows.map((r) => r.id);
 }

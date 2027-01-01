@@ -101,8 +101,17 @@ export async function changeField(input: z.infer<typeof changeSchema>): Promise<
     )
     .returning({ id: table.id });
   if (changed.length === 0 && expected !== undefined && expected !== value) {
+    const [left] = await db
+      .select({ id: table.id })
+      .from(table)
+      .where(and(eq(table.workspaceId, me.id), sql`${table.id} = any(${idArray(ids)})`))
+      .limit(1);
     refresh(entity);
-    return { error: "Someone else changed this first. This page now shows what they chose." };
+    return {
+      error: left
+        ? "Someone else changed this first. This page now shows what they chose."
+        : `This ${entity === "contacts" ? "contact" : "company"} has been deleted`,
+    };
   }
   refresh(entity);
   return { changed: changed.length };
