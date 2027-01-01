@@ -27,7 +27,7 @@ import {
 } from "@/lib/reports/metrics";
 import { parsePeriod, periodBuckets } from "@/lib/reports/period";
 import { getActivityByPerson, getStageMoves, type CountedActivity } from "@/lib/reports/queries";
-import { getRecurringRevenue } from "@/lib/reports/stand-ins";
+import { getRecurringRevenue } from "@/lib/reports/recurring";
 import { isClosed } from "@/lib/deals/transition";
 import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
@@ -84,6 +84,7 @@ export default async function ReportsPage({
   const elsewhere = all.length - deals.length;
   const money = (pence: number) => formatMoney(pence, currency);
   const exact = (pence: number) => formatMoneyExact(pence, currency);
+  const others = recurring.otherCurrencies.map((o) => formatMoney(o.arrPence, o.currency)).join(", ");
 
   const table = (filters: DealFilters) =>
     dealsHref({ ...filters, currency: currencies.length > 1 ? currency : undefined }, { view: "table" });
@@ -451,7 +452,7 @@ export default async function ReportsPage({
               {
                 label: "A year",
                 value: formatMoney(Math.round(recurring.arrPence / 100) * 100),
-                hint: "If nothing changes",
+                hint: others ? `and ${others}` : "If nothing changes",
                 href: "/renewals",
               },
               { label: "Ending soon", value: recurring.endingSoon, hint: "Inside the notice period", href: "/renewals" },

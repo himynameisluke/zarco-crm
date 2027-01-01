@@ -34,7 +34,7 @@ import { requireCurrentWorkspace } from "@/lib/workspace/current";
 import { getWorkspaceMembers } from "@/lib/workspace/members";
 import { getWorkspaceSettings } from "@/lib/workspace/settings";
 
-import { CONTRACT_STATUS_LABELS } from "../../renewals/schema";
+import { CONTRACT_STATUS } from "../../renewals/schema";
 import { deleteDeal } from "../actions";
 import { DEAL_STAGE_LABELS, DEAL_TYPE_LABELS } from "../schema";
 
@@ -369,7 +369,7 @@ export default async function DealPage({ params }: Props) {
                         {c.name}
                       </Link>
                       <span className="shrink-0 text-ink-3">
-                        {c.dealId === id ? CONTRACT_STATUS_LABELS[c.status] : `This deal renews it from ${formatDay(c.endDate)}`}
+                        {c.dealId === id ? CONTRACT_STATUS[c.status].label : `This deal renews it from ${formatDay(c.endDate)}`}
                       </span>
                     </li>
                   ))}
