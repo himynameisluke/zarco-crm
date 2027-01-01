@@ -21,6 +21,7 @@ import { buildSendRow, deliverSend } from "@/lib/email/outbound";
 import { isUnconfirmed } from "@/lib/email/outcome";
 import { isPrivate } from "@/lib/email/private";
 import { privateList } from "@/lib/email/private-list";
+import { normaliseEmail } from "@/lib/email/suppressions";
 import type { EmailTransport } from "@/lib/email/transport";
 import { getMailboxTransport } from "@/lib/email/transports/mailbox";
 import { getResendTransport } from "@/lib/email/transports/resend";
@@ -252,7 +253,9 @@ async function runStep(
       .from(emailSends)
       .where(and(eq(emailSends.enrollmentId, enrollment.id), eq(emailSends.sequenceStep, enrollment.nextStep)))
       .limit(1);
-    if (existing) return { kind: "email" as const, enrollment, send: existing, sender: person.sender };
+    // Put off before it went anywhere, so what has changed since still counts.
+    const waiting = existing?.status === "queued" && !existing.claimedAt;
+    if (existing && !waiting) return { kind: "email" as const, enrollment, send: existing, sender: person.sender };
     if (!person.email?.trim()) {
       await tx
         .update(sequenceEnrollments)
@@ -268,6 +271,15 @@ async function runStep(
         .set({ status: "stopped", stoppedReason: "stopped", nextRunAt: null, finishedAt: new Date() })
         .where(eq(sequenceEnrollments.id, enrollment.id));
       return null;
+    }
+
+    if (existing) {
+      const [send] = await tx
+        .update(emailSends)
+        .set({ toEmail: normaliseEmail(person.email) })
+        .where(and(eq(emailSends.id, existing.id), eq(emailSends.status, "queued")))
+        .returning();
+      return { kind: "email" as const, enrollment, send: send ?? existing, sender: person.sender };
     }
 
     const earlier = await lastEmail(tx, enrollment.id, null);

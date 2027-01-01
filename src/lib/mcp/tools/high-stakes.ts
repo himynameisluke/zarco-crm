@@ -361,22 +361,8 @@ export function registerHighStakesTools(server: McpServer) {
       const refusal = await whyItMayNotSend({ workspaceId, userId });
       if (refusal) return textResult(refusal);
 
-      const delivery = await sendForAssistant({ workspaceId, userId }, { to, subject, body, contactId });
-      if ("error" in delivery) return textResult(delivery);
-      const unconfirmed = (delivery.unconfirmed ?? []).map((d) => `${d.to} (not confirmed)`);
-      const went = [...delivery.sent, ...unconfirmed];
-      if (went.length > 0) {
-        await audit({
-          workspaceId,
-          actorId: userId,
-          via: "mcp",
-          clientName: await mcpClientName(clientId),
-          action: "email.sent",
-          entityType: contactId ? "contact" : null,
-          entityId: contactId ?? null,
-          summary: `Sent the email “${subject.slice(0, 200)}” to ${went.join(", ")}`,
-        });
-      }
+      const clientName = await mcpClientName(clientId);
+      const delivery = await sendForAssistant({ workspaceId, userId, clientName }, { to, subject, body, contactId });
       return textResult(delivery);
     },
   );

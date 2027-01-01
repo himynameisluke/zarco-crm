@@ -14,6 +14,7 @@ import { db } from "@/lib/db";
 import * as t from "@/lib/db/schema";
 import { stopForNewAddress } from "@/lib/marketing/sequences";
 import { one, testDatabase, testWorkspace, type TestWorkspace } from "@/lib/db/workspace.fixture";
+import { keepPrivate } from "@/lib/email/private-mail";
 import { sendForAssistant, whyNotTo } from "@/lib/mcp/sending";
 
 import { recordEmailEvent } from "./events";
@@ -103,6 +104,17 @@ describe.skipIf(!testDatabase)("opting out, against a real database", () => {
     it("sends what was written as it was written", async () => {
       await write(["ann@acme.test"]);
       expect(send.mock.calls[0][0]).toMatchObject({ subject: "About {{company}}", html: expect.stringContaining("Hello {{first_name}}") });
+    });
+
+    it("leaves a line in the history for each email, which goes quiet when the person is made private", async () => {
+      await write(["ann@acme.test", "jo@private.test"]);
+      const lines = async () =>
+        (await db.select({ said: t.auditLog.summary }).from(t.auditLog).where(and(eq(t.auditLog.workspaceId, ws.id), eq(t.auditLog.action, "email.sent")))).map((l) => l.said);
+      expect((await lines()).sort()).toEqual(["Emailed ann@acme.test: About {{company}}", "Emailed jo@private.test: About {{company}}"]);
+      await keepPrivate({ workspaceId: ws.id, userId: ws.userId }, "jo@private.test");
+      const after = await lines();
+      expect(after).toHaveLength(2);
+      expect(after.join()).not.toContain("jo@private.test");
     });
 
     it("is told when nobody knows whether it went, and not that it failed", async () => {

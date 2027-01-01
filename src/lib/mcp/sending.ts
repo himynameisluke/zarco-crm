@@ -1,6 +1,7 @@
 import "server-only";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
+import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { contacts, emailSends, mailboxes } from "@/lib/db/schema";
 import { escapeHtml } from "@/lib/email/merge";
@@ -23,6 +24,8 @@ const PER_HOUR = 30;
 
 type Refusal = { error: string; message: string };
 type Person = { workspaceId: string; userId: string };
+/** `clientName` is the assistant's, for the history. */
+type Sender = Person & { clientName?: string | null };
 
 /** Why nothing can be sent for this person now, for the assistant to pass on. Null when it can. */
 export async function whyItMayNotSend({ workspaceId, userId }: Person): Promise<Refusal | null> {
@@ -86,7 +89,7 @@ export async function whyNotTo(workspaceId: string, email: string): Promise<stri
  * who has opted out is left out, and named in the answer.
  */
 export async function sendForAssistant(
-  person: Person,
+  person: Sender,
   email: { to: string[]; subject: string; body: string; contactId?: string },
 ): Promise<Delivery | Refusal> {
   const mailbox = await findMailbox(person);
@@ -134,6 +137,21 @@ export async function sendForAssistant(
       },
       transport,
     );
+    const unsure = result.status === "failed" && result.unsure;
+    if (result.status === "sent" || unsure) {
+      // A line for each email, filed under it, as for one sent on the website:
+      // private-mail.ts takes the address out if they are made private.
+      await audit({
+        workspaceId: person.workspaceId,
+        actorId: person.userId,
+        via: "mcp",
+        clientName: person.clientName ?? null,
+        action: "email.sent",
+        entityType: "email",
+        entityId: result.sendId,
+        summary: `Emailed ${address}${unsure ? " (not confirmed)" : ""}: ${email.subject.slice(0, 200)}`,
+      });
+    }
     if (result.status === "sent") {
       delivery.sent.push(address);
       return;

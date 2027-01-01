@@ -234,6 +234,20 @@ describe.skipIf(!testDatabase)("the next step of a sequence, against a real data
     });
   });
 
+  it("goes to their new address if it changes while the email waits for another try", async () => {
+    const { enrolment, contact } = await halfway();
+    graph.send.mockResolvedValueOnce({ ok: false, error: "Microsoft 365 is busy.", retryable: true });
+    await run();
+    expect(await now(enrolment)).toMatchObject({ status: "active", nextStep: 1 });
+    const moved = `${randomUUID().slice(0, 8)}@new.test`;
+    await db.update(t.contacts).set({ email: moved }).where(eq(t.contacts.id, contact.id));
+    await db.update(t.sequenceEnrollments).set({ nextRunAt: before(1) }).where(eq(t.sequenceEnrollments.id, enrolment.id));
+    await run();
+    expect(graph.send).toHaveBeenCalledTimes(2);
+    expect(graph.send.mock.lastCall![0].to).toMatchObject([{ email: moved }]);
+    expect(await now(enrolment)).toMatchObject({ status: "active", nextStep: 2 });
+  });
+
   it("puts it off when the mailbox cannot be searched", async () => {
     const { enrolment } = await halfway();
     graph.down = new GraphError(503, "fault", "Microsoft 365 is having trouble.");
